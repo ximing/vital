@@ -28,11 +28,11 @@ Channel B is the nonblocking `createTraceReporter` ingest queue. Standalone call
 
 Shutdown stops new work, waits for active work and usage finalizers, flushes both channels concurrently for up to 3 seconds, closes the connectors and Runtime, then ends the PostgreSQL pool. Offline export cannot fail requests. These queues are best effort and process-local; a process crash or permanent rejection can lose observations.
 
-## Switch the matched local tarballs to npm 0.2.0
+## Published npm dependencies
 
-The migration intentionally uses four `file:/tmp/soiljs-tarballs/soiljs-*-0.1.0.tgz` dependencies. They work on the integration machine; external builds require those same files until publication.
+The migration uses the published npm `0.2.0` releases. Local tarballs are no longer required for development, Docker builds, or production installation.
 
-After all four packages are published, set each of the following entries to exactly `"0.2.0"` in **both** `apps/server/package.json` → `dependencies` and root `package.json` → `pnpm.overrides`:
+The following direct dependencies are pinned in `apps/server/package.json`:
 
 ```json
 "@soiljs/spi": "0.2.0",
@@ -41,6 +41,6 @@ After all four packages are published, set each of the following entries to exac
 "@soiljs/cloud": "0.2.0"
 ```
 
-Run `pnpm install`, commit `pnpm-lock.yaml`, and rerun typecheck, lint, build and server tests before building the production image. Do not update only the direct dependencies: overrides currently ensure transitive SPI/models also resolve to the matched local builds. TypeBox remains a direct dependency for execution validation.
+`pnpm-lock.yaml` resolves all four packages, including transitive SPI/models dependencies, to `0.2.0` from npm. Root Soil overrides have been removed; Docker uses the committed lockfile with `--frozen-lockfile`. TypeBox remains a direct dependency for execution validation. Rerun typecheck, lint, build and server tests when updating these dependencies.
 
 Offline tests cover HTTP/WSS contracts and secret redaction; they do not establish live vendor or deployed af.aimo.plus interoperability. Production tokens are configured by the deployment operator and are never committed.

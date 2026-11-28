@@ -34,11 +34,7 @@
     "overrides": {
       "react": "19.1.0",
       "react-dom": "19.1.0",
-      "typescript": "5.9.3",
-      "@soiljs/spi": "file:/tmp/soiljs-tarballs/soiljs-spi-0.1.0.tgz",
-      "@soiljs/models": "file:/tmp/soiljs-tarballs/soiljs-models-0.1.0.tgz",
-      "@soiljs/agent": "file:/tmp/soiljs-tarballs/soiljs-agent-0.1.0.tgz",
-      "@soiljs/cloud": "file:/tmp/soiljs-tarballs/soiljs-cloud-0.1.0.tgz"
+      "typescript": "5.9.3"
     }
   }
 }
