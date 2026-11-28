@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LlmStore } from '../../src/db/schema.js';
 import { encryptSecret } from '../../src/llm/crypto.js';
-import { llmCatalog, resolveModelFor } from '../../src/llm/pi.js';
+import { llmCatalog, resolveModelFor } from '../../src/llm/models.js';
 
 describe('provider model resolution', () => {
   it('offers Zhipu models', () => {
@@ -28,9 +28,9 @@ describe('provider model resolution', () => {
       };
       const resolved = resolveModelFor(store, 'default');
       expect(resolved?.model.id).toBe('future-model');
-      expect(resolved?.model.baseUrl).toMatch(/^https:\/\//);
+      expect(resolved?.bound.baseUrl).toMatch(/^https:\/\//);
       if (providerId === 'zhipu')
-        expect(resolved?.model.baseUrl).toBe('https://open.bigmodel.cn/api/paas/v4');
+        expect(resolved?.bound.baseUrl).toBe('https://open.bigmodel.cn/api/paas/v4');
     },
   );
 });

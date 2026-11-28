@@ -1,11 +1,11 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+} from '../helpers/models.js';
 import { extractNotes } from '@vital/dto';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -14,7 +14,7 @@ import { enqueueReportGenerate, processDueAgentJobs } from '../../src/agent/jobs
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, agentJobs, agentUsage, reports } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { resetDb } from '../helpers/db.js';
 import { injectJson } from '../helpers/http.js';
 import { inboxId, registerUser } from '../helpers/session.js';
@@ -28,7 +28,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -36,13 +36,9 @@ afterAll(async () => {
 });
 
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -145,7 +141,7 @@ describe('report.generate processor', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('submit_report', { notes: '完成了纪要，评审还差一页。' })),
+      modelResult(toolCall('submit_report', { notes: '完成了纪要，评审还差一页。' })),
     ]);
 
     const inbox = await inboxId(app, alice.token);
@@ -192,7 +188,7 @@ describe('report.generate processor', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('submit_report', { notes: '整理后的当日记录。' })),
+      modelResult(toolCall('submit_report', { notes: '整理后的当日记录。' })),
     ]);
     const daily = await currentDaily(alice.token);
     const patched = await injectJson(app, {

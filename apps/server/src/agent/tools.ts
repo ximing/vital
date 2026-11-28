@@ -1,5 +1,13 @@
-import { Type, type Static } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type, type Static } from '@sinclair/typebox';
+import type { ToolDefinition } from '@soiljs/agent';
+import type { TSchema } from '@sinclair/typebox';
+import { Value } from '@sinclair/typebox/value';
+export type ProposalTool<T extends TSchema = TSchema> = ToolDefinition<Static<T>>;
+function validator<T extends TSchema>(schema: T) {
+  return { '~standard': { version: 1 as const, vendor: 'typebox', validate(value: unknown) {
+    return Value.Check(schema, value) ? { value } : { issues: [{ message: 'Invalid proposal arguments' }] };
+  } } };
+}
 import { TODAY_MODULE_IDS } from '@vital/dto';
 import { AGENT_MEMORY_SCOPES } from '../db/schema/agent.js';
 
@@ -22,16 +30,16 @@ export const submitHeadlineSchema = Type.Object({
 });
 export type SubmitHeadlineArgs = Static<typeof submitHeadlineSchema>;
 
-export function submitHeadlineTool(capture: (args: SubmitHeadlineArgs) => void): AgentTool<typeof submitHeadlineSchema> {
+export function submitHeadlineTool(capture: (args: SubmitHeadlineArgs) => void): ProposalTool<typeof submitHeadlineSchema> {
   return {
     name: 'submit_headline',
-    label: '提交线程状态',
+    version: '1', effect: 'none', terminatesTurn: true,
     description:
       '提交该线程的一句话状态（headline）和一条下一步建议（suggestion）。若有未挂载习惯明确属于本线程，一并填 attachHabitIds。',
-    parameters: submitHeadlineSchema,
-    execute: (_toolCallId, params) => {
+    inputSchema: validator(submitHeadlineSchema), modelInputSchema: submitHeadlineSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }
@@ -49,24 +57,24 @@ export type SubmitTodayLayoutArgs = Static<typeof submitTodayLayoutSchema>;
 
 export function submitTodayLayoutTool(
   capture: (args: SubmitTodayLayoutArgs) => void,
-): AgentTool<typeof submitTodayLayoutSchema> {
+): ProposalTool<typeof submitTodayLayoutSchema> {
   return {
     name: 'submit_today_layout',
-    label: '提交今天页排布',
+    version: '1', effect: 'none', terminatesTurn: true,
     description:
       '提交今天页要展示的模块及顺序。note 的 text 只写材料推不出来的判断，不要复述任务和优先级。不要编造任务、天气或日程。',
-    parameters: submitTodayLayoutSchema,
-    execute: (_id, params) => {
+    inputSchema: validator(submitTodayLayoutSchema), modelInputSchema: submitTodayLayoutSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }
 
 export const submitNotificationSchema = Type.Object({ message: Type.String({ minLength: 1, maxLength: 200 }) });
 export type SubmitNotificationArgs = Static<typeof submitNotificationSchema>;
-export function submitNotificationTool(capture: (args: SubmitNotificationArgs) => void): AgentTool<typeof submitNotificationSchema> {
-  return { name: 'submit_notification', label: '提交主动提醒', description: '提交一句简短、自然、可行动的提醒文案。', parameters: submitNotificationSchema, execute: (_id, params) => { capture(params); return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true }); } };
+export function submitNotificationTool(capture: (args: SubmitNotificationArgs) => void): ProposalTool<typeof submitNotificationSchema> {
+  return { name: 'submit_notification', version: '1', effect: 'none', terminatesTurn: true,  description: '提交一句简短、自然、可行动的提醒文案。', inputSchema: validator(submitNotificationSchema), modelInputSchema: submitNotificationSchema, execute: (params) => { capture(params); return Promise.resolve({ accepted: true }); } };
 }
 
 export const proposeThreadsSchema = Type.Object({
@@ -86,15 +94,15 @@ export const proposeThreadsSchema = Type.Object({
 });
 export type ProposeThreadsArgs = Static<typeof proposeThreadsSchema>;
 
-export function proposeThreadsTool(capture: (args: ProposeThreadsArgs) => void): AgentTool<typeof proposeThreadsSchema> {
+export function proposeThreadsTool(capture: (args: ProposeThreadsArgs) => void): ProposalTool<typeof proposeThreadsSchema> {
   return {
     name: 'propose_threads',
-    label: '提议线程聚类',
+    version: '1', effect: 'none', terminatesTurn: true,
     description: '把未挂载的任务聚成 1-5 个线程。属于已有线程时带上 outcomeId，否则给出新名字、任务 id 和一句话状态。',
-    parameters: proposeThreadsSchema,
-    execute: (_toolCallId, params) => {
+    inputSchema: validator(proposeThreadsSchema), modelInputSchema: proposeThreadsSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }
@@ -110,15 +118,15 @@ export const proposeSubtasksSchema = Type.Object({
 });
 export type ProposeSubtasksArgs = Static<typeof proposeSubtasksSchema>;
 
-export function proposeSubtasksTool(capture: (args: ProposeSubtasksArgs) => void): AgentTool<typeof proposeSubtasksSchema> {
+export function proposeSubtasksTool(capture: (args: ProposeSubtasksArgs) => void): ProposalTool<typeof proposeSubtasksSchema> {
   return {
     name: 'propose_subtasks',
-    label: '提议任务拆解',
+    version: '1', effect: 'none', terminatesTurn: true,
     description: '把一个反复推迟的任务拆成 2-10 个可执行的子任务。',
-    parameters: proposeSubtasksSchema,
-    execute: (_toolCallId, params) => {
+    inputSchema: validator(proposeSubtasksSchema), modelInputSchema: proposeSubtasksSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }
@@ -139,16 +147,16 @@ export const submitDraftSchema = Type.Object({
 });
 export type SubmitDraftArgs = Static<typeof submitDraftSchema>;
 
-export function submitDraftTool(capture: (args: SubmitDraftArgs) => void): AgentTool<typeof submitDraftSchema> {
+export function submitDraftTool(capture: (args: SubmitDraftArgs) => void): ProposalTool<typeof submitDraftSchema> {
   return {
     name: 'submit_draft',
-    label: '提交执行方案',
+    version: '1', effect: 'none', terminatesTurn: true,
     description:
       '提交该任务的一份可执行方案草案（步骤顺序、所需材料和注意点），并在可拆时附带 2-8 个子任务。',
-    parameters: submitDraftSchema,
-    execute: (_toolCallId, params) => {
+    inputSchema: validator(submitDraftSchema), modelInputSchema: submitDraftSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }
@@ -159,15 +167,15 @@ export const submitReportSchema = Type.Object({
 });
 export type SubmitReportArgs = Static<typeof submitReportSchema>;
 
-export function submitReportTool(capture: (args: SubmitReportArgs) => void): AgentTool<typeof submitReportSchema> {
+export function submitReportTool(capture: (args: SubmitReportArgs) => void): ProposalTool<typeof submitReportSchema> {
   return {
     name: 'submit_report',
-    label: '提交日报记录',
+    version: '1', effect: 'none', terminatesTurn: true,
     description: '提交日报「记录」一节的正文：客观、具体，markdown 短文，不要标题或实体引用。',
-    parameters: submitReportSchema,
-    execute: (_toolCallId, params) => {
+    inputSchema: validator(submitReportSchema), modelInputSchema: submitReportSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }
@@ -216,16 +224,16 @@ export const submitMemoriesSchema = Type.Object({
 });
 export type SubmitMemoriesArgs = Static<typeof submitMemoriesSchema>;
 
-export function submitMemoriesTool(capture: (args: SubmitMemoriesArgs) => void): AgentTool<typeof submitMemoriesSchema> {
+export function submitMemoriesTool(capture: (args: SubmitMemoriesArgs) => void): ProposalTool<typeof submitMemoriesSchema> {
   return {
     name: 'submit_memories',
-    label: '整理记忆',
+    version: '1', effect: 'none', terminatesTurn: true,
     description:
       '整理现有长期记忆：update 合并或改写语义重复/表述不佳的条目，drop 淘汰过时或与近期反馈矛盾的条目，add 新增（≤5 条，preference/pattern/correction），keep 之外未被 update/drop 的条目原样保留。标注「用户手写」的条目不得 update/drop。',
-    parameters: submitMemoriesSchema,
-    execute: (_toolCallId, params) => {
+    inputSchema: validator(submitMemoriesSchema), modelInputSchema: submitMemoriesSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }
@@ -248,15 +256,15 @@ export const submitRhythmSchema = Type.Object({
 });
 export type SubmitRhythmArgs = Static<typeof submitRhythmSchema>;
 
-export function submitRhythmTool(capture: (args: SubmitRhythmArgs) => void): AgentTool<typeof submitRhythmSchema> {
+export function submitRhythmTool(capture: (args: SubmitRhythmArgs) => void): ProposalTool<typeof submitRhythmSchema> {
   return {
     name: 'submit_rhythm_profile',
-    label: '提交节奏画像',
+    version: '1', effect: 'none', terminatesTurn: true,
     description: '只提交材料允许的节奏画像句子。已删除的种类不要提交。没有依据的种类不要提交。',
-    parameters: submitRhythmSchema,
-    execute: (_toolCallId, params) => {
+    inputSchema: validator(submitRhythmSchema), modelInputSchema: submitRhythmSchema,
+    execute: (params) => {
       capture(params);
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }

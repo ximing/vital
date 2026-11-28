@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 /* eslint-disable @typescript-eslint/unbound-method -- vi.mocked on fake client methods */
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-  type Context,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+  type ModelContext,
+} from '../helpers/models.js';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,7 +19,7 @@ import {
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, outcomes, tasks } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import {
   resetRetrievalClientsForTest,
   setRetrievalClientsForTest,
@@ -42,7 +42,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(async () => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
   resetRetrievalClientsForTest();
   await waitForTaskIndexIdle();
 });
@@ -52,13 +52,9 @@ afterAll(async () => {
 });
 
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -138,7 +134,7 @@ async function createTask(
   return res.json().id as string;
 }
 
-function contextText(ctx: Context): string {
+function contextText(ctx: ModelContext): string {
   return ctx.messages
     .filter((m) => m.role === 'user')
     .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
@@ -317,12 +313,12 @@ describe('outcome.cluster vector pre-grouping', () => {
     });
     setRetrievalClientsForTest({ embedding: fakeEmbedding(), qdrant, meili: null, rerank: null });
 
-    let seen: Context | null = null;
+    let seen: ModelContext | null = null;
     faux.setResponses([
       (context) => {
         seen = context;
-        return fauxAssistantMessage(
-          fauxToolCall('propose_threads', {
+        return modelResult(
+          toolCall('propose_threads', {
             threads: [
               { name: '运动装备', headline: '', taskIds: [ids[0]!, ids[1]!] },
               { name: '写作', headline: '', taskIds: [ids[2]!, ids[3]!] },
@@ -334,7 +330,7 @@ describe('outcome.cluster vector pre-grouping', () => {
     await runCluster(alice.id);
 
     expect(seen).not.toBeNull();
-    const text = contextText(seen as unknown as Context);
+    const text = contextText(seen as unknown as ModelContext);
     expect(text).toContain('可作为分组参考');
     const hintLines = text.split('\n').filter((line) => line.includes('组'));
     expect(
@@ -355,16 +351,16 @@ describe('outcome.cluster vector pre-grouping', () => {
     faux.setResponses([
       (context) => {
         seen.push(contextText(context));
-        return fauxAssistantMessage(
-          fauxToolCall('propose_threads', {
+        return modelResult(
+          toolCall('propose_threads', {
             threads: [{ name: '杂事', headline: '', taskIds: [ids[0]!, ids[1]!] }],
           }),
         );
       },
       (context) => {
         seen.push(contextText(context));
-        return fauxAssistantMessage(
-          fauxToolCall('propose_threads', {
+        return modelResult(
+          toolCall('propose_threads', {
             threads: [{ name: '杂事二', headline: '', taskIds: [ids[2]!, ids[3]!] }],
           }),
         );
@@ -458,12 +454,12 @@ describe('decompose / draft similar-task examples', () => {
     await waitForTaskIndexIdle();
     setRetrievalClientsForTest(similarClients(doneId, '写年度总结'));
 
-    let seen: Context | null = null;
+    let seen: ModelContext | null = null;
     faux.setResponses([
       (context) => {
         seen = context;
-        return fauxAssistantMessage(
-          fauxToolCall('propose_subtasks', { subtasks: [{ title: '先列提纲' }] }),
+        return modelResult(
+          toolCall('propose_subtasks', { subtasks: [{ title: '先列提纲' }] }),
         );
       },
     ]);
@@ -471,7 +467,7 @@ describe('decompose / draft similar-task examples', () => {
     await processDueAgentJobs(new Date(Date.now() + 60_000));
 
     expect(seen).not.toBeNull();
-    const text = contextText(seen as unknown as Context);
+    const text = contextText(seen as unknown as ModelContext);
     expect(text).toContain('写年度总结');
     expect(text).toContain('列大纲');
     expect(text).toContain('填数据');
@@ -499,18 +495,18 @@ describe('decompose / draft similar-task examples', () => {
     await waitForTaskIndexIdle();
     setRetrievalClientsForTest(similarClients(doneId, '筹备年会'));
 
-    let seen: Context | null = null;
+    let seen: ModelContext | null = null;
     faux.setResponses([
       (context) => {
         seen = context;
-        return fauxAssistantMessage(fauxToolCall('submit_draft', { draft: '先订场地。' }));
+        return modelResult(toolCall('submit_draft', { draft: '先订场地。' }));
       },
     ]);
     await enqueueTaskDraft(getDb(), alice.id, targetId, new Date());
     await processDueAgentJobs(new Date());
 
     expect(seen).not.toBeNull();
-    const text = contextText(seen as unknown as Context);
+    const text = contextText(seen as unknown as ModelContext);
     expect(text).toContain('筹备年会');
     expect(text).toContain('订场地');
   });
@@ -535,10 +531,10 @@ describe('decompose / draft similar-task examples', () => {
     await waitForTaskIndexIdle();
 
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('propose_subtasks', { subtasks: [{ title: '第一步' }] }),
+      modelResult(
+        toolCall('propose_subtasks', { subtasks: [{ title: '第一步' }] }),
       ),
-      fauxAssistantMessage(fauxToolCall('submit_draft', { draft: '方案。' })),
+      modelResult(toolCall('submit_draft', { draft: '方案。' })),
     ]);
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await enqueueTaskDecompose(getDb(), alice.id, decomposeId, new Date());

@@ -21,7 +21,7 @@ import { AppError } from '../errors.js';
 import { assertSafeUrl } from '../extract/ssrf.js';
 import { config } from '../config.js';
 import { encryptSecret } from './crypto.js';
-import { BUILTIN_PROVIDER_IDS, testProviderModel } from './pi.js';
+import { BUILTIN_PROVIDER_IDS, testProviderModel } from './models.js';
 import { loadLlmPublic, loadLlmStore } from './store.js';
 
 export { loadLlmPublic, loadLlmStore, llmPublicOf } from './store.js';

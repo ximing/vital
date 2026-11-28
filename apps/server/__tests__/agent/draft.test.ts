@@ -1,11 +1,11 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+} from '../helpers/models.js';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -13,7 +13,7 @@ import { enqueueTaskDraft, processDueAgentJobs } from '../../src/agent/jobs.js';
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, agentJobs, agentUsage, tasks } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { resetDb } from '../helpers/db.js';
 import { injectJson } from '../helpers/http.js';
 import { inboxId, registerUser } from '../helpers/session.js';
@@ -27,7 +27,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -36,13 +36,9 @@ afterAll(async () => {
 
 /** Route every resolution to a scriptable faux provider (mirror of harness.test.ts). */
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -401,8 +397,8 @@ describe('task.draft processor', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_draft', { draft: '1. 列大纲\n2. 收集数据\n3. 约评审' }),
+      modelResult(
+        toolCall('submit_draft', { draft: '1. 列大纲\n2. 收集数据\n3. 约评审' }),
       ),
     ]);
     const taskId = await createTask(alice.token, '写季度总结', { notes: '给部门汇报用' });
@@ -435,7 +431,7 @@ describe('task.draft processor', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('submit_draft', { draft: '第一步先调研。' })),
+      modelResult(toolCall('submit_draft', { draft: '第一步先调研。' })),
     ]);
     const taskId = await createTask(alice.token, '评估新供应商');
     await injectJson(app, {
@@ -472,7 +468,7 @@ describe('task.draft processor', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('submit_draft', { draft: '不应产生。' })),
+      modelResult(toolCall('submit_draft', { draft: '不应产生。' })),
     ]);
     const taskId = await createTask(alice.token, '临时任务');
     await injectJson(app, {
@@ -536,8 +532,8 @@ describe('task.draft processor', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_draft', {
+      modelResult(
+        toolCall('submit_draft', {
           draft: '1. 列大纲\n2. 填数据',
           subtasks: [
             { title: '列大纲', estimateMinutes: 15 },

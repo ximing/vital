@@ -16,7 +16,7 @@ import { DeferredAgentJobError } from '../agent/job-runtime.js';
 import { loadAgentMemory, runProposalPass } from '../agent/harness.js';
 import { reserveBackgroundModelCall } from '../agent/model-budget.js';
 import { submitNotificationTool, type SubmitNotificationArgs } from '../agent/tools.js';
-import { resolveModelFor } from '../llm/pi.js';
+import { resolveModelFor } from '../llm/models.js';
 import { loadLlmStore } from '../llm/store.js';
 import { DEFER_THRESHOLD } from '../outcomes/rule-engine.js';
 import { logger } from '../utils/logger.js';

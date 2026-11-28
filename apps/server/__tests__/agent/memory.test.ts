@@ -1,11 +1,11 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+} from '../helpers/models.js';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -26,7 +26,7 @@ import {
   agentMemory,
   agentMemoryHistory,
 } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { resetDb } from '../helpers/db.js';
 import { injectJson } from '../helpers/http.js';
 import { registerUser } from '../helpers/session.js';
@@ -40,7 +40,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -49,13 +49,9 @@ afterAll(async () => {
 
 /** Route every resolution to a scriptable faux provider (mirror of harness.test.ts). */
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -156,7 +152,7 @@ describe('memory distill governance', () => {
     const faux = installFaux();
     await seedFeedback(alice.id);
     await getDb().update(agentActions).set({ createdAt: new Date('2020-01-01') }).where(eq(agentActions.userId, alice.id));
-    faux.setResponses([fauxAssistantMessage(fauxToolCall('submit_memories', { keep: [], update: [], add: [{ kind: 'preference', content: '最近反馈', scope: ['all'] }], drop: [] }))]);
+    faux.setResponses([modelResult(toolCall('submit_memories', { keep: [], update: [], add: [{ kind: 'preference', content: '最近反馈', scope: ['all'] }], drop: [] }))]);
     await runDistill(alice.id);
     expect(await getDb().select().from(agentMemory).where(eq(agentMemory.userId, alice.id))).toHaveLength(1);
     await runDistill(alice.id);
@@ -180,8 +176,8 @@ describe('memory distill governance', () => {
     await seedFeedback(alice.id);
 
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_memories', {
+      modelResult(
+        toolCall('submit_memories', {
           keep: [keepId, manualId],
           update: [{ id: updateId, content: '合并后的表述' }],
           add: [{ kind: 'pattern', content: '新蒸馏的模式', scope: ['cluster'] }],
@@ -240,8 +236,8 @@ describe('memory distill governance', () => {
     }
 
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_memories', {
+      modelResult(
+        toolCall('submit_memories', {
           add: [
             { kind: 'preference', content: '新增一' },
             { kind: 'pattern', content: '新增二' },
@@ -286,8 +282,8 @@ describe('memory distill governance', () => {
       ids.push(await insertMemory(alice.id, { content: `新记忆 ${String(i)}` }));
     }
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_memories', {
+      modelResult(
+        toolCall('submit_memories', {
           add: [
             { kind: 'preference', content: '新增一' },
             { kind: 'pattern', content: '新增二' },
@@ -322,8 +318,8 @@ describe('memory distill governance', () => {
       );
     }
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_memories', {
+      modelResult(
+        toolCall('submit_memories', {
           add: [
             { kind: 'preference', content: '新增一' },
             { kind: 'pattern', content: '新增二' },
@@ -348,7 +344,7 @@ describe('memory distill governance', () => {
     await seedFeedback(alice.id);
 
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('submit_memories', { keep: [], update: [], add: [], drop: [] })),
+      modelResult(toolCall('submit_memories', { keep: [], update: [], add: [], drop: [] })),
     ]);
     await runDistill(alice.id);
 

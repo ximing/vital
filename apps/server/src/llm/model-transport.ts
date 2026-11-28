@@ -1,80 +1,166 @@
-import type { Api, Context, Model, MutableModels, SimpleStreamOptions } from '@earendil-works/pi-ai';
-import type { LlmModelPricing } from '@vital/dto';
+import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { BoundModel, BoundCallInput, ModelResult } from '@soiljs/models';
 import { config } from '../config.js';
 import { pinnedFetch } from '../extract/pin.js';
 import { applyModelPricing, modelIsPriced } from './pricing.js';
 import { beginModelCall } from './telemetry.js';
+import type { ResolvedModel } from './models.js';
+import { hostControl } from './host-control.js';
+import { normalizeModelError } from './model-errors.js';
+import { ModelTrace, scrub, jsonValue } from './observability.js';
 
-/** Google adapters throw if fetch is not the global fetch. */
-const NO_CUSTOM_FETCH = new Set(['google-generative-ai', 'google-vertex']);
-
-const modelFetch: typeof globalThis.fetch = (input, init) =>
+export const modelFetch: typeof globalThis.fetch = (input, init) =>
   pinnedFetch(input, init, { production: config.NODE_ENV === 'production' });
-
-/** Replace any caller fetch so the pin cannot be skipped. Google adapters must not receive one. */
-export function withPinnedModelFetch(api: string, options: SimpleStreamOptions): SimpleStreamOptions {
-  if (NO_CUSTOM_FETCH.has(api)) {
-    if (options.fetch === undefined) return options;
-    const rest: SimpleStreamOptions = { ...options };
-    delete rest.fetch;
-    return rest;
-  }
+export function withPinnedModelFetch<T extends object>(options: T): T & { fetch: typeof fetch } {
   return { ...options, fetch: modelFetch };
 }
-
-interface ModelCall {
+const activeCalls = new Set<Promise<void>>();
+function trackCall() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  activeCalls.add(promise);
+  return {
+    promise,
+    settle() {
+      activeCalls.delete(promise);
+      resolve();
+    },
+  };
+}
+export async function drainModelCalls(): Promise<void> {
+  await Promise.allSettled([...activeCalls]);
+}
+export interface ModelCall {
   userId: string;
   capability: string;
-  models: MutableModels;
-  model: Model<Api>;
-  provider: string;
+  resolved: ResolvedModel;
   timezone: string;
-  overlay?: LlmModelPricing;
-  at?: Date;
+  trace?: ModelTrace;
+  onResult?: (result: ModelResult) => void;
+  pending?: Promise<void>[];
 }
-
-function pricedModel(input: ModelCall): Model<Api> {
-  return applyModelPricing(input.model, input.overlay, input.timezone, input.at);
-}
-
-function begin(input: ModelCall, model: Model<Api>) {
+async function begin(input: ModelCall) {
+  const { resolved } = input;
+  const model = applyModelPricing(
+    resolved.model,
+    resolved.stored.modelPricing?.[resolved.model.id],
+    input.timezone,
+  );
   return beginModelCall({
-    userId: input.userId, capability: input.capability,
-    model: model.id, provider: input.provider,
+    userId: input.userId,
+    capability: input.capability,
+    model: model.id,
+    provider: resolved.stored.id,
     priced: modelIsPriced(model),
-    ...(modelIsPriced(model) ? { pricedModel: model } : {}),
+    pricedModel: model,
   });
 }
-
-/** All product completions and streams must pass through this module. */
-export async function completeModel(input: ModelCall, context: Context, options: SimpleStreamOptions) {
-  const model = pricedModel(input);
-  const finish = await begin(input, model);
-  try {
-    const message = await input.models.completeSimple(model, context, withPinnedModelFetch(model.api, options));
-    await finish(message);
-    return message;
-  } catch (error) {
-    await finish(undefined, error);
-    throw error;
+/** One wrapper owns admission, finalization and the canonical physical generation span. */
+export function trackedModel(input: ModelCall, control = true): BoundModel {
+  const bound = input.resolved.bound;
+  const resume = AsyncLocalStorage.snapshot();
+  async function admission() {
+    try {
+      return await resume(() => begin(input));
+    } catch (error) {
+      throw control ? hostControl(error) : error;
+    }
   }
+  function callTrace(request: BoundCallInput) {
+    const trace =
+      input.trace ?? new ModelTrace(input.capability, input.userId, [input.resolved.apiKey]);
+    const startedAt = new Date().toISOString();
+    const callId = randomUUID();
+    return (result?: ModelResult, error?: unknown) => {
+      if (result) input.onResult?.(result);
+      trace.add({
+        kind: 'generation',
+        spanId: callId,
+        name: input.capability,
+        startedAt,
+        endedAt: new Date().toISOString(),
+        status: error ? 'failed' : 'completed',
+        attributes: {
+          callId,
+          providerId: input.resolved.stored.providerId,
+          modelId: bound.model,
+          nativeParameters: { ...input.resolved.route.parameters },
+          inputMessages: jsonValue(request.messages),
+          ...(result
+            ? {
+                outputMessage: { role: 'assistant', content: result.text },
+                reasoningContent: result.reasoningText,
+                toolCalls: result.toolCalls.map((call) => jsonValue(call)),
+                usage: { ...result.usage },
+                physicalAttempts: [{ physicalAttemptIndex: 1, usage: { ...result.usage } }],
+                finishReason: result.finishReason,
+              }
+            : {}),
+          requestStage: result ? 'response-received' : 'dispatched',
+        },
+      });
+      if (!input.trace) trace.finish(error ? 'failed' : 'completed');
+    };
+  }
+  return {
+    protocolId: bound.protocolId,
+    model: bound.model,
+    baseUrl: bound.baseUrl,
+    meta: bound.meta,
+    encode: (request) => bound.encode(request),
+    replay: (continuation) => bound.replay(continuation),
+    async generate(request) {
+      const tracked = trackCall();
+      try {
+        const finish = await admission();
+        const report = callTrace(request);
+        try {
+          const result = await bound.generate(request);
+          await finish(result);
+          report(result);
+          return result;
+        } catch (error) {
+          const failure = normalizeModelError(error);
+          await finish(undefined, failure);
+          report(undefined, failure);
+          throw control ? hostControl(failure, 'dispatched') : failure;
+        }
+      } finally {
+        tracked.settle();
+      }
+    },
+    async *stream(request) {
+      const tracked = trackCall();
+      input.pending?.push(tracked.promise);
+      try {
+        const finish = await admission();
+        const report = callTrace(request);
+        let result: ModelResult | undefined;
+        let failure: unknown;
+        try {
+          for await (const event of bound.stream(request)) {
+            if (event.type === 'response.completed') result = event.response;
+            yield scrub(event, [input.resolved.apiKey]);
+          }
+        } catch (error) {
+          failure = normalizeModelError(error);
+          throw control ? hostControl(failure, 'dispatched') : failure;
+        } finally {
+          await finish(result, failure);
+          report(result, failure ?? (result ? undefined : new Error('Stream interrupted')));
+        }
+      } finally {
+        tracked.settle();
+      }
+    },
+  };
 }
-
-export async function streamModel(input: ModelCall, context: Context, options: SimpleStreamOptions) {
-  const model = pricedModel(input);
-  const finish = await begin(input, model);
-  try {
-    const stream = input.models.streamSimple(model, context, withPinnedModelFetch(model.api, options));
-    const finished = stream.result().then(
-      (message) => finish(message),
-      (error: unknown) => finish(undefined, error),
-    );
-    // A caller awaits this in finally; attach a handler immediately to avoid
-    // an unhandled rejection while the Agent is still consuming the stream.
-    void finished.catch(() => {});
-    return { stream, finished };
-  } catch (error) {
-    await finish(undefined, error);
-    throw error;
-  }
+export async function completeModel(
+  input: ModelCall,
+  request: BoundCallInput,
+): Promise<ModelResult> {
+  return trackedModel(input, false).generate(request);
 }

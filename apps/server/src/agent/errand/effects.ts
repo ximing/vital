@@ -14,7 +14,7 @@ import {
   type TaskRow,
   type User,
 } from '../../db/schema.js';
-import { completeText, resolveModelFor } from '../../llm/pi.js';
+import { completeText, resolveModelFor } from '../../llm/models.js';
 import { loadLlmStore } from '../../llm/store.js';
 import { applyQuietHours } from '../../notifications/quiet-hours.js';
 import { syncTaskNotifications } from '../../notifications/outbox.js';

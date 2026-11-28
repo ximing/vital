@@ -1,5 +1,5 @@
 import { SMART_LIST_IDS, type ChatUndoHint, type PatchTaskInput, type SmartListId, type Task } from '@vital/dto';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { z } from 'zod';
 import { completeTask, createTaskFromText, patchTask } from '../../../tasks/tasks.service.js';
 import { register } from '../registry.js';

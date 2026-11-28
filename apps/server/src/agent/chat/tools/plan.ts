@@ -6,7 +6,7 @@ import {
   type ChatInvalidateTag,
   type ChatPlanDiff,
 } from '@vital/dto';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import { z } from 'zod';

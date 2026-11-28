@@ -1,5 +1,5 @@
 import type { ChatInvalidateTag, ChatUndoHint, Task, TaskPriority } from '@vital/dto';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { z } from 'zod';
 import { completeTask, patchTask } from '../../../tasks/tasks.service.js';
 import { getTask } from '../../../tasks/tasks.read.js';

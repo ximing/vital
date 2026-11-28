@@ -1,11 +1,11 @@
-import type { AgentTool } from '@earendil-works/pi-agent-core';
-import { Type, type Static } from '@earendil-works/pi-ai';
+import type { ToolDefinition } from '@soiljs/agent';
+import { Type, type Static } from '@sinclair/typebox';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { runProposalPass } from '../../harness.js';
 import { getUserEntity } from '../../../auth/auth.service.js';
 import { getDb } from '../../../db/index.js';
 import { tasks } from '../../../db/schema.js';
-import { resolveModelFor } from '../../../llm/pi.js';
+import { resolveModelFor } from '../../../llm/models.js';
 import { loadLlmStore } from '../../../llm/store.js';
 import { logger } from '../../../utils/logger.js';
 import { insertPreview } from '../store.js';
@@ -81,15 +81,15 @@ const submitMilestonesSchema = Type.Object({
 });
 type SubmitMilestonesArgs = Static<typeof submitMilestonesSchema>;
 
-function milestoneTool(capture: (ids: string[]) => void): AgentTool<typeof submitMilestonesSchema> {
+function milestoneTool(capture: (ids: string[]) => void): ToolDefinition<SubmitMilestonesArgs> {
   return {
     name: 'submit_milestones',
-    label: '提交里程碑',
+    version: '1', effect: 'none', terminatesTurn: true,
     description: '提交要标成里程碑的待办 id。只能使用给定列表里的 id。没有合适的就传空数组。',
-    parameters: submitMilestonesSchema,
-    execute: (_id, params: SubmitMilestonesArgs) => {
+    inputSchema: submitMilestonesSchema,
+    execute: (params: SubmitMilestonesArgs) => {
       capture(params.taskIds.filter((id) => typeof id === 'string'));
-      return Promise.resolve({ content: [{ type: 'text', text: 'ok' }], details: null, terminate: true });
+      return Promise.resolve({ accepted: true });
     },
   };
 }

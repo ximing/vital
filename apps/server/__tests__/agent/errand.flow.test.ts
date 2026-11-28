@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
-import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import {  modelResult, scriptedModel } from '../helpers/models.js';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { DateTime } from 'luxon';
@@ -31,7 +31,7 @@ import {
   tasks,
   users,
 } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { resetDb } from '../helpers/db.js';
 import { injectJson } from '../helpers/http.js';
 import { registerUser } from '../helpers/session.js';
@@ -48,7 +48,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
   resetErrandForTests();
 });
 
@@ -57,13 +57,9 @@ afterAll(async () => {
 });
 
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -142,7 +138,7 @@ describe('errand.run', () => {
   it('reads an article, replaces the excerpt, completes the task, and notifies', async () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage(SUMMARY)]);
+    faux.setResponses([modelResult(SUMMARY)]);
     const inboxId = await createArticle(alice.token, '有正文', '第一段说明了背景。\n\n第二段给出结论。');
     const started = await injectJson(app, {
       method: 'POST',
@@ -189,7 +185,7 @@ describe('errand.run', () => {
   it('does not write the summary again when the same read runs twice', async () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage(SUMMARY), fauxAssistantMessage('不该再写一行。')]);
+    faux.setResponses([modelResult(SUMMARY), modelResult('不该再写一行。')]);
     const inboxId = await createArticle(alice.token, '有正文', '只要这一段。');
     const first = await injectJson(app, {
       method: 'POST',
@@ -284,7 +280,7 @@ describe('errand.run', () => {
         { id: second, archive: false, addTags: ['稍后'] },
       ],
     });
-    faux.setResponses([fauxAssistantMessage(plan), fauxAssistantMessage('{"note":"不该再整理","items":[]}')]);
+    faux.setResponses([modelResult(plan), modelResult('{"note":"不该再整理","items":[]}')]);
     const ctx: ToolCtx = {
       userId: alice.id,
       timezone: ZONE,
@@ -295,8 +291,8 @@ describe('errand.run', () => {
     };
     const tool = findTool('errands.organize');
     if (!tool) throw new Error('missing errands.organize');
-    const executed = await toAgentTool(tool, ctx).execute('call', { inboxItemIds: [first, second] });
-    const result = executed.details as ToolResult;
+    const executed = await toAgentTool(tool, ctx).execute({ inboxItemIds: [first, second] }, {} as never);
+    const result = executed as ToolResult;
     expect(result.status).toBe('ok');
     await runDue();
     expect(faux.state.callCount).toBe(1);
@@ -321,10 +317,10 @@ describe('errand.run', () => {
     expect(notice?.payload.deeplink).toBe('/inbox');
     expect(notice?.payload.title).toBe(ERRAND_DONE_TITLE);
 
-    const again = await toAgentTool(tool, { ...ctx, gate: { mutated: false, plan: null } }).execute('call', {
+    const again = await toAgentTool(tool, { ...ctx, gate: { mutated: false, plan: null } }).execute( {
       inboxItemIds: [second, first],
-    });
-    expect((again.details as ToolResult).status).toBe('ok');
+    }, {} as never)
+    expect((again as ToolResult).status).toBe('ok');
     await runDue();
     expect(faux.state.callCount).toBe(1);
     expect(markerCount( (await taskOf(task.id)).notesMd, `<!-- errand:organize:${task.id} -->`)).toBe(1);
@@ -373,7 +369,7 @@ describe('errand.run', () => {
   it('still does the work but skips the outbox when the switch is off', async () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage(SUMMARY)]);
+    faux.setResponses([modelResult(SUMMARY)]);
     await getDb().update(users).set({ notifyAgentErrand: false }).where(eq(users.id, alice.id));
     const inboxId = await createArticle(alice.token, '有正文', '正文。');
     const started = await injectJson(app, {
@@ -394,7 +390,7 @@ describe('errand.run', () => {
   it('delays the report through quiet hours', async () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage(SUMMARY)]);
+    faux.setResponses([modelResult(SUMMARY)]);
     const local = DateTime.now().setZone(ZONE);
     const start = local.minus({ minutes: 30 }).toFormat('HH:mm');
     const end = local.plus({ minutes: 30 }).toFormat('HH:mm');
@@ -433,8 +429,8 @@ describe('errand.run', () => {
       gate: { mutated: false, plan: null },
       domainMutated: { value: false },
     };
-    const executed = await toAgentTool(tool, ctx).execute('call', {});
-    const result = executed.details as ToolResult;
+    const executed = await toAgentTool(tool, ctx).execute({}, {} as never);
+    const result = executed as ToolResult;
     expect(result.status).toBe('ok');
     const [job] = await getDb().select().from(agentJobs).where(eq(agentJobs.userId, alice.id));
     expect(job?.jobType).toBe('errand.run');
@@ -444,7 +440,7 @@ describe('errand.run', () => {
   it('upgrades a delegable converted task and refuses one that is not linked', async () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage(SUMMARY)]);
+    faux.setResponses([modelResult(SUMMARY)]);
     const inboxId = await createArticle(alice.token, '转成任务', '正文在这里。');
     const converted = await injectJson(app, {
       method: 'POST',

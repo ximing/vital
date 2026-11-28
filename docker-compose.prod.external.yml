@@ -32,6 +32,7 @@ x-logging: &logging
 x-app: &app
   extra_hosts:
     - 'host.docker.internal:host-gateway'
+  # Includes optional AF_CLOUD_* settings for both API and worker.
   env_file: .env
   environment:
     NODE_ENV: production

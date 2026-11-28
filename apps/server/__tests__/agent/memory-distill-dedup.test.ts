@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-  type Context,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+  type ModelContext,
+} from '../helpers/models.js';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,7 @@ import { buildDistillPrompt } from '../../src/agent/prompts.js';
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, agentJobs, agentMemory } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import {
   resetRetrievalClientsForTest,
   setRetrievalClientsForTest,
@@ -52,7 +52,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetRetrievalClientsForTest();
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -61,13 +61,9 @@ afterAll(async () => {
 
 /** Route every resolution to a scriptable faux provider (mirror of memory.test.ts). */
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -153,7 +149,7 @@ async function runDistill(
   expect(job!.lastError).toBeNull();
 }
 
-function contextText(ctx: Context): string {
+function contextText(ctx: ModelContext): string {
   return ctx.messages
     .filter((m) => m.role === 'user')
     .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
@@ -213,19 +209,19 @@ describe('memory.distill semantic dedup annotation', () => {
       { id: 'ghost-id', payload: {}, vector: [0.99, 0.1] },
     ]);
 
-    let seen: Context | null = null;
+    let seen: ModelContext | null = null;
     faux.setResponses([
       (context) => {
         seen = context;
-        return fauxAssistantMessage(
-          fauxToolCall('submit_memories', { keep: [m1, m2], update: [], add: [], drop: [] }),
+        return modelResult(
+          toolCall('submit_memories', { keep: [m1, m2], update: [], add: [], drop: [] }),
         );
       },
     ]);
     await runDistill(alice.id);
 
     expect(seen).not.toBeNull();
-    const text = contextText(seen as unknown as Context);
+    const text = contextText(seen as unknown as ModelContext);
     expect(text).toContain('语义高度相似');
     expect(text).toContain(`id=${m1} ⇔ id=${m2}`);
     expect(text).not.toContain('ghost-id');
@@ -241,19 +237,19 @@ describe('memory.distill semantic dedup annotation', () => {
       { id: m2, payload: {}, vector: [0.999, 0.04] },
     ]);
 
-    let seen: Context | null = null;
+    let seen: ModelContext | null = null;
     faux.setResponses([
       (context) => {
         seen = context;
-        return fauxAssistantMessage(
-          fauxToolCall('submit_memories', { keep: [m1, m2], update: [], add: [], drop: [] }),
+        return modelResult(
+          toolCall('submit_memories', { keep: [m1, m2], update: [], add: [], drop: [] }),
         );
       },
     ]);
     await runDistill(alice.id, { date: '2026-09-10', mode: 'maintenance', trigger: 'daily-maintenance' });
 
     expect(seen).not.toBeNull();
-    const text = contextText(seen as unknown as Context);
+    const text = contextText(seen as unknown as ModelContext);
     expect(text).toContain('语义高度相似');
     expect(text).toContain(`id=${m1} ⇔ id=${m2}`);
   });
@@ -266,12 +262,12 @@ describe('memory.distill semantic dedup annotation', () => {
     qdrant.scrollPoints.mockRejectedValue(new Error('qdrant down'));
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    let seen: Context | null = null;
+    let seen: ModelContext | null = null;
     faux.setResponses([
       (context) => {
         seen = context;
-        return fauxAssistantMessage(
-          fauxToolCall('submit_memories', { keep: [], update: [], add: [], drop: [] }),
+        return modelResult(
+          toolCall('submit_memories', { keep: [], update: [], add: [], drop: [] }),
         );
       },
     ]);
@@ -280,7 +276,7 @@ describe('memory.distill semantic dedup annotation', () => {
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('[retrieval]'), expect.anything());
     errSpy.mockRestore();
     expect(seen).not.toBeNull();
-    expect(contextText(seen as unknown as Context)).not.toContain('语义高度相似');
+    expect(contextText(seen as unknown as ModelContext)).not.toContain('语义高度相似');
     const rows = await getDb().select().from(agentMemory).where(eq(agentMemory.userId, alice.id));
     expect(rows).toHaveLength(1);
   });

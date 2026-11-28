@@ -1,7 +1,8 @@
+import { modelFailure } from '../helpers/models.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import {  modelResult, scriptedModel, toolCall } from '../helpers/models.js';
 import { eq } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import type { FastifyInstance } from 'fastify';
@@ -12,7 +13,7 @@ import { getDb } from '../../src/db/index.js';
 import { agentExecutions, agentJobs, agentModelBudgets, agentUsage, outcomes } from '../../src/db/schema.js';
 import { enqueueOutcomeRefresh, processDueAgentJobs } from '../../src/agent/jobs.js';
 import { config } from '../../src/config.js';
-import { completeText, setPiResolveOverride } from '../../src/llm/pi.js';
+import { completeText, setModelResolveOverride } from '../../src/llm/models.js';
 import { runProposalPass } from '../../src/agent/harness.js';
 import { submitHeadlineTool } from '../../src/agent/tools.js';
 import { dailyUsage } from '../../src/agent/usage.service.js';
@@ -24,7 +25,7 @@ let app: FastifyInstance;
 beforeAll(async () => { app = await buildFastify(); });
 beforeEach(resetDb);
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 afterAll(async () => { await app.close(); });
 
@@ -44,22 +45,39 @@ async function configuredUser(name = 'alice') {
 }
 
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
 
 describe('automatic model and execution telemetry', () => {
+  it('stores cache-inclusive input once, explicit zero, and partial usage on truncation', async () => {
+    const alice = await configuredUser();
+    const model = installFaux();
+    model.setResponses([
+      modelResult('cached', { usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 20, cacheWriteTokens: 10, completeness: 'complete' } }),
+      modelResult('zero', { usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, completeness: 'complete' } }),
+      modelResult('partial', { finishReason: 'length', usage: { inputTokens: null, outputTokens: 4, cacheReadTokens: null, cacheWriteTokens: null, completeness: 'partial' } }),
+    ]);
+    const input = { messages: [{ role: 'user' as const, content: 'test' }] };
+    await completeText(alice.user, 'task.parse', input);
+    await completeText(alice.user, 'task.parse', input);
+    await expect(completeText(alice.user, 'task.parse', input)).rejects.toMatchObject({ code: 'LLM_OUTPUT_TRUNCATED' });
+    const calls = await getDb().select().from(agentUsage).where(eq(agentUsage.userId, alice.id));
+    expect(calls).toHaveLength(3);
+    expect(calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ promptTokens: 100, completionTokens: 10, costMicros: null }),
+      expect.objectContaining({ promptTokens: 0, completionTokens: 0, costMicros: null }),
+      expect.objectContaining({ promptTokens: null, completionTokens: 4, status: 'failed', reason: 'LLM_OUTPUT_TRUNCATED' }),
+    ]));
+  });
+
   it('defers an exhausted background budget durably without calling a model, and lets an explicit manual request proceed', async () => {
     const alice = await configuredUser();
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage(fauxToolCall('submit_headline', { headline: 'manual result', suggestion: '' }))]);
+    faux.setResponses([modelResult(toolCall('submit_headline', { headline: 'manual result', suggestion: '' }))]);
     const day = DateTime.now().setZone(alice.user.timezone).toISODate();
     if (!day) throw new Error('invalid day');
     await getDb().insert(agentModelBudgets).values({ userId: alice.id, day, requests: config.AGENT_DAILY_MODEL_CALL_LIMIT });
@@ -95,10 +113,7 @@ describe('automatic model and execution telemetry', () => {
       const calls = await getDb().select().from(agentUsage).where(eq(agentUsage.userId, alice.id));
       const executions = await getDb().select().from(agentExecutions).where(eq(agentExecutions.userId, alice.id));
       observedRunning = calls[0]?.status === 'running' && executions[0]?.status === 'running';
-      const message = fauxAssistantMessage('private body', { stopReason: 'error', errorMessage: 'sk-private http://secret' });
-      message.usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-      return message;
+      throw modelFailure('error', 'sk-private http://secret');
     }]);
     await expect(completeText(alice.user, 'task.parse', { messages: [{ role: 'user', content: 'private prompt' }] }))
       .rejects.toMatchObject({ code: 'LLM_UNAVAILABLE' });
@@ -106,11 +121,11 @@ describe('automatic model and execution telemetry', () => {
     const calls = await getDb().select().from(agentUsage).where(eq(agentUsage.userId, alice.id));
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ status: 'failed', costMicros: null, reason: 'LLM_UNAVAILABLE' });
-    expect(calls[0]?.promptTokens).toBeGreaterThan(0);
-    expect(calls[0]?.completionTokens).toBeGreaterThan(0);
+    expect(calls[0]?.promptTokens).toBeNull();
+    expect(calls[0]?.completionTokens).toBeNull();
     expect(calls[0]?.durationMs).toBeGreaterThanOrEqual(0);
     const summary = await dailyUsage(alice.id, 30, 'UTC');
-    expect(summary).toMatchObject({ modelRequests: 1, failedRequests: 1, unknownUsageRequests: 0, unknownCostRequests: 1, legacyRuns: 0 });
+    expect(summary).toMatchObject({ modelRequests: 1, failedRequests: 1, unknownUsageRequests: 1, unknownCostRequests: 1, legacyRuns: 0 });
     const executions = await injectJson(app, { method: 'GET', url: '/api/v1/agent/executions', token: alice.token });
     expect(executions.json()[0]).toMatchObject({ status: 'failed', reason: 'LLM_UNAVAILABLE' });
     expect(JSON.stringify(executions.json())).not.toContain('sk-private');
@@ -121,8 +136,8 @@ describe('automatic model and execution telemetry', () => {
     const alice = await configuredUser();
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('unknown_tool', {})),
-      fauxAssistantMessage(fauxToolCall('submit_headline', { headline: '完成', suggestion: '' })),
+      modelResult(toolCall('unknown_tool', {})),
+      modelResult(toolCall('submit_headline', { headline: '完成', suggestion: '' })),
     ]);
     const result = await runProposalPass({
       user: alice.user, capability: 'agent.headline',
@@ -140,7 +155,7 @@ describe('automatic model and execution telemetry', () => {
   it('retains usage when the Agent returns text without a proposal', async () => {
     const alice = await configuredUser();
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage('I did not use the tool')]);
+    faux.setResponses([modelResult('I did not use the tool')]);
     await expect(runProposalPass({
       user: alice.user, capability: 'agent.headline', systemPrompt: 'submit',
       userPrompt: 'test', makeTool: submitHeadlineTool,
@@ -148,7 +163,7 @@ describe('automatic model and execution telemetry', () => {
     const calls = await getDb().select().from(agentUsage).where(eq(agentUsage.userId, alice.id));
     const executions = await getDb().select().from(agentExecutions).where(eq(agentExecutions.userId, alice.id));
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.promptTokens).toBeGreaterThan(0);
+    expect(calls[0]?.promptTokens).toBe(10);
     expect(executions[0]?.status).toBe('failed');
   });
 
@@ -156,7 +171,7 @@ describe('automatic model and execution telemetry', () => {
     const alice = await configuredUser('alice');
     const bob = await configuredUser('bob');
     const faux = installFaux();
-    faux.setResponses([fauxAssistantMessage('A'), fauxAssistantMessage('B')]);
+    faux.setResponses([modelResult('A'), modelResult('B')]);
     await Promise.all([alice, bob].map(({ user }) =>
       completeText(user, 'task.parse', { messages: [{ role: 'user', content: 'test' }] })));
     for (const account of [alice, bob]) {
@@ -189,8 +204,23 @@ describe('automatic model and execution telemetry', () => {
     visit(root);
     for (const file of files) {
       const source = readFileSync(file, 'utf8');
-      if (/\.(completeSimple|streamSimple)\(/.test(source)) expect(file).toBe(join(root, 'llm/model-transport.ts'));
+      if (/bound\.(generate|stream)\(/.test(source)) expect(file).toBe(join(root, 'llm/model-transport.ts'));
       if (/\.insert\(agentUsage\)/.test(source)) expect(file).toBe(join(root, 'llm/telemetry.ts'));
     }
+  });
+
+  it('contains no legacy SDK dependencies or imports in the server or tests', () => {
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const forbidden = ['pi-ai', 'pi-agent-core'].map(name => ['@earendil-works', name].join('/'));
+    const inspect = (path: string): void => {
+      for (const entry of readdirSync(path, { withFileTypes: true })) {
+        const file = join(path, entry.name);
+        if (entry.isDirectory()) inspect(file);
+        else if (entry.name.endsWith('.ts')) for (const name of forbidden) expect(readFileSync(file, 'utf8')).not.toContain(name);
+      }
+    };
+    inspect(join(root, 'src'));
+    inspect(join(root, '__tests__'));
+    for (const name of forbidden) expect(readFileSync(join(root, 'package.json'), 'utf8')).not.toContain(name);
   });
 });

@@ -1,3 +1,4 @@
+import { initializeRuntime, closeRuntime } from './agent/runtime-host.js';
 import { logOidcStartup } from './auth/oidc.service.js';
 import { buildFastify } from './app.js';
 import { config } from './config.js';
@@ -8,6 +9,7 @@ import { startApiTokenAccessSweeper } from './tokens/tokens.service.js';
 import { startSweeper } from './uploads/sweeper.js';
 import { logger } from './utils/logger.js';
 
+await initializeRuntime('vital-api');
 const app = await buildFastify();
 // 0.0.0.0 so Docker can publish the port; prod compose maps 127.0.0.1:3010:3010 (PR15).
 await app.listen({ port: config.PORT, host: '0.0.0.0' });
@@ -37,6 +39,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       .close()
       .then(async () => {
         await stopNotifyBus();
+        await closeRuntime();
         await pool.end();
         process.exit(0);
       })

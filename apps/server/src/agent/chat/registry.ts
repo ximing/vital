@@ -1,5 +1,6 @@
-import type { AgentTool } from '@earendil-works/pi-agent-core';
-import type { TSchema } from '@earendil-works/pi-ai';
+import type { ToolDefinition } from '@soiljs/agent';
+import { isJobControl } from '../../llm/host-control.js';
+import type { TSchema } from '@sinclair/typebox';
 import { ZodError, type ZodType } from 'zod';
 import { AppError } from '../../errors.js';
 import { needsInput, toolError, type ToolCtx, type ToolMode, type ToolResult } from './types.js';
@@ -69,14 +70,19 @@ function asText(result: ToolResult): string {
   return JSON.stringify({ status: 'ok', summary: result.summary, data: body });
 }
 
-export function toAgentTool(tool: ChatTool<unknown>, ctx: ToolCtx): AgentTool {
+export function toAgentTool(tool: ChatTool<unknown>, ctx: ToolCtx): ToolDefinition<unknown, ToolResult> {
   return {
     name: tool.name,
-    label: tool.label,
+    version: '1',
     description: tool.description,
-    parameters: tool.parameters,
-    executionMode: 'sequential',
-    execute: async (_toolCallId, params) => {
+    inputSchema: { type: 'object' },
+    modelInputSchema: tool.parameters,
+    effect: 'external',
+    toModelResult: result => {
+      const text = asText(result);
+      return text.length <= 8000 ? text : JSON.stringify({ status: result.status, truncated: true });
+    },
+    execute: async (params) => {
       let result: ToolResult;
       try {
         const planning = ctx.gate.plan != null;
@@ -105,6 +111,7 @@ export function toAgentTool(tool: ChatTool<unknown>, ctx: ToolCtx): AgentTool {
           }
         }
       } catch (err) {
+        if (isJobControl(err)) throw err;
         if (err instanceof ZodError) {
           result = needsInput('参数不完整，请用一句话说明要改什么。');
         } else if (err instanceof AppError) {
@@ -113,10 +120,7 @@ export function toAgentTool(tool: ChatTool<unknown>, ctx: ToolCtx): AgentTool {
           result = toolError('EXECUTION_FAILED', '这一步没有做成。');
         }
       }
-      return {
-        content: [{ type: 'text', text: asText(result) }],
-        details: result,
-      };
+      return result;
     },
   };
 }

@@ -1,11 +1,12 @@
-import { Agent } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { runHostTurn } from '../runtime-host.js';
+import { ModelTrace } from '../../llm/observability.js';
+import { isHostControl } from '../../llm/host-control.js';
 import type { ChatContext, ChatMessage, ChatToolCard } from '@vital/dto';
 import { loadAgentMemory, type MemoryItem } from '../harness.js';
 import { executionResult, skipExecution, withExecution } from '../executions.service.js';
 import { AppError } from '../../errors.js';
-import { modelOptions, resolveModelFor } from '../../llm/pi.js';
-import { streamModel } from '../../llm/model-transport.js';
+import { resolveModelFor } from '../../llm/models.js';
+import { trackedModel } from '../../llm/model-transport.js';
 import { loadLlmStore } from '../../llm/store.js';
 import { logger } from '../../utils/logger.js';
 import { answerMilestoneRequest, isMilestoneSplitRequest } from './tools/milestones.js';
@@ -165,6 +166,7 @@ export async function runChatTurn(input: {
       input.sink.done(box.assistantId);
       return { domainMutated: false };
     } catch (err) {
+      if (isHostControl(err)) throw err;
       logger.info('milestone split failed', { reason: err instanceof Error ? err.name : 'error' });
       const text = '这次没有拆出里程碑。';
       box.assistantId = await insertChatMessage({
@@ -207,6 +209,7 @@ export async function runChatTurn(input: {
       input.sink.done(box.assistantId);
       return { domainMutated: false };
     } catch (err) {
+      if (isHostControl(err)) throw err;
       logger.info('schedule request failed', { reason: err instanceof Error ? err.name : 'error' });
       const text = '这次没有排出方案。';
       box.assistantId = await insertChatMessage({
@@ -247,111 +250,26 @@ export async function runChatTurn(input: {
       }
       const history = foldHistory(await listChatMessages(input.userId, input.conversationId), input.userMessageId);
       const prompt = buildPrompt(input.text, history, input.page, memories);
-      const pending: Promise<unknown>[] = [];
-      const transportFailure: { error?: Error } = {};
-      let toolCalls = 0;
-      const agent = new Agent({
-        streamFn: async (model, context, options) => {
-          try {
-            const overlay = resolved.stored.modelPricing?.[model.id];
-            const tracked = await streamModel(
-              {
-                userId: input.userId,
-                capability: 'agent.chat',
-                models: resolved.models,
-                model,
-                provider: resolved.stored.id,
-                timezone: input.timezone,
-                ...(overlay ? { overlay } : {}),
-              },
-              context,
-              { ...options, ...modelOptions(model, resolved.route.parameters) },
-            );
-            pending.push(tracked.finished);
-            return tracked.stream;
-          } catch (error) {
-            transportFailure.error = error instanceof Error ? error : new Error('Model transport failed');
-            throw error;
-          }
+      const trace = new ModelTrace('agent.chat', input.userId, [resolved.apiKey], true);
+      const pending: Promise<void>[] = [];
+      const model = trackedModel({ userId: input.userId, capability: 'agent.chat', resolved,
+        timezone: input.timezone, trace, pending });
+      const outcome = await runHostTurn({ name: 'vital-chat', model,
+        instructions: SYSTEM_PROMPT, prompt,
+        tools: listTools().map(tool => toAgentTool(tool, ctx)), trace, pending,
+        timeoutMs: CHAT_TIMEOUT_MS, signal: input.signal, maxToolCalls: MAX_TOOL_ROUNDS,
+        onToken(delta) { box.text += delta; input.sink.token(delta); },
+        async onTool(name, output) {
+          const details = asToolResult(output);
+          if (!details) return;
+          const hintId = await insertChatMessage({ userId: input.userId,
+            conversationId: input.conversationId, role: 'tool', text: toolText(details),
+            toolName: name, toolPayload: details });
+          input.sink.tool(toCard(name, details, hintId));
         },
-        getApiKey: () => resolved.apiKey,
-        toolExecution: 'sequential',
-        initialState: {
-          systemPrompt: SYSTEM_PROMPT,
-          model: resolved.model,
-          tools: listTools().map((tool) => toAgentTool(tool, ctx)),
-        },
-        finishTurn: (turn) => {
-          if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') return;
-          if (toolCalls < MAX_TOOL_ROUNDS) return;
-          return { action: 'end' };
-        },
-      });
-      agent.subscribe(async (event) => {
-        if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
-          box.text += event.assistantMessageEvent.delta;
-          input.sink.token(event.assistantMessageEvent.delta);
-          return;
-        }
-        if (event.type !== 'tool_execution_end') return;
-        toolCalls += 1;
-        const details = asToolResult(
-          event.result && typeof event.result === 'object' && 'details' in event.result
-            ? (event.result as { details: unknown }).details
-            : event.result,
-        );
-        if (!details) return;
-        const hintId = await insertChatMessage({
-          userId: input.userId,
-          conversationId: input.conversationId,
-          role: 'tool',
-          text: toolText(details),
-          toolName: event.toolName,
-          toolPayload: details,
-        });
-        input.sink.tool(toCard(event.toolName, details, hintId));
-      });
-
-      const timer = setTimeout(() => {
-        agent.abort();
-      }, CHAT_TIMEOUT_MS);
-      const onAbort = () => {
-        agent.abort();
-      };
-      input.signal.addEventListener('abort', onAbort);
-      try {
-        await agent.prompt(prompt);
-      } finally {
-        clearTimeout(timer);
-        input.signal.removeEventListener('abort', onAbort);
-        await Promise.all(pending);
-      }
-
-      const aborted =
-        input.signal.aborted ||
-        agent.state.messages.some((message) => message.role === 'assistant' && message.stopReason === 'aborted');
+      }).finally(() => Promise.all(pending));
+      const aborted = input.signal.aborted || outcome.status === 'cancelled';
       box.aborted = aborted;
-      if (transportFailure.error && !aborted) {
-        box.assistantId = await insertChatMessage({
-          userId: input.userId,
-          conversationId: input.conversationId,
-          role: 'assistant',
-          text: box.text.trim() || '模型没有回应。',
-        });
-        throw transportFailure.error;
-      }
-      const failed = agent.state.messages.find(
-        (message): message is AssistantMessage => message.role === 'assistant' && message.stopReason === 'error',
-      );
-      if (failed && !aborted) {
-        box.assistantId = await insertChatMessage({
-          userId: input.userId,
-          conversationId: input.conversationId,
-          role: 'assistant',
-          text: box.text.trim() || '模型没有回应。',
-        });
-        throw new AppError(502, 'LLM_UNAVAILABLE', '模型没有回应。');
-      }
       const finalText = box.text.trim() || (aborted ? '（回复被中断）' : '已处理。');
       box.assistantId = await insertChatMessage({
         userId: input.userId,
@@ -370,6 +288,7 @@ export async function runChatTurn(input: {
         text: box.text.trim() || '（回复被中断）',
       });
     }
+    if (isHostControl(err)) throw err;
     if (!box.sentError) {
       const pub = publicError(err);
       input.sink.error(pub.code, pub.message);

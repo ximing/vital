@@ -5,6 +5,7 @@ import { AppError } from '../../src/errors.js';
 import { pinHttpTarget, setPinLookup, type PinLookupRecord, type PinnedTarget } from '../../src/extract/pin.js';
 import { inwitRequest } from '../../src/inwit/inwit.service.js';
 import { withPinnedModelFetch } from '../../src/llm/model-transport.js';
+import { bindProvider } from '../../src/llm/models.js';
 import { logger } from '../../src/utils/logger.js';
 
 vi.mock('undici', async (importOriginal) => {
@@ -179,10 +180,21 @@ describe('inwit pinned request', () => {
 });
 
 describe('model fetch pin', () => {
-  it('sets fetch for openai-completions and omits it for google adapters', () => {
+  it.each(['openai', 'anthropic', 'google', 'deepseek', 'moonshot', 'openrouter', 'groq', 'mistral', 'xai', 'zhipu'])(
+    '%s uses the DNS-pinned transport and rejects redirects', async providerId => {
+      setPinLookup(publicLookup([{ address: '1.1.1.1', family: 4 }]));
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/secret' } }));
+      const model = bindProvider({ id: providerId, providerId, label: providerId, apiKeyEnc: '', models: ['future'] },
+        { providerId, model: 'future' }, 'test-key');
+      await expect(model.generate({ messages: [{ role: 'user', content: 'hi' }] })).rejects.toThrow();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual', dispatcher: expect.any(Object) });
+    },
+  );
+  it('sets fetch for openai-completions including google adapters', () => {
     const sentinel: typeof fetch = () => Promise.reject(new Error('sentinel'));
     const signal = AbortSignal.abort();
-    const completions = withPinnedModelFetch('openai-completions', {
+    const completions = withPinnedModelFetch({
       apiKey: 'k',
       temperature: 0.2,
       signal,
@@ -196,17 +208,17 @@ describe('model fetch pin', () => {
     expect(completions.signal).toBe(signal);
     expect(completions.headers).toEqual({ 'x-test': '1' });
 
-    const google = withPinnedModelFetch('google-generative-ai', {
+    const google = withPinnedModelFetch({
       apiKey: 'g',
       temperature: 1,
       fetch: sentinel,
     });
-    expect(google.fetch).toBeUndefined();
+    expect(google.fetch).toBe(completions.fetch);
     expect(google.apiKey).toBe('g');
     expect(google.temperature).toBe(1);
 
-    const vertex = withPinnedModelFetch('google-vertex', { fetch: sentinel, apiKey: 'v' });
-    expect(vertex.fetch).toBeUndefined();
+    const vertex = withPinnedModelFetch({ fetch: sentinel, apiKey: 'v' });
+    expect(vertex.fetch).toBe(completions.fetch);
     expect(vertex.apiKey).toBe('v');
   });
 
@@ -215,7 +227,7 @@ describe('model fetch pin', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/secret' } }),
     );
-    const fetchFn = withPinnedModelFetch('openai-completions', { apiKey: 'k' }).fetch;
+    const fetchFn = withPinnedModelFetch({ apiKey: 'k' }).fetch;
     if (fetchFn === undefined) throw new Error('missing fetch');
     try {
       await fetchFn('https://example.com/v1/chat/completions');

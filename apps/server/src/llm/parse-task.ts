@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { AppError } from '../errors.js';
 import type { User } from '../db/schema.js';
 import { logger } from '../utils/logger.js';
-import { completeText } from './pi.js';
+import { completeText } from './models.js';
 import { spokenDueYmd } from './spoken-date.js';
 
 const OFFSETS = new Set<number>([5, 15, 30, 60, 1440]);

@@ -1,4 +1,4 @@
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { z } from 'zod';
 import { startOrganizeErrand, startReadErrand } from '../../errand.js';
 import { register } from '../registry.js';

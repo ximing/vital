@@ -1,4 +1,15 @@
 import { AppError } from '../errors.js';
+import { ModelError } from '@soiljs/models';
+
+export function normalizeModelError(error: unknown): unknown {
+  if (!(error instanceof ModelError)) return error;
+  if (error.code === 'timeout' || error.code === 'aborted') return AppError.of(504, 'LLM_TIMEOUT');
+  if (error.code === 'invalid_request') return AppError.of(400, 'VALIDATION_ERROR');
+  return modelResponseError(
+    'error',
+    error.statusCode === undefined ? '' : String(error.statusCode),
+  );
+}
 
 /** Provider details stay out of persisted errors; only stable categories escape. */
 export function modelResponseError(stopReason: string, detail = ''): AppError {

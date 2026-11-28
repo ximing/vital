@@ -1,8 +1,8 @@
-import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import {  modelResult, scriptedModel, modelFailure } from './helpers/models.js';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildFastify } from '../src/app.js';
-import { setPiResolveOverride } from '../src/llm/pi.js';
+import { setModelResolveOverride } from '../src/llm/models.js';
 import { resetDb } from './helpers/db.js';
 import { injectJson } from './helpers/http.js';
 import { inboxId, registerUser } from './helpers/session.js';
@@ -16,7 +16,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -25,14 +25,10 @@ afterAll(async () => {
 
 /** Route every resolution to a scriptable faux provider. */
 function installFaux(texts: string[]) {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  faux.setResponses(texts.map((t) => fauxAssistantMessage(t)));
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  faux.setResponses(texts.map((t) => modelResult(t)));
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -398,8 +394,8 @@ describe('create from text', () => {
       });
       const faux = installFaux([]);
       faux.setResponses([
-        fauxAssistantMessage('incomplete', { stopReason }),
-        fauxAssistantMessage('{"title":"买牛奶"}'),
+        stopReason === 'length' ? modelResult('incomplete', { finishReason: 'length' }) : modelFailure(stopReason),
+        modelResult('{"title":"买牛奶"}'),
       ]);
       const response = await injectJson(app, {
         method: 'POST',

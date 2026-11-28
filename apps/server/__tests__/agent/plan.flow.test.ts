@@ -41,8 +41,8 @@ function ctxFor(userId: string, timezone: string, visibleTaskIds: string[] = [])
 async function runTool(name: string, ctx: ToolCtx, params: unknown): Promise<ToolResult> {
   const tool = findTool(name);
   if (!tool) throw new Error(`missing tool ${name}`);
-  const executed = await toAgentTool(tool, ctx).execute('call', params as never);
-  return executed.details as ToolResult;
+  const executed = await toAgentTool(tool, ctx).execute(params, {} as never);
+  return executed as ToolResult;
 }
 
 function ymdOf(iso: string | null, zone: string): string | null {

@@ -1,5 +1,5 @@
 import type { ChatUndoHint, Habit, PatchHabitInput } from '@vital/dto';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { z } from 'zod';
 import {
   createHabit,

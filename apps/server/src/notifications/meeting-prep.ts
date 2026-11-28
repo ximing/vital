@@ -16,7 +16,7 @@ import {
   type NotificationOutboxRow,
   type User,
 } from '../db/schema.js';
-import { resolveModelFor } from '../llm/pi.js';
+import { resolveModelFor } from '../llm/models.js';
 import { loadLlmStore } from '../llm/store.js';
 import { searchAll } from '../retrieval/search.js';
 import { searchSimilarTasks } from '../retrieval/tasks.js';

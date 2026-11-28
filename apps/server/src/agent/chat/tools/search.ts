@@ -1,4 +1,4 @@
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { z } from 'zod';
 import { listOutcomes, getOutcomeDetail } from '../../../outcomes/outcomes.service.js';
 import { searchAll } from '../../../retrieval/search.js';

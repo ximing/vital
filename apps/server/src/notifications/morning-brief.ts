@@ -20,7 +20,7 @@ import {
 import { DeferredAgentJobError } from '../agent/job-runtime.js';
 import { reserveBackgroundModelCall } from '../agent/model-budget.js';
 import { loadLlmStore } from '../llm/store.js';
-import { completeText, resolveModelFor } from '../llm/pi.js';
+import { completeText, resolveModelFor } from '../llm/models.js';
 import { logger } from '../utils/logger.js';
 import { loadRhythmProfileSafe } from '../agent/rhythm-distill.js';
 import { rhythmBriefClause } from '../agent/rhythm-profile.js';

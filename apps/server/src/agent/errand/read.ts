@@ -12,7 +12,7 @@ import {
   type TaskRow,
   type User,
 } from '../../db/schema.js';
-import { resolveModelFor } from '../../llm/pi.js';
+import { resolveModelFor } from '../../llm/models.js';
 import { loadLlmStore } from '../../llm/store.js';
 import { getInboxList } from '../../lists/lists.service.js';
 import { createTaskInTx } from '../../tasks/tasks.write.js';

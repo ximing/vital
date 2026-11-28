@@ -28,7 +28,7 @@ import {
   type NotificationOutboxPayload,
   type User,
 } from '../db/schema.js';
-import { resolveModelFor } from '../llm/pi.js';
+import { resolveModelFor } from '../llm/models.js';
 import { loadLlmStore } from '../llm/store.js';
 import { logger } from '../utils/logger.js';
 import { currentPeriod, periodInstants, previousPeriodStart, type PeriodBounds } from '../reports/period.js';

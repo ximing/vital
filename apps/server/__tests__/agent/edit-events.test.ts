@@ -1,16 +1,16 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+} from '../helpers/models.js';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { enqueueOutcomeRefresh, processDueAgentJobs } from '../../src/agent/jobs.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, agentEditEvents, outcomes } from '../../src/db/schema.js';
@@ -20,13 +20,9 @@ import { inboxId, registerUser } from '../helpers/session.js';
 
 /** Route every resolution to a scriptable faux provider (mirror of harness.test.ts). */
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -66,7 +62,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -296,8 +292,8 @@ describe('agent write paths never produce edit events', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_headline', { headline: '在推进 Q3 上线', suggestion: '先完成设计稿' }),
+      modelResult(
+        toolCall('submit_headline', { headline: '在推进 Q3 上线', suggestion: '先完成设计稿' }),
       ),
     ]);
     const outcomeId = await createOutcome(alice.token, '上线 Q3');

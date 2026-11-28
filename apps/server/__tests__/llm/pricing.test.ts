@@ -1,21 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Api, Model } from '@earendil-works/pi-ai';
+import type { PricedModel } from '../../src/llm/pricing.js';
 import { applyModelPricing, costMicrosFromUsage, modelIsPriced } from '../../src/llm/pricing.js';
 
-function modelWithCost(cost: Model<Api>['cost']): Model<Api> {
-  return {
-    id: 'm',
-    name: 'm',
-    api: 'openai-completions',
-    provider: 'custom',
-    baseUrl: 'http://example.test',
-    reasoning: false,
-    input: ['text'],
-    cost,
-    contextWindow: 128_000,
-    maxTokens: 8_192,
-  };
-}
+function modelWithCost(cost: PricedModel['cost']): PricedModel { return { id: 'm', cost }; }
 
 describe('applyModelPricing', () => {
   it('leaves catalog cost (and tiers) alone when there is no overlay', () => {
@@ -73,12 +60,11 @@ describe('applyModelPricing', () => {
     );
     expect(
       costMicrosFromUsage(model, {
-        input: 1_000_000,
-        output: 500_000,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 1_500_000,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        inputTokens: 1_000_000,
+        outputTokens: 500_000,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        completeness: 'complete',
       }),
     ).toBe(2_000_000);
   });

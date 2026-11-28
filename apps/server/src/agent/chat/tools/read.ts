@@ -1,5 +1,5 @@
 import type { Task } from '@vital/dto';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { z } from 'zod';
 import { listHabits } from '../../../habits/habits.service.js';
 import { getTodayDashboard } from '../../../outcomes/outcomes.service.js';

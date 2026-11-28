@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { AppError } from '../errors.js';
 import { requireAuth } from '../plugins/auth.js';
 import { limitLlm } from '../plugins/rate-limit.js';
-import { llmCatalog } from './pi.js';
+import { llmCatalog } from './models.js';
 import {
   addLlmProvider,
   patchLlmProvider,

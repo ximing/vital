@@ -11,10 +11,11 @@ import { userLlmProviders, userLlmRoutes } from '../../src/db/schema.js';
 import { encryptSecret } from '../../src/llm/crypto.js';
 import {
   completeText,
+  bindProvider,
   resolveModelFor,
-  setPiResolveOverride,
+  setModelResolveOverride,
   testProviderModel,
-} from '../../src/llm/pi.js';
+} from '../../src/llm/models.js';
 
 let app: FastifyInstance;
 beforeAll(async () => { app = await buildFastify(); });
@@ -76,19 +77,14 @@ beforeEach(async () => {
       const payload = JSON.parse(body) as Record<string, unknown>;
       requests.push(payload);
       if (reject || (payload.thinking as { type?: string } | undefined)?.type !== 'enabled') {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(reject ? 503 : 400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'Thinking must be enabled' } }));
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.end(
-        'data: ' +
-          JSON.stringify({
-            id: 'test',
-            choices: [{ index: 0, delta: { content: '{"title":"测试"}' }, finish_reason: 'stop' }],
-          }) +
-          '\n\ndata: [DONE]\n\n',
-      );
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'test', choices: [{ index: 0,
+        message: { role: 'assistant', content: '{"title":"测试"}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 } }));
     })().catch(() => {
       res.writeHead(500);
       res.end();
@@ -99,15 +95,15 @@ beforeEach(async () => {
   if (!address || typeof address === 'string') throw new Error('No address');
   const resolved = resolveModelFor(store, 'task.parse');
   if (!resolved) throw new Error('No model');
-  setPiResolveOverride((_stored, route) => ({
+  setModelResolveOverride((_stored, route, apiKey, json) => ({
     ...resolved,
     route,
-    model: { ...resolved.model, baseUrl: `http://127.0.0.1:${address.port}/v1` },
+    bound: bindProvider({ ..._stored, baseUrl: `http://127.0.0.1:${address.port}/v1` }, route, apiKey, json),
   }));
 });
 
 afterEach(async () => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
   await new Promise<void>((resolve, rejectClose) =>
     server.close((err) => {
       if (err) rejectClose(err);

@@ -1,11 +1,12 @@
+import { modelFailure } from '../helpers/models.js';
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+} from '../helpers/models.js';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -13,7 +14,7 @@ import { enqueueAgentJob, enqueueOutcomeRefresh, processDueAgentJobs } from '../
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, agentJobs, agentMemory, agentUsage, habits, outcomes, tasks } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { refreshOutcomeRuleFields } from '../../src/outcomes/outcomes.service.js';
 import { resetDb } from '../helpers/db.js';
 import { injectJson } from '../helpers/http.js';
@@ -42,7 +43,7 @@ it('cluster ignores foreign IDs and revalidates eligibility changed while the mo
     expect(JSON.stringify(context)).not.toContain(foreign[0]);
     await getDb().update(tasks).set({ status: 'done' }).where(eq(tasks.id, own[0]!));
     await getDb().update(tasks).set({ deletedAt: new Date() }).where(eq(tasks.id, own[1]!));
-    return fauxAssistantMessage(fauxToolCall('propose_threads', { threads: [
+    return modelResult(toolCall('propose_threads', { threads: [
       { name: 'stale proposal', headline: '', taskIds: [own[0]!, own[1]!] },
       { name: 'valid proposal', headline: '', taskIds: [own[2]!, own[3]!, foreign[0]!, foreign[1]!] },
     ] }));
@@ -82,7 +83,7 @@ it('cluster attaches tasks to an existing thread of the same name', async () => 
   const outcomeId = await createOutcome(alice.token, 'Agent 调研');
   const ids = await unassignedTasks(alice.token);
   const faux = installFaux();
-  faux.setResponses([() => fauxAssistantMessage(fauxToolCall('propose_threads', {
+  faux.setResponses([() => modelResult(toolCall('propose_threads', {
     threads: [{ name: 'agent 调研', headline: '继续', taskIds: ids }],
   }))]);
   await enqueueAgentJob(getDb(), { userId: alice.id, jobType: 'outcome.cluster', dedupKey: `cluster-attach:${alice.id}`, payload: { date: 'today' }, scheduledAt: new Date() });
@@ -104,7 +105,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -113,13 +114,9 @@ afterAll(async () => {
 
 /** Route every resolution to a scriptable faux provider (mirror of llm.flow.test.ts). */
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -183,8 +180,8 @@ describe('agent harness: outcome.refresh', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_headline', { headline: '在推进 Q3 上线', suggestion: '先完成设计稿' }),
+      modelResult(
+        toolCall('submit_headline', { headline: '在推进 Q3 上线', suggestion: '先完成设计稿' }),
       ),
     ]);
     const outcomeId = await createOutcome(alice.token);
@@ -242,8 +239,8 @@ describe('agent harness: outcome.refresh', () => {
       (context) => {
         expect(JSON.stringify(context)).toContain(habitId);
         expect(JSON.stringify(context)).toContain('锻炼');
-        return fauxAssistantMessage(
-          fauxToolCall('submit_headline', {
+        return modelResult(
+          toolCall('submit_headline', {
             headline: '近 7 天锻炼有进展',
             suggestion: '今天继续锻炼',
             attachHabitIds: [habitId],
@@ -293,7 +290,7 @@ describe('agent harness: outcome.refresh', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage('boom', { stopReason: 'error', errorMessage: 'provider 5xx' }),
+      modelFailure('error', 'provider 5xx'),
     ]);
     const outcomeId = await createOutcome(alice.token);
     await createTask(alice.token, outcomeId, '写设计稿');
@@ -311,8 +308,8 @@ describe('agent harness: outcome.refresh', () => {
     expect(refreshJob.nextAttemptAt!.getTime()).toBeLessThan(t0.getTime() + 40_000);
 
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_headline', { headline: '恢复了', suggestion: '' }),
+      modelResult(
+        toolCall('submit_headline', { headline: '恢复了', suggestion: '' }),
       ),
     ]);
     await processDueAgentJobs(new Date(refreshJob.nextAttemptAt!.getTime() + 1_000));
@@ -352,8 +349,8 @@ describe('agent harness: outcome.refresh', () => {
     const alice = await setupFauxUser('alice');
     const faux = installFaux();
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_headline', { headline: '原始状态', suggestion: '建议' }),
+      modelResult(
+        toolCall('submit_headline', { headline: '原始状态', suggestion: '建议' }),
       ),
     ]);
     const outcomeId = await createOutcome(alice.token);
@@ -394,12 +391,12 @@ describe('agent harness: outcome.refresh', () => {
       content: '用户偏好：headline 不要出现「冲刺」',
     });
 
-    let seenContext: { messages: { role: string; content: unknown }[] } | null = null;
+    let seenContext: { messages: readonly { role: string; content: unknown }[] } | null = null;
     faux.setResponses([
       (context) => {
         seenContext = context;
-        return fauxAssistantMessage(
-          fauxToolCall('submit_headline', { headline: '稳步推进', suggestion: '' }),
+        return modelResult(
+          toolCall('submit_headline', { headline: '稳步推进', suggestion: '' }),
         );
       },
     ]);

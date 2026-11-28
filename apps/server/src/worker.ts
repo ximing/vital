@@ -1,3 +1,4 @@
+import { initializeRuntime, closeRuntime } from './agent/runtime-host.js';
 import { drainAgentJobs, processDueAgentJobs, recoverStuckAgentJobs } from './agent/jobs.js';
 import { runAgentScheduler } from './agent/scheduler.js';
 import { config } from './config.js';
@@ -105,6 +106,7 @@ async function schedule(): Promise<void> {
   }
 }
 
+await initializeRuntime('vital-worker');
 const poll = setInterval(() => {
   track(tick);
   track(extractJobs);
@@ -142,6 +144,7 @@ function shutdown(sig: string): void {
   void (async () => {
     await drainAgentJobs();
     await Promise.allSettled([...inFlight]);
+    await closeRuntime();
     await pool.end();
   })().then(
     () => process.exit(0),

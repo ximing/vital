@@ -5,7 +5,7 @@ import type { LlmModelPricing, LlmParameters, LlmRouting } from '@vital/dto';
 /** Stored LLM provider config. apiKeyEnc is encryptSecret() output — never leaves the server. */
 export interface StoredLlmProvider {
   id: string;
-  /** pi-ai builtin provider id ('openai', 'anthropic', …) or 'custom'. */
+  /** Vital builtin provider id ('openai', 'anthropic', …) or 'custom'. */
   providerId: string;
   label: string;
   baseUrl?: string;

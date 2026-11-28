@@ -1,5 +1,5 @@
 import type { ChatPlanDiff } from '@vital/dto';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from '@sinclair/typebox';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { spokenDueYmd } from '../../../llm/spoken-date.js';

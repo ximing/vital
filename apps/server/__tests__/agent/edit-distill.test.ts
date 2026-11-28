@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test row assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-  type Context,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+  type ModelContext,
+} from '../helpers/models.js';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -20,7 +20,7 @@ import {
   agentJobs,
   agentScheduling,
 } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { resetDb } from '../helpers/db.js';
 import { injectJson } from '../helpers/http.js';
 import { registerUser } from '../helpers/session.js';
@@ -36,7 +36,7 @@ beforeAll(async () => {
 beforeEach(resetDb);
 
 afterEach(() => {
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -141,13 +141,9 @@ describe('buildDistillPrompt edit facts', () => {
 
 describe('processMemoryDistill consumes edit events', () => {
   function installFaux() {
-    const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-    setPiResolveOverride((stored, route, apiKey) => {
-      const models = createModels();
-      models.setProvider(faux.provider);
-      const model = models.getModel('faux', route.model);
-      if (!model) return null;
-      return { models, model, apiKey, route, stored };
+    const faux = scriptedModel();
+    setModelResolveOverride((stored, route, apiKey) => {
+      return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
     });
     return faux;
   }
@@ -178,7 +174,7 @@ describe('processMemoryDistill consumes edit events', () => {
     return user;
   }
 
-  function contextText(ctx: Context): string {
+  function contextText(ctx: ModelContext): string {
     return ctx.messages
       .filter((m) => m.role === 'user')
       .map((m) =>
@@ -218,18 +214,18 @@ describe('processMemoryDistill consumes edit events', () => {
       { field: 'title', before: '写季度总结', after: '写周报' },
     ]);
 
-    let seen: Context | null = null;
+    let seen: ModelContext | null = null;
     faux.setResponses([
       (context) => {
         seen = context;
-        return fauxAssistantMessage(fauxToolCall('submit_memories', { keep: [], update: [], add: [], drop: [] }));
+        return modelResult(toolCall('submit_memories', { keep: [], update: [], add: [], drop: [] }));
       },
     ]);
     await runDistill(alice.id);
 
     // The edit fact reached the model.
     expect(seen).not.toBeNull();
-    const text = contextText(seen as unknown as Context);
+    const text = contextText(seen as unknown as ModelContext);
     expect(text).toContain('[edit/task] 标题 "写季度总结" → "写周报"');
 
     // Consumption is recorded with the processing job.

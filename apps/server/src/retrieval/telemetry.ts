@@ -1,4 +1,4 @@
-import type { AssistantMessage } from '@earendil-works/pi-ai';
+import type { UsageResult } from '../llm/telemetry.js';
 import { beginModelCall } from '../llm/telemetry.js';
 import { logger } from '../utils/logger.js';
 
@@ -9,17 +9,9 @@ export interface RetrievalTelemetryOptions {
   model: string;
 }
 
-function syntheticUsageMessage(promptTokens: number): AssistantMessage {
-  return {
-    stopReason: 'stop',
-    usage: {
-      input: promptTokens,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
-  } as unknown as AssistantMessage;
+function retrievalUsage(promptTokens: number): UsageResult {
+  return { finishReason: 'stop', usage: { inputTokens: promptTokens, outputTokens: 0,
+    cacheReadTokens: 0, cacheWriteTokens: 0, completeness: 'complete' } };
 }
 
 /**
@@ -50,7 +42,7 @@ export async function withRetrievalTelemetry<T>(
   }
   try {
     const { result, promptTokens } = await run();
-    if (finalize) await finalize(syntheticUsageMessage(promptTokens));
+    if (finalize) await finalize(retrievalUsage(promptTokens));
     return result;
   } catch (err) {
     if (finalize) await finalize(undefined, err);

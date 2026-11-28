@@ -1,11 +1,11 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixture assertions */
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-} from '@earendil-works/pi-ai';
+
+  modelResult,
+  scriptedModel,
+  toolCall,
+} from '../helpers/models.js';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,7 @@ import {
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, agentJobs, agentMemory } from '../../src/db/schema.js';
-import { setPiResolveOverride } from '../../src/llm/pi.js';
+import { setModelResolveOverride } from '../../src/llm/models.js';
 import { waitForIndexIdle } from '../../src/retrieval/pipeline.js';
 import {
   resetRetrievalClientsForTest,
@@ -89,7 +89,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetRetrievalClientsForTest();
-  setPiResolveOverride(null);
+  setModelResolveOverride(null);
 });
 
 afterAll(async () => {
@@ -98,13 +98,9 @@ afterAll(async () => {
 
 /** Route every resolution to a scriptable faux provider (mirror of memory.test.ts). */
 function installFaux() {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
-  setPiResolveOverride((stored, route, apiKey) => {
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const model = models.getModel('faux', route.model);
-    if (!model) return null;
-    return { models, model, apiKey, route, stored };
+  const faux = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => {
+    return { bound: faux.bound, model: { id: route.model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }, apiKey, route, stored };
   });
   return faux;
 }
@@ -261,8 +257,8 @@ describe('memory distill index hooks', () => {
     await seedFeedback(alice.id);
 
     faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall('submit_memories', {
+      modelResult(
+        toolCall('submit_memories', {
           keep: [keepId],
           update: [{ id: updateId, content: '合并后的表述' }],
           add: [{ kind: 'pattern', content: '蒸馏出的模式', scope: ['cluster'] }],

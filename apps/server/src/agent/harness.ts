@@ -1,16 +1,17 @@
-import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
+import type { ToolDefinition } from '@soiljs/agent';
+import { runHostTurn } from './runtime-host.js';
+import { ModelTrace } from '../llm/observability.js';
+import { isHostControl } from '../llm/host-control.js';
 import type { LlmCapability } from '@vital/dto';
 import { and, arrayContains, desc, eq, inArray, or } from 'drizzle-orm';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import { agentMemory, type AgentJobRow, type AgentMemoryScope, type User } from '../db/schema.js';
-import { modelOptions, resolveModelFor, type LlmRunUsage } from '../llm/pi.js';
+import { runUsage, resolveModelFor, type LlmRunUsage } from '../llm/models.js';
 import { loadLlmStore } from '../llm/store.js';
-import { streamModel } from '../llm/model-transport.js';
+import { trackedModel } from '../llm/model-transport.js';
 import { skipExecution, withExecution } from './executions.service.js';
 import { AppError } from '../errors.js';
-import { modelResponseError } from '../llm/model-errors.js';
 import { searchMemories } from '../retrieval/pipeline.js';
 
 /** Hard cap for one agent run; abort lands as stopReason 'aborted' → backoff. */
@@ -138,7 +139,7 @@ export async function runProposalPass<T>(input: {
   capability: LlmCapability;
   systemPrompt: string;
   userPrompt: string;
-  makeTool: (capture: (args: T) => void) => AgentTool;
+  makeTool: (capture: (args: T) => void) => ToolDefinition<T>;
 }): Promise<ProposalPassResult<T> | null> {
   return withExecution({ userId: input.user.id, capability: input.capability }, async () => {
   const resolved = resolveModelFor(await loadLlmStore(input.user.id), input.capability);
@@ -149,66 +150,21 @@ export async function runProposalPass<T>(input: {
   const tool = input.makeTool((args) => {
     box.value = args;
   });
-  const pendingCalls: Promise<void>[] = [];
-  const transportFailure: { error?: Error } = {};
-  const agent = new Agent({
-    streamFn: async (model, context, options) => {
-      try {
-        const overlay = resolved.stored.modelPricing?.[model.id];
-        const tracked = await streamModel({
-        userId: input.user.id, capability: input.capability,
-        models: resolved.models, model, provider: resolved.stored.id,
-        timezone: input.user.timezone, ...(overlay ? { overlay } : {}),
-      }, context, { ...options, ...modelOptions(model, resolved.route.parameters) });
-      pendingCalls.push(tracked.finished);
-      return tracked.stream;
-      } catch (error) {
-        // The SDK can convert a stream-factory exception into an assistant
-        // error message. Preserve typed deferral/lease errors for the queue.
-        transportFailure.error = error instanceof Error ? error : new Error('Model transport failed', { cause: error });
-        throw error;
+  const trace = new ModelTrace(input.capability, input.user.id, [resolved.apiKey], true);
+  const usage: LlmRunUsage = { promptTokens: 0, completionTokens: 0, costMicros: 0 };
+  const pending: Promise<void>[] = [];
+  const model = trackedModel({ userId: input.user.id, capability: input.capability, resolved,
+    timezone: input.user.timezone, trace, pending, onResult(result) {
+      const next = runUsage(resolved, result.usage, input.user.timezone);
+      for (const key of ['promptTokens', 'completionTokens', 'costMicros'] as const) {
+        usage[key] = usage[key] === null || next[key] === null ? null : usage[key] + next[key];
       }
-    },
-    getApiKey: () => resolved.apiKey,
-    initialState: {
-      systemPrompt: input.systemPrompt,
-      model: resolved.model,
-      tools: [tool],
-    },
-    finishTurn: (turn) => {
-      if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') return;
-      if (box.value === null) return;
-      return { action: 'end' };
-    },
-  });
-
-  const timeout = setTimeout(() => {
-    agent.abort();
-  }, RUN_TIMEOUT_MS);
-  try {
-    await agent.prompt(input.userPrompt);
-  } finally {
-    clearTimeout(timeout);
-    await Promise.all(pendingCalls);
-  }
-
-  if (transportFailure.error !== undefined) throw transportFailure.error;
-
-  const assistant = agent.state.messages.filter(
-    (m): m is AssistantMessage => m.role === 'assistant',
-  );
-  const failed = assistant.find((m) => m.stopReason === 'error' || m.stopReason === 'aborted');
-  if (failed) throw modelResponseError(failed.stopReason, failed.errorMessage);
+    } });
+  const outcome = await runHostTurn({ name: `proposal-${tool.name}`, model,
+    instructions: input.systemPrompt, prompt: input.userPrompt, tools: [tool as ToolDefinition], trace, pending,
+    timeoutMs: RUN_TIMEOUT_MS, requireToolTermination: true }).finally(() => Promise.all(pending));
+  if (outcome.status === 'cancelled') throw AppError.of(504, 'LLM_TIMEOUT');
   if (box.value === null) throw new AppError(502, 'LLM_INVALID_PROPOSAL', 'agent did not submit a proposal');
-
-  const usage: LlmRunUsage = assistant.reduce<LlmRunUsage>(
-    (acc, m) => ({
-      promptTokens: acc.promptTokens + m.usage.input,
-      completionTokens: acc.completionTokens + m.usage.output,
-      costMicros: acc.costMicros + Math.round(m.usage.cost.total * 1_000_000),
-    }),
-    { promptTokens: 0, completionTokens: 0, costMicros: 0 },
-  );
   return { args: box.value, usage, model: resolved.model.id };
   });
 }
@@ -224,7 +180,7 @@ export async function runWithCritic<T>(input: {
   capability: LlmCapability;
   systemPrompt: string;
   userPrompt: string;
-  makeTool: (capture: (args: T) => void) => AgentTool;
+  makeTool: (capture: (args: T) => void) => ToolDefinition<T>;
 }): Promise<ProposalPassResult<T> | null> {
   const first = await runProposalPass<T>({
     user: input.user,
@@ -247,7 +203,8 @@ export async function runWithCritic<T>(input: {
     });
     if (!second) return first;
     return second;
-  } catch {
+  } catch (error) {
+    if (isHostControl(error)) throw error;
     return first;
   }
 }
