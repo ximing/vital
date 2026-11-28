@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { BoundModel, BoundCallInput, ModelResult } from '@soiljs/models';
+import type { BoundModel, BoundCallInput, JsonValue, ModelResult } from '@soiljs/models';
 import { config } from '../config.js';
 import { pinnedFetch } from '../extract/pin.js';
 import { applyModelPricing, modelIsPriced } from './pricing.js';
@@ -8,7 +8,13 @@ import { beginModelCall } from './telemetry.js';
 import type { ResolvedModel } from './models.js';
 import { hostControl } from './host-control.js';
 import { normalizeModelError } from './model-errors.js';
-import { ModelTrace, scrub, jsonValue } from './observability.js';
+import {
+  ModelTrace,
+  scrub,
+  jsonValue,
+  serializeTraceError,
+  isDailyModelBudget,
+} from './observability.js';
 
 export const modelFetch: typeof globalThis.fetch = (input, init) =>
   pinnedFetch(input, init, { production: config.NODE_ENV === 'production' });
@@ -58,6 +64,12 @@ async function begin(input: ModelCall) {
     pricedModel: model,
   });
 }
+function stagedError(error: unknown, secrets: readonly string[], requestStage: string): JsonValue {
+  const serialized = serializeTraceError(error, secrets);
+  if (!serialized || typeof serialized !== 'object' || Array.isArray(serialized)) return serialized;
+  if (typeof serialized.requestStage === 'string') return serialized;
+  return { ...serialized, requestStage };
+}
 /** One wrapper owns admission, finalization and the canonical physical generation span. */
 export function trackedModel(input: ModelCall, control = true): BoundModel {
   const bound = input.resolved.bound;
@@ -74,15 +86,24 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
       input.trace ?? new ModelTrace(input.capability, input.userId, [input.resolved.apiKey]);
     const startedAt = new Date().toISOString();
     const callId = randomUUID();
-    return (result?: ModelResult, error?: unknown) => {
+    return (
+      result: ModelResult | undefined,
+      error: unknown,
+      stage: {
+        deliveryState: 'not-sent' | 'may-have-been-sent' | 'response-received';
+        requestStage: 'admission_rejected' | 'dispatched' | 'response-received';
+      },
+    ) => {
       if (result) input.onResult?.(result);
+      const serialized = error === undefined ? undefined : stagedError(error, trace.secrets, stage.requestStage);
       trace.add({
         kind: 'generation',
         spanId: callId,
         name: input.capability,
         startedAt,
         endedAt: new Date().toISOString(),
-        status: error ? 'failed' : 'completed',
+        status: error === undefined ? 'completed' : 'failed',
+        ...(serialized !== undefined ? { error: serialized } : {}),
         attributes: {
           callId,
           providerId: input.resolved.stored.providerId,
@@ -99,10 +120,16 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
                 finishReason: result.finishReason,
               }
             : {}),
-          requestStage: result ? 'response-received' : 'dispatched',
+          deliveryState: stage.deliveryState,
+          requestStage: stage.requestStage,
         },
       });
-      if (!input.trace) trace.finish(error ? 'failed' : 'completed');
+      if (!input.trace)
+        trace.finish(error === undefined ? 'completed' : isDailyModelBudget(error) ? 'budget_exhausted' : 'failed', {
+          ...(error !== undefined ? { error: serialized ?? error } : {}),
+          input: request.messages,
+          ...(result ? { output: result.text } : {}),
+        });
     };
   }
   return {
@@ -114,18 +141,27 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
     replay: (continuation) => bound.replay(continuation),
     async generate(request) {
       const tracked = trackCall();
+      const report = callTrace(request);
       try {
-        const finish = await admission();
-        const report = callTrace(request);
+        let finish: Awaited<ReturnType<typeof admission>>;
+        try {
+          finish = await admission();
+        } catch (error) {
+          report(undefined, error, { deliveryState: 'not-sent', requestStage: 'admission_rejected' });
+          throw error;
+        }
         try {
           const result = await bound.generate(request);
           await finish(result);
-          report(result);
+          report(result, undefined, {
+            deliveryState: 'response-received',
+            requestStage: 'response-received',
+          });
           return result;
         } catch (error) {
           const failure = normalizeModelError(error);
           await finish(undefined, failure);
-          report(undefined, failure);
+          report(undefined, failure, { deliveryState: 'may-have-been-sent', requestStage: 'dispatched' });
           throw control ? hostControl(failure, 'dispatched') : failure;
         }
       } finally {
@@ -135,9 +171,15 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
     async *stream(request) {
       const tracked = trackCall();
       input.pending?.push(tracked.promise);
+      const report = callTrace(request);
       try {
-        const finish = await admission();
-        const report = callTrace(request);
+        let finish: Awaited<ReturnType<typeof admission>>;
+        try {
+          finish = await admission();
+        } catch (error) {
+          report(undefined, error, { deliveryState: 'not-sent', requestStage: 'admission_rejected' });
+          throw error;
+        }
         let result: ModelResult | undefined;
         let failure: unknown;
         try {
@@ -150,7 +192,18 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
           throw control ? hostControl(failure, 'dispatched') : failure;
         } finally {
           await finish(result, failure);
-          report(result, failure ?? (result ? undefined : new Error('Stream interrupted')));
+          if (failure !== undefined)
+            report(result, failure, { deliveryState: 'may-have-been-sent', requestStage: 'dispatched' });
+          else if (result)
+            report(result, undefined, {
+              deliveryState: 'response-received',
+              requestStage: 'response-received',
+            });
+          else
+            report(undefined, new Error('Stream interrupted'), {
+              deliveryState: 'may-have-been-sent',
+              requestStage: 'dispatched',
+            });
         }
       } finally {
         tracked.settle();

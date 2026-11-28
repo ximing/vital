@@ -16,6 +16,8 @@ import {
   type ModelTrace,
   scrub,
   jsonValue,
+  serializeTraceError,
+  isDailyModelBudget,
 } from '../llm/observability.js';
 import { drainModelCalls } from '../llm/model-transport.js';
 import { hostControl, restoreControl } from '../llm/host-control.js';
@@ -94,6 +96,7 @@ function runtimeTool(
           startedAt,
           endedAt: new Date().toISOString(),
           status: 'failed',
+          error: serializeTraceError(error, state.trace.secrets),
           attributes: { toolName: tool.name },
         });
         throw hostControl(error, 'dispatched');
@@ -142,6 +145,7 @@ export async function runHostTurn(input: HostTurnInput): Promise<TurnOutcome> {
   }
 }
 async function execute(input: HostTurnInput): Promise<TurnOutcome> {
+  input.trace.annotate({ input: input.prompt });
   const runtime = await initializeRuntime();
   const bindingId = randomUUID();
   const resume = AsyncLocalStorage.snapshot();
@@ -179,8 +183,10 @@ async function execute(input: HostTurnInput): Promise<TurnOutcome> {
   let unsubscribe: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancel: (() => void) | undefined;
+  let failure: unknown;
   try {
     const session = await runtime.openSession(agent);
+    input.trace.annotate({ hostSessionId: session.id });
     unsubscribe = runtime.subscribeRealtime((event) => {
       if (event.sessionId === session.id && event.type === 'text.delta')
         input.onToken?.(event.delta ?? '');
@@ -191,6 +197,7 @@ async function execute(input: HostTurnInput): Promise<TurnOutcome> {
         limits: { maxToolCalls: input.maxToolCalls ?? 12 },
       }),
     );
+    input.trace.annotate({ hostRunId: turn.id });
     cancel = () => {
       void turn.cancel().catch(() => {});
     };
@@ -207,12 +214,18 @@ async function execute(input: HostTurnInput): Promise<TurnOutcome> {
       throw new AppError(502, 'LLM_INVALID_PROPOSAL', 'agent did not submit a proposal');
     }
     input.trace.finish(
-      result.status === 'completed'
-        ? 'completed'
-        : result.status === 'cancelled'
-          ? 'cancelled'
-          : 'failed',
-      result.stopReason,
+      isDailyModelBudget(result.error)
+        ? 'budget_exhausted'
+        : result.status === 'completed'
+          ? 'completed'
+          : result.status === 'cancelled'
+            ? 'cancelled'
+            : 'failed',
+      {
+        ...(result.stopReason ? { stopReason: result.stopReason } : {}),
+        ...(result.error !== undefined ? { error: result.error } : {}),
+        ...(result.output !== undefined ? { output: result.output } : {}),
+      },
     );
     const control = restoreControl(result.error);
     if (control) throw control;
@@ -220,12 +233,18 @@ async function execute(input: HostTurnInput): Promise<TurnOutcome> {
     if (result.status === 'failed' && result.stopReason !== 'max_tool_calls')
       throw AppError.of(502, 'LLM_UNAVAILABLE');
     return result;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
+    input.trace.finish(
+      isDailyModelBudget(failure) ? 'budget_exhausted' : 'failed',
+      failure === undefined ? undefined : { error: failure },
+    );
     if (timer) clearTimeout(timer);
     if (cancel) input.signal?.removeEventListener('abort', cancel);
     unsubscribe?.();
     bindings.delete(bindingId);
-    input.trace.finish('failed');
   }
 }
 export async function closeRuntime(): Promise<void> {

@@ -76,50 +76,216 @@ export function scrub<T>(value: T, secrets: readonly string[]): T {
     if (secret) clean = clean.split(JSON.stringify(secret).slice(1, -1)).join('[REDACTED]');
   return JSON.parse(clean) as T;
 }
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+function readString(record: Record<string, unknown> | undefined, key: string): string | undefined {
+  const value = record?.[key];
+  return typeof value === 'string' && value.length > 0 ? value.slice(0, 1024) : undefined;
+}
+function safeDetails(source: Record<string, unknown> | undefined, httpStatus?: number): JsonValue | undefined {
+  const details: Record<string, JsonValue> = {};
+  const reason = readString(source, 'reason');
+  const nextAttemptAt = readString(source, 'nextAttemptAt');
+  const status =
+    typeof source?.httpStatus === 'number' && Number.isInteger(source.httpStatus)
+      ? source.httpStatus
+      : httpStatus;
+  if (reason) details.reason = reason;
+  if (nextAttemptAt) details.nextAttemptAt = nextAttemptAt;
+  if (status !== undefined) details.httpStatus = status;
+  return Object.keys(details).length ? details : undefined;
+}
+/**
+ * Plain JSON error for a trace. Keeps code, message, reason, requestStage, and
+ * safe details only — never a stack, vendor body, or decrypted key.
+ */
+export function serializeTraceError(error: unknown, secrets: readonly string[]): JsonValue {
+  return scrub(extractTraceError(error), secrets);
+}
+function extractTraceError(error: unknown): JsonValue {
+  if (typeof error === 'string') return { message: error.slice(0, 1024) || 'Unknown error' };
+  const record = asRecord(error);
+  if (!record) return { message: 'Unknown error' };
+  const nested = asRecord(record.record);
+  const message =
+    (error instanceof Error && error.message ? error.message.slice(0, 1024) : undefined) ||
+    readString(record, 'message') ||
+    readString(nested, 'message') ||
+    'Unknown error';
+  const requestStage = readString(record, 'requestStage') ?? readString(nested, 'requestStage');
+  if (error instanceof Error && error.name === 'LostAgentJobLeaseError')
+    return compact({ code: 'VITAL_LEASE_LOST', message, requestStage });
+  if (
+    typeof record.reason === 'string' &&
+    (record.nextAttemptAt instanceof Date || error instanceof Error && error.name === 'DeferredAgentJobError')
+  ) {
+    const nextAttemptAt =
+      record.nextAttemptAt instanceof Date
+        ? record.nextAttemptAt.toISOString()
+        : readString(asRecord(record.details) ?? nested, 'nextAttemptAt');
+    return compact({
+      code: readString(record, 'code') ?? readString(nested, 'code') ?? 'VITAL_DEFERRED',
+      message,
+      reason: record.reason.slice(0, 1024),
+      requestStage,
+      details: safeDetails(asRecord(record.details) ?? asRecord(nested?.details), undefined) ??
+        (nextAttemptAt
+          ? { reason: record.reason.slice(0, 1024), nextAttemptAt }
+          : { reason: record.reason.slice(0, 1024) }),
+    });
+  }
+  const code = readString(record, 'code') ?? readString(nested, 'code');
+  const reason = readString(record, 'reason') ?? readString(nested, 'reason');
+  const httpStatus =
+    typeof record.status === 'number' &&
+    Number.isInteger(record.status) &&
+    record.status >= 100 &&
+    record.status <= 599
+      ? record.status
+      : undefined;
+  const details = safeDetails(asRecord(record.details) ?? asRecord(nested?.details), httpStatus);
+  const detailReason =
+    details && typeof details === 'object' && !Array.isArray(details)
+      ? readString(details, 'reason')
+      : undefined;
+  return compact({
+    code: code ?? (error instanceof Error && error.name !== 'Error' ? error.name.slice(0, 128) : undefined),
+    message,
+    reason: reason ?? detailReason,
+    requestStage,
+    details,
+  });
+}
+function compact(fields: Record<string, JsonValue | undefined>): JsonValue {
+  const out: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined) out[key] = value;
+  return out;
+}
+/** Daily model budget, whether it arrives as a job error, host record, or already serialized. */
+export function isDailyModelBudget(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): boolean => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return false;
+    seen.add(value);
+    const record = value as Record<string, unknown>;
+    if (record.reason === 'DAILY_MODEL_BUDGET' || record.code === 'DAILY_MODEL_BUDGET') return true;
+    return visit(record.details) || (record.record !== value && visit(record.record));
+  };
+  return visit(error);
+}
+export interface TraceFinishOptions {
+  stopReason?: string;
+  error?: unknown;
+  input?: unknown;
+  output?: unknown;
+}
+export interface TraceAnnotation {
+  input?: unknown;
+  output?: unknown;
+  hostSessionId?: string;
+  hostRunId?: string;
+  tags?: readonly string[];
+  metadata?: Record<string, unknown>;
+}
+function plainJson(value: unknown, secrets: readonly string[]): JsonValue | undefined {
+  try {
+    return scrub(jsonValue(value), secrets);
+  } catch {
+    return undefined;
+  }
+}
 export class ModelTrace {
   readonly id = randomUUID();
   readonly startedAt = new Date().toISOString();
   readonly spans: TraceSpanInput[] = [];
   private ended = false;
+  private traceInput: JsonValue | undefined;
+  private traceOutput: JsonValue | undefined;
+  private hostSessionId: string | undefined;
+  private hostRunId: string | undefined;
+  private tags = ['vital'];
+  private metadata: Record<string, unknown> = {};
   constructor(
     readonly name: string,
     readonly userId: string,
     readonly secrets: readonly string[],
     readonly agent = false,
   ) {}
+  annotate(fields: TraceAnnotation): void {
+    if (fields.input !== undefined) this.traceInput = plainJson(fields.input, this.secrets);
+    if (fields.output !== undefined) this.traceOutput = plainJson(fields.output, this.secrets);
+    if (fields.hostSessionId) {
+      const sessionId = plainJson(fields.hostSessionId, this.secrets);
+      if (typeof sessionId === 'string' && sessionId) this.hostSessionId = sessionId;
+    }
+    if (fields.hostRunId) {
+      const runId = plainJson(fields.hostRunId, this.secrets);
+      if (typeof runId === 'string' && runId) this.hostRunId = runId;
+    }
+    for (const tag of fields.tags ?? []) {
+      const clean = plainJson(tag, this.secrets);
+      if (typeof clean === 'string' && clean && !this.tags.includes(clean)) this.tags.push(clean);
+    }
+    if (fields.metadata) {
+      const clean = plainJson(fields.metadata, this.secrets);
+      if (clean && typeof clean === 'object' && !Array.isArray(clean))
+        this.metadata = { ...this.metadata, ...clean };
+    }
+  }
   add(span: TraceSpanInput): void {
     this.spans.push(
       scrub({ ...span, ...(this.agent ? { parentSpanId: this.id } : {}) }, this.secrets),
     );
   }
-  finish(status: TraceStatus, stopReason?: string): void {
+  finish(status: TraceStatus | 'budget_exhausted', options?: string | TraceFinishOptions): void {
     if (this.ended) return;
     this.ended = true;
+    const opts: TraceFinishOptions = typeof options === 'string' ? { stopReason: options } : options ?? {};
+    if (opts.input !== undefined) this.traceInput = plainJson(opts.input, this.secrets);
+    if (opts.output !== undefined) this.traceOutput = plainJson(opts.output, this.secrets);
+    const error = opts.error === undefined ? undefined : serializeTraceError(opts.error, this.secrets);
+    const reported =
+      isDailyModelBudget(opts.error) || status === 'budget_exhausted' ? 'budget_exhausted' : status;
+    const spanStatus: TraceStatus = reported === 'budget_exhausted' ? 'failed' : reported;
     const endedAt = new Date().toISOString();
     if (this.agent)
-      this.spans.unshift({
-        kind: 'agent',
-        spanId: this.id,
-        name: this.name,
-        status,
-        startedAt: this.startedAt,
-        endedAt,
-        attributes: {
-          agentId: this.name,
-          stepCount: this.spans.length,
-          ...(stopReason ? { stopReason } : {}),
-        },
-      });
+      this.spans.unshift(
+        scrub(
+          {
+            kind: 'agent',
+            spanId: this.id,
+            name: this.name,
+            status: spanStatus,
+            startedAt: this.startedAt,
+            endedAt,
+            ...(error !== undefined ? { error } : {}),
+            ...(this.traceOutput !== undefined ? { output: this.traceOutput } : {}),
+            attributes: {
+              agentId: this.name,
+              stepCount: this.spans.length,
+              ...(opts.stopReason ? { stopReason: opts.stopReason } : {}),
+            },
+          },
+          this.secrets,
+        ),
+      );
     reporter?.report({
       externalTraceId: this.id,
       updateId: `${this.id}:1`,
       revision: 1,
       name: this.name,
-      status,
+      status: reported,
       startedAt: this.startedAt,
       endedAt,
-      metadata: { userId: pseudonym(this.userId) },
-      tags: ['vital'],
+      ...(this.hostSessionId ? { hostSessionId: this.hostSessionId } : {}),
+      ...(this.hostRunId ? { hostRunId: this.hostRunId } : {}),
+      metadata: { ...this.metadata, userId: pseudonym(this.userId) },
+      tags: this.tags,
+      ...(this.traceInput !== undefined ? { input: this.traceInput } : {}),
+      ...(this.traceOutput !== undefined ? { output: this.traceOutput } : {}),
+      ...(error !== undefined ? { error } : {}),
       spans: this.spans,
     });
   }

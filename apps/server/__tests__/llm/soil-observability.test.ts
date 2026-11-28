@@ -1,12 +1,17 @@
 import { gunzipSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ToolDefinition } from '@soiljs/agent';
 import type { User } from '../../src/db/schema.js';
+import { AppError } from '../../src/errors.js';
 import { modelResult, scriptedModel, toolCall } from '../helpers/models.js';
 
-const mocks = vi.hoisted(() => ({ store: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  store: vi.fn(),
+  begin: vi.fn(() => Promise.resolve(() => Promise.resolve())),
+}));
 vi.mock('../../src/llm/telemetry.js', () => ({
-  beginModelCall: () => Promise.resolve(() => Promise.resolve()),
+  beginModelCall: () => mocks.begin(),
 }));
 vi.mock('../../src/llm/store.js', () => ({ loadLlmStore: mocks.store }));
 vi.mock('../../src/agent/executions.service.js', () => ({
@@ -18,7 +23,73 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.resetModules();
+  mocks.begin.mockReset();
+  mocks.begin.mockImplementation(() => Promise.resolve(() => Promise.resolve()));
+  mocks.store.mockReset();
 });
+
+const CANARY = 'vital-canary-decrypted-private-key-9a7b3';
+interface IngestSpan {
+  kind?: string;
+  status?: string;
+  attributes?: Record<string, unknown>;
+  outputRef?: { body?: { error?: Record<string, unknown>; output?: unknown } } | null;
+}
+interface IngestItem {
+  updateId: string;
+  revision: number;
+  trace?: {
+    executionStatus?: string;
+    hostSessionId?: string;
+    hostRunId?: string;
+    inputRef?: { body?: unknown } | null;
+    outputRef?: { body?: { error?: Record<string, unknown>; output?: unknown } } | null;
+  };
+  spans?: IngestSpan[];
+}
+function installTraceCapture() {
+  const batches: { items: IngestItem[] }[] = [];
+  const bytes: string[] = [];
+  vi.stubEnv('AF_CLOUD_ENABLED', 'true');
+  vi.stubEnv('AF_CLOUD_INGEST_TOKEN', 'soil_ing_test');
+  vi.stubEnv('AF_CLOUD_ENDPOINT', 'https://af.aimo.plus');
+  vi.stubEnv('AF_CLOUD_RUNTIME_TOKEN', '');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (_url, init) => {
+      const buffer = Buffer.from(await new Response(init?.body).arrayBuffer());
+      const body =
+        new Headers(init?.headers).get('content-encoding') === 'gzip'
+          ? gunzipSync(buffer).toString()
+          : buffer.toString();
+      bytes.push(body);
+      const parsed = JSON.parse(body) as { items?: IngestItem[] };
+      const items = parsed.items ?? [];
+      if (items.length) batches.push({ items });
+      return Response.json({
+        items: items.map((item, index) => ({
+          index,
+          updateId: item.updateId,
+          revision: item.revision,
+          status: 'accepted',
+          id: randomUUID(),
+          duplicate: false,
+        })),
+      });
+    }),
+  );
+  return {
+    batches,
+    bytes,
+    items: () => batches.flatMap((batch) => batch.items),
+  };
+}
+function traceError(item: IngestItem | undefined): Record<string, unknown> | undefined {
+  return item?.trace?.outputRef?.body?.error;
+}
+function spanError(span: IngestSpan | undefined): Record<string, unknown> | undefined {
+  return span?.outputRef?.body?.error;
+}
 
 it('delivers both channels, scrubs canary credentials, rejects remote commands and uses ephemeral identity', async () => {
   const bytes: string[] = [];
@@ -239,3 +310,245 @@ it('an unreachable trace endpoint cannot block a Vital completion or bounded shu
   setModelResolveOverride(null);
   expect(Date.now() - start).toBeLessThan(4000);
 }, 5000);
+
+async function routedModel(canary = CANARY) {
+  const { encryptSecret } = await import('../../src/llm/crypto.js');
+  const { setModelResolveOverride } = await import('../../src/llm/models.js');
+  const provider = {
+    id: 'saved',
+    providerId: 'custom',
+    label: 'test',
+    apiKeyEnc: encryptSecret(canary),
+    models: ['faux-1'],
+  };
+  mocks.store.mockResolvedValue({
+    providers: [provider],
+    routing: { default: { providerId: provider.id, model: 'faux-1' } },
+  });
+  const model = scriptedModel();
+  setModelResolveOverride((stored, route, apiKey) => ({
+    stored,
+    route,
+    apiKey,
+    bound: model.bound,
+    model: { id: route.model, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+  }));
+  return model;
+}
+
+it('reports budget exhaustion for a standalone completion without calling the provider', async () => {
+  const captured = installTraceCapture();
+  const nextAttemptAt = new Date('2030-01-02T00:00:00.000Z');
+  const { DeferredAgentJobError } = await import('../../src/agent/job-runtime.js');
+  mocks.begin.mockRejectedValue(new DeferredAgentJobError('DAILY_MODEL_BUDGET', nextAttemptAt));
+  const { initializeObservability, flushObservability } = await import('../../src/llm/observability.js');
+  const { completeText, setModelResolveOverride } = await import('../../src/llm/models.js');
+  const model = await routedModel();
+  initializeObservability('vital-api');
+  const user = { id: 'raw-private-user-id', timezone: 'UTC' } as User;
+  try {
+    await expect(
+      completeText(user, 'agent.headline', { messages: [{ role: 'user', content: `prompt ${CANARY}` }] }),
+    ).rejects.toMatchObject({ name: 'DeferredAgentJobError', reason: 'DAILY_MODEL_BUDGET' });
+  } finally {
+    await flushObservability();
+    setModelResolveOverride(null);
+  }
+  expect(model.state.callCount).toBe(0);
+  const item = captured.items().find((entry) => entry.trace?.executionStatus === 'budget_exhausted');
+  expect(item?.trace?.executionStatus).toBe('budget_exhausted');
+  expect(traceError(item)).toMatchObject({
+    code: 'VITAL_DEFERRED',
+    reason: 'DAILY_MODEL_BUDGET',
+    requestStage: 'admission_rejected',
+    details: { reason: 'DAILY_MODEL_BUDGET', nextAttemptAt: nextAttemptAt.toISOString() },
+  });
+  expect(traceError(item)).not.toHaveProperty('stack');
+  const generation = item?.spans?.find((span) => span.kind === 'generation');
+  expect(generation).toMatchObject({
+    status: 'failed',
+    attributes: { deliveryState: 'not-sent', requestStage: 'admission_rejected' },
+  });
+  expect(spanError(generation)).toMatchObject({
+    reason: 'DAILY_MODEL_BUDGET',
+    requestStage: 'admission_rejected',
+    details: { nextAttemptAt: nextAttemptAt.toISOString() },
+  });
+  const outbound = captured.bytes.join('\n');
+  expect(outbound).toContain('"executionStatus":"budget_exhausted"');
+  expect(outbound).not.toContain(CANARY);
+  expect(outbound).not.toContain(user.id);
+});
+
+it('reports budget exhaustion, correlation, and a not-sent generation span for an agent turn', async () => {
+  const captured = installTraceCapture();
+  const nextAttemptAt = new Date('2030-01-02T16:00:00.000Z');
+  const { DeferredAgentJobError } = await import('../../src/agent/job-runtime.js');
+  mocks.begin.mockRejectedValue(new DeferredAgentJobError('DAILY_MODEL_BUDGET', nextAttemptAt));
+  const { ModelTrace } = await import('../../src/llm/observability.js');
+  const { trackedModel } = await import('../../src/llm/model-transport.js');
+  const { runHostTurn, closeRuntime } = await import('../../src/agent/runtime-host.js');
+  const { encryptSecret } = await import('../../src/llm/crypto.js');
+  const model = scriptedModel();
+  const canary = CANARY;
+  const userId = 'raw-private-user-id';
+  const trace = new ModelTrace('agent.headline', userId, [canary], true);
+  const bound = trackedModel({
+    userId,
+    capability: 'agent.headline',
+    timezone: 'UTC',
+    trace,
+    resolved: {
+      apiKey: canary,
+      bound: model.bound,
+      route: { providerId: 'saved', model: 'faux-1' },
+      stored: {
+        id: 'saved',
+        providerId: 'custom',
+        label: 'test',
+        apiKeyEnc: encryptSecret(canary),
+        models: ['faux-1'],
+      },
+      model: { id: 'faux-1', cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+    },
+  });
+  try {
+    await expect(
+      runHostTurn({
+        name: 'proposal-budget',
+        model: bound,
+        instructions: `system ${canary}`,
+        prompt: `prompt ${canary}`,
+        tools: [],
+        trace,
+        timeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ name: 'DeferredAgentJobError', reason: 'DAILY_MODEL_BUDGET' });
+  } finally {
+    await closeRuntime();
+  }
+  expect(model.state.callCount).toBe(0);
+  const item = captured.items().find((entry) => entry.trace?.executionStatus === 'budget_exhausted');
+  expect(item?.trace?.hostSessionId).toEqual(expect.any(String));
+  expect(item?.trace?.hostRunId).toEqual(expect.any(String));
+  expect(item?.trace?.hostSessionId).not.toBe(item?.trace?.hostRunId);
+  expect(traceError(item)).toMatchObject({
+    code: 'VITAL_DEFERRED',
+    reason: 'DAILY_MODEL_BUDGET',
+    requestStage: 'admission_rejected',
+    details: { nextAttemptAt: nextAttemptAt.toISOString() },
+  });
+  const generation = item?.spans?.find((span) => span.kind === 'generation');
+  expect(generation).toMatchObject({
+    status: 'failed',
+    attributes: { deliveryState: 'not-sent', requestStage: 'admission_rejected' },
+  });
+  expect(spanError(generation)?.reason).toBe('DAILY_MODEL_BUDGET');
+  expect(spanError(generation)?.requestStage).toBe('admission_rejected');
+  const outbound = captured.bytes.join('\n');
+  expect(outbound).toContain('"executionStatus":"budget_exhausted"');
+  expect(outbound).not.toContain(canary);
+  expect(outbound).not.toContain(userId);
+  expect(item?.trace?.inputRef?.body).toBe('prompt [REDACTED]');
+});
+
+it('records a dispatched model failure and scrubs a decrypted key out of the error', async () => {
+  const captured = installTraceCapture();
+  const { initializeObservability, flushObservability } = await import('../../src/llm/observability.js');
+  const { completeText, setModelResolveOverride } = await import('../../src/llm/models.js');
+  const model = await routedModel();
+  const failure = new Error(`provider exploded ${CANARY}`);
+  Object.assign(failure, {
+    details: { nextAttemptAt: `retry ${CANARY}`, vendorBody: `raw ${CANARY}`, httpStatus: 503 },
+  });
+  model.setResponses([failure]);
+  initializeObservability('vital-api');
+  try {
+    await expect(
+      completeText({ id: 'raw-private-user-id', timezone: 'UTC' } as User, 'agent.headline', {
+        messages: [{ role: 'user', content: `prompt ${CANARY}` }],
+      }),
+    ).rejects.toMatchObject({ status: 502, code: 'LLM_UNAVAILABLE' });
+  } finally {
+    await flushObservability();
+    setModelResolveOverride(null);
+  }
+  expect(model.state.callCount).toBe(1);
+  const item = captured.items().find((entry) => entry.trace?.executionStatus === 'failed');
+  expect(traceError(item)).toMatchObject({
+    message: 'provider exploded [REDACTED]',
+    requestStage: 'dispatched',
+    details: { nextAttemptAt: 'retry [REDACTED]', httpStatus: 503 },
+  });
+  expect(traceError(item)).not.toHaveProperty('stack');
+  expect(JSON.stringify(traceError(item))).not.toContain('vendorBody');
+  const generation = item?.spans?.find((span) => span.kind === 'generation');
+  expect(generation).toMatchObject({
+    status: 'failed',
+    attributes: { deliveryState: 'may-have-been-sent', requestStage: 'dispatched' },
+  });
+  expect(spanError(generation)?.message).toBe('provider exploded [REDACTED]');
+  const outbound = captured.bytes.join('\n');
+  expect(outbound).not.toContain(CANARY);
+  expect(outbound).toContain('[REDACTED]');
+});
+
+it('puts the sanitized tool error on the failed tool span and correlates the host turn', async () => {
+  const captured = installTraceCapture();
+  const { ModelTrace } = await import('../../src/llm/observability.js');
+  const { runHostTurn, closeRuntime } = await import('../../src/agent/runtime-host.js');
+  const model = scriptedModel();
+  model.setResponses([modelResult(toolCall('explode', {}))]);
+  const userId = 'raw-private-user-id';
+  const trace = new ModelTrace('agent.tool', userId, [CANARY], true);
+  const tool = {
+    name: 'explode',
+    version: '1',
+    description: 'fail on purpose',
+    effect: 'none',
+    inputSchema: {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'vital-test',
+        validate: (value: unknown) => ({ value }),
+      },
+    },
+    execute() {
+      throw new AppError(500, 'LLM_UNAVAILABLE', `tool failed ${CANARY}`, {
+        nextAttemptAt: CANARY,
+        vendorBody: `raw ${CANARY}`,
+      });
+    },
+  } as ToolDefinition;
+  try {
+    await runHostTurn({
+      name: 'tool-failure',
+      model: model.bound,
+      instructions: 'system',
+      prompt: `prompt ${CANARY}`,
+      tools: [tool],
+      trace,
+      timeoutMs: 1000,
+    });
+  } catch {
+    // The host rethrows after the trace is sealed.
+  } finally {
+    await closeRuntime();
+  }
+  const item = captured.items().at(-1);
+  expect(item?.trace?.hostSessionId).toEqual(expect.any(String));
+  expect(item?.trace?.hostRunId).toEqual(expect.any(String));
+  expect(item?.trace?.hostSessionId?.length).toBeGreaterThan(0);
+  const failedTool = item?.spans?.find((span) => span.kind === 'tool' && span.status === 'failed');
+  expect(spanError(failedTool)).toMatchObject({
+    code: 'LLM_UNAVAILABLE',
+    message: 'tool failed [REDACTED]',
+    details: { httpStatus: 500, nextAttemptAt: '[REDACTED]' },
+  });
+  expect(spanError(failedTool)).not.toHaveProperty('stack');
+  expect(JSON.stringify(spanError(failedTool))).not.toContain('vendorBody');
+  const outbound = captured.bytes.join('\n');
+  expect(outbound).not.toContain(CANARY);
+  expect(outbound).toContain('[REDACTED]');
+  expect(outbound).not.toContain(userId);
+});
