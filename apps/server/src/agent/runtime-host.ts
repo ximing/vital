@@ -13,6 +13,8 @@ import { AppError } from '../errors.js';
 import {
   initializeObservability,
   flushObservability,
+  runWithModelTrace,
+  withTraceParent,
   type ModelTrace,
   scrub,
   jsonValue,
@@ -72,7 +74,9 @@ function runtimeTool(
       if (!tool) throw new Error('Unknown turn tool');
       const startedAt = new Date().toISOString();
       try {
-        const output = await state.resume(() => tool.execute(args, ctx));
+        const output = await state.resume(() =>
+          withTraceParent(ctx.stepId, () => tool.execute(args, ctx)),
+        );
         await state.onTool?.(tool.name, output);
         state.trace.add({
           kind: 'tool',
@@ -136,7 +140,7 @@ export interface HostTurnInput {
 }
 export async function runHostTurn(input: HostTurnInput): Promise<TurnOutcome> {
   if (stopping) throw AppError.of(503, 'LLM_UNAVAILABLE');
-  const task = execute(input);
+  const task = runWithModelTrace(input.trace, () => execute(input));
   active.add(task);
   try {
     return await task;

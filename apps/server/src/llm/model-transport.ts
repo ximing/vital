@@ -10,6 +10,7 @@ import { hostControl } from './host-control.js';
 import { normalizeModelError } from './model-errors.js';
 import {
   ModelTrace,
+  currentModelTrace,
   scrub,
   jsonValue,
   serializeTraceError,
@@ -82,8 +83,10 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
     }
   }
   function callTrace(request: BoundCallInput) {
+    // A turn already has the tree. A standalone call becomes its own agent → generation tree.
+    const inherited = input.trace ?? currentModelTrace();
     const trace =
-      input.trace ?? new ModelTrace(input.capability, input.userId, [input.resolved.apiKey]);
+      inherited ?? new ModelTrace(input.capability, input.userId, [input.resolved.apiKey], true);
     const startedAt = new Date().toISOString();
     const callId = randomUUID();
     return (
@@ -124,7 +127,7 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
           requestStage: stage.requestStage,
         },
       });
-      if (!input.trace)
+      if (!inherited)
         trace.finish(error === undefined ? 'completed' : isDailyModelBudget(error) ? 'budget_exhausted' : 'failed', {
           ...(error !== undefined ? { error: serialized ?? error } : {}),
           input: request.messages,

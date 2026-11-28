@@ -30,6 +30,9 @@ afterEach(() => {
 
 const CANARY = 'vital-canary-decrypted-private-key-9a7b3';
 interface IngestSpan {
+  spanId?: string;
+  parentSpanId?: string | null;
+  name?: string;
   kind?: string;
   status?: string;
   attributes?: Record<string, unknown>;
@@ -39,6 +42,7 @@ interface IngestItem {
   updateId: string;
   revision: number;
   trace?: {
+    name?: string;
     executionStatus?: string;
     hostSessionId?: string;
     hostRunId?: string;
@@ -365,6 +369,9 @@ it('reports budget exhaustion for a standalone completion without calling the pr
   });
   expect(traceError(item)).not.toHaveProperty('stack');
   const generation = item?.spans?.find((span) => span.kind === 'generation');
+  const agent = item?.spans?.find((span) => span.kind === 'agent');
+  expect(agent).toMatchObject({ name: 'agent.headline', parentSpanId: null });
+  expect(generation?.parentSpanId).toBe(agent?.spanId);
   expect(generation).toMatchObject({
     status: 'failed',
     attributes: { deliveryState: 'not-sent', requestStage: 'admission_rejected' },
@@ -551,4 +558,103 @@ it('puts the sanitized tool error on the failed tool span and correlates the hos
   expect(outbound).not.toContain(CANARY);
   expect(outbound).toContain('[REDACTED]');
   expect(outbound).not.toContain(userId);
+});
+
+it('hangs a nested task parse from the tool span of the same agent tree', async () => {
+  const captured = installTraceCapture();
+  const { ModelTrace } = await import('../../src/llm/observability.js');
+  const { runHostTurn, closeRuntime } = await import('../../src/agent/runtime-host.js');
+  const { completeText, setModelResolveOverride } = await import('../../src/llm/models.js');
+  const { trackedModel } = await import('../../src/llm/model-transport.js');
+  const { encryptSecret } = await import('../../src/llm/crypto.js');
+  const userId = 'raw-private-user-id';
+  const canary = CANARY;
+  const chat = scriptedModel();
+  chat.setResponses([
+    modelResult(toolCall('tasks.create_from_text', { text: '买牛奶' })),
+    modelResult('已创建'),
+  ]);
+  const parser = scriptedModel();
+  parser.setResponses([modelResult('{"title":"买牛奶"}')]);
+  const provider = {
+    id: 'saved',
+    providerId: 'custom',
+    label: 'test',
+    apiKeyEnc: encryptSecret(canary),
+    models: ['faux-1'],
+  };
+  mocks.store.mockResolvedValue({
+    providers: [provider],
+    routing: { 'task.parse': { providerId: provider.id, model: 'faux-1' } },
+  });
+  setModelResolveOverride((stored, route, apiKey) => ({
+    stored,
+    route,
+    apiKey,
+    bound: parser.bound,
+    model: { id: route.model, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+  }));
+  const trace = new ModelTrace('agent.chat', userId, [canary], true);
+  const model = trackedModel({
+    userId,
+    capability: 'agent.chat',
+    timezone: 'UTC',
+    trace,
+    resolved: {
+      apiKey: canary,
+      bound: chat.bound,
+      route: { providerId: provider.id, model: 'faux-1' },
+      stored: provider,
+      model: { id: 'faux-1', cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+    },
+  });
+  const tool = {
+    name: 'tasks.create_from_text',
+    version: '1',
+    description: '创建待办',
+    effect: 'none',
+    inputSchema: {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'vital-test',
+        validate: (value: unknown) => ({ value }),
+      },
+    },
+    async execute() {
+      await completeText({ id: userId, timezone: 'UTC' } as User, 'task.parse', {
+        messages: [{ role: 'user', content: '买牛奶' }],
+        json: true,
+      });
+      return { created: true };
+    },
+  } as ToolDefinition;
+  try {
+    const outcome = await runHostTurn({
+      name: 'agent.chat',
+      model,
+      instructions: 'system',
+      prompt: `创建 ${canary}`,
+      tools: [tool],
+      trace,
+      timeoutMs: 1000,
+    });
+    expect(outcome.status).toBe('completed');
+  } finally {
+    await closeRuntime();
+    setModelResolveOverride(null);
+  }
+  expect(parser.state.callCount).toBe(1);
+  const trees = captured.items().filter((item) => item.spans?.some((span) => span.kind === 'agent'));
+  expect(trees).toHaveLength(1);
+  const spans = trees[0]?.spans ?? [];
+  const agent = spans.find((span) => span.kind === 'agent');
+  const toolSpan = spans.find((span) => span.kind === 'tool');
+  const parse = spans.find((span) => span.kind === 'generation' && span.name === 'task.parse');
+  const chatSpans = spans.filter((span) => span.kind === 'generation' && span.name === 'agent.chat');
+  expect(agent).toMatchObject({ name: 'agent.chat', parentSpanId: null });
+  expect(toolSpan?.parentSpanId).toBe(agent?.spanId);
+  expect(parse?.parentSpanId).toBe(toolSpan?.spanId);
+  expect(chatSpans.length).toBeGreaterThan(0);
+  for (const span of chatSpans) expect(span.parentSpanId).toBe(agent?.spanId);
+  expect(spans.filter((span) => span.kind === 'generation')).toHaveLength(chatSpans.length + 1);
 });

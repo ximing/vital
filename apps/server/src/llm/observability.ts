@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomUUID } from 'node:crypto';
 import {
   cloudConnector,
@@ -196,6 +197,32 @@ function plainJson(value: unknown, secrets: readonly string[]): JsonValue | unde
     return undefined;
   }
 }
+
+/** The open turn, and the tool span a nested model call should hang from. */
+interface TraceFrame {
+  trace: ModelTrace;
+  parentSpanId?: string;
+}
+const traceStorage = new AsyncLocalStorage<TraceFrame>();
+
+/** Trace owned by the active foundation turn, when this call is running inside one. */
+export function currentModelTrace(): ModelTrace | undefined {
+  return traceStorage.getStore()?.trace;
+}
+
+/** Keep every span added by this turn on one trace. Nested entry does not clear the tool parent. */
+export function runWithModelTrace<T>(trace: ModelTrace, fn: () => T): T {
+  if (traceStorage.getStore()?.trace === trace) return fn();
+  return traceStorage.run({ trace }, fn);
+}
+
+/** Parent spans opened while `fn` runs to this span. The span itself is recorded by the caller. */
+export function withTraceParent<T>(parentSpanId: string, fn: () => T): T {
+  const frame = traceStorage.getStore();
+  if (!frame) return fn();
+  return traceStorage.run({ trace: frame.trace, parentSpanId }, fn);
+}
+
 export class ModelTrace {
   readonly id = randomUUID();
   readonly startedAt = new Date().toISOString();
@@ -235,8 +262,13 @@ export class ModelTrace {
     }
   }
   add(span: TraceSpanInput): void {
+    const frame = traceStorage.getStore();
+    const parentSpanId =
+      span.parentSpanId ??
+      (frame?.trace === this ? frame.parentSpanId : undefined) ??
+      (this.agent ? this.id : undefined);
     this.spans.push(
-      scrub({ ...span, ...(this.agent ? { parentSpanId: this.id } : {}) }, this.secrets),
+      scrub({ ...span, ...(parentSpanId ? { parentSpanId } : {}) }, this.secrets),
     );
   }
   finish(status: TraceStatus | 'budget_exhausted', options?: string | TraceFinishOptions): void {
