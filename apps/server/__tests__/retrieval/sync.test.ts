@@ -44,6 +44,7 @@ function fakeQdrant(scrolled: Record<string, { id: string; payload: Record<strin
     upsertPoints: vi.fn<QdrantClient['upsertPoints']>(() => Promise.resolve()),
     queryPoints: vi.fn<QdrantClient['queryPoints']>(() => Promise.resolve([])),
     deletePoints: vi.fn<QdrantClient['deletePoints']>(() => Promise.resolve()),
+    setPayload: vi.fn<NonNullable<QdrantClient['setPayload']>>(() => Promise.resolve()),
     scrollPoints: vi.fn<QdrantClient['scrollPoints']>((name) =>
       Promise.resolve(scrolled[name] ?? []),
     ),
@@ -226,6 +227,73 @@ describe('syncUserIndexes', () => {
       [expect.objectContaining({ id: memory.id })],
     );
     expect(meili.deleteDocuments).toHaveBeenCalledWith('memories', ['stale-mem-m']);
+  });
+
+  it('does not re-embed stored content, and patches payload when only metadata changed', async () => {
+    const user = await registerUser(app);
+    const memory = await insertMemory(user.id, '写报告先列提纲');
+    const same = await insertTask(user.id, '整理季度总结');
+    const statusOnly = await insertTask(user.id, '只改状态', { status: 'done' });
+    const changed = await insertTask(user.id, '改过的任务');
+    const embedding = fakeEmbedding();
+    const qdrant = fakeQdrant({
+      agent_memory: [
+        {
+          id: memory.id,
+          payload: {
+            userId: user.id,
+            scope: memory.scope,
+            kind: memory.kind,
+            manual: memory.manual,
+            content: memory.content,
+          },
+        },
+      ],
+      tasks: [
+        {
+          id: same.id,
+          payload: {
+            userId: user.id,
+            status: same.status,
+            title: same.title,
+            content: same.title,
+          },
+        },
+        {
+          id: statusOnly.id,
+          payload: {
+            userId: user.id,
+            status: 'todo',
+            title: statusOnly.title,
+            content: statusOnly.title,
+          },
+        },
+        {
+          id: changed.id,
+          payload: { userId: user.id, content: '旧正文' },
+        },
+      ],
+    });
+    setRetrievalClientsForTest({ embedding, qdrant, meili: fakeMeili(), rerank: null });
+
+    const stats = await syncUserIndexes(user.id);
+
+    expect(stats).toEqual({ memories: 1, tasks: 3, removed: 0 });
+    expect(embedding.embedTexts).toHaveBeenCalledTimes(1);
+    expect(embedding.embedTexts).toHaveBeenCalledWith(['改过的任务'], { userId: user.id });
+    const upserted = qdrant.upsertPoints.mock.calls.flatMap(([, points]) => points.map((point) => point.id));
+    expect(upserted).toEqual([changed.id]);
+    expect(qdrant.setPayload).toHaveBeenCalledTimes(1);
+    expect(qdrant.setPayload).toHaveBeenCalledWith(
+      'tasks',
+      [statusOnly.id],
+      expect.objectContaining({
+        userId: user.id,
+        status: 'done',
+        title: '只改状态',
+        content: '只改状态',
+      }),
+    );
   });
 
   it('propagates infra errors so the job can retry instead of silently passing', async () => {

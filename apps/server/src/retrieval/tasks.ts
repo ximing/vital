@@ -1,6 +1,7 @@
 import type { SimilarTaskHit } from '@vital/dto';
 import type { TaskRow } from '../db/schema.js';
 import { RetrievalError } from './http.js';
+import type { QdrantStoredPoint } from './qdrant.js';
 import { getRetrievalClients } from './registry.js';
 import { rrfMerge } from './rrf.js';
 
@@ -37,6 +38,23 @@ function indexTextOf(task: TaskRow): string {
   return text.slice(0, INDEX_TEXT_LIMIT);
 }
 
+/** Missing and null ids compare equal. A stored id must match the row. */
+function sameOptionalId(stored: unknown, current: string | null): boolean {
+  const left = stored == null ? null : stored;
+  const right = current == null ? null : current;
+  return left === right;
+}
+
+function taskFilterMatches(payload: Record<string, unknown>, task: TaskRow): boolean {
+  return (
+    payload['userId'] === task.userId &&
+    payload['status'] === task.status &&
+    payload['title'] === task.title &&
+    sameOptionalId(payload['outcomeId'], task.outcomeId) &&
+    sameOptionalId(payload['parentId'], task.parentId)
+  );
+}
+
 /** Run both index sides independently; one failure never blocks the other. */
 async function runBothSides(jobs: {
   qdrant?: (() => Promise<void>) | undefined;
@@ -59,15 +77,43 @@ async function runBothSides(jobs: {
   }
 }
 
-/** Index one task into Qdrant (vector) + Meilisearch (full text). */
-export async function indexTask(task: TaskRow): Promise<void> {
+/**
+ * Index one task into Qdrant (vector) + Meilisearch (full text).
+ * `existing` is the point already stored for this id. When its `content` equals
+ * the text we would embed, the vector is left in place. Filter fields that
+ * drifted are patched with setPayload. Omit `existing` to embed as usual.
+ */
+export async function indexTask(
+  task: TaskRow,
+  existing?: QdrantStoredPoint | null,
+): Promise<void> {
   const { embedding, qdrant, meili } = getRetrievalClients();
   const content = indexTextOf(task);
   const notes = notesToPlainText(task.notesMd).slice(0, INDEX_TEXT_LIMIT);
+  const payload = {
+    userId: task.userId,
+    status: task.status,
+    outcomeId: task.outcomeId,
+    parentId: task.parentId,
+    title: task.title,
+    content,
+  };
   await runBothSides({
     qdrant:
       embedding && qdrant
         ? async () => {
+            if (
+              existing &&
+              typeof existing.payload['content'] === 'string' &&
+              existing.payload['content'] === content
+            ) {
+              if (taskFilterMatches(existing.payload, task)) return;
+              if (!qdrant.setPayload) {
+                throw new RetrievalError('BAD_RESPONSE', 'qdrant payload update is unavailable');
+              }
+              await qdrant.setPayload(TASKS_COLLECTION, [task.id], payload);
+              return;
+            }
             const [vector] = await embedding.embedTexts([content], {
               userId: task.userId,
             });
@@ -78,14 +124,7 @@ export async function indexTask(task: TaskRow): Promise<void> {
               {
                 id: task.id,
                 vector,
-                payload: {
-                  userId: task.userId,
-                  status: task.status,
-                  outcomeId: task.outcomeId,
-                  parentId: task.parentId,
-                  title: task.title,
-                  content,
-                },
+                payload,
               },
             ]);
           }

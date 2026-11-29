@@ -146,6 +146,25 @@ describe('qdrant client', () => {
     expect(bodyOf(call)).toEqual({ points: ['mem-1', 'mem-2'] });
   });
 
+  it('setPayload POSTs payload keys for the given ids', async () => {
+    requestMock.mockResolvedValue(jsonResponse(200, { result: { status: 'acknowledged' } }));
+    await client.setPayload?.('tasks', ['task-1'], { status: 'done', content: '写月报' });
+    const call = callAt(0);
+    expect(call[0]).toBe(
+      'http://qdrant.example.com:6333/collections/tasks/points/payload?wait=true',
+    );
+    expect(call[1].method).toBe('POST');
+    expect(bodyOf(call)).toEqual({
+      payload: { status: 'done', content: '写月报' },
+      points: ['task-1'],
+    });
+  });
+
+  it('setPayload does not call when there are no ids', async () => {
+    await client.setPayload?.('tasks', [], { status: 'done' });
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
   it('scrollPoints paginates until next_page_offset is null', async () => {
     requestMock
       .mockResolvedValueOnce(

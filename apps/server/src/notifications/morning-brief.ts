@@ -361,7 +361,11 @@ async function completeBrief(user: User, prompt: string): Promise<string | null>
   return result?.text ?? null;
 }
 
-async function composeMessage(user: User, facts: MorningBriefFacts, now: Date): Promise<string> {
+async function draftBrief(
+  user: User,
+  facts: MorningBriefFacts,
+  now: Date,
+): Promise<{ template: string; clause: string | null }> {
   const gaps = meetingGaps(facts.meetings);
   let clause: string | null = null;
   if (!morningBriefIsShort(facts) && gaps.length > 0) {
@@ -369,29 +373,54 @@ async function composeMessage(user: User, facts: MorningBriefFacts, now: Date): 
     const weekday = DateTime.fromJSDate(now, { zone: user.timezone || 'Asia/Shanghai' }).weekday;
     clause = rhythmBriefClause(profile, weekday);
   }
-  const template = morningBriefTemplate(facts, clause);
-  if (morningBriefIsShort(facts)) return template;
-  if (!(await modelReady(user.id))) return template;
+  return { template: morningBriefTemplate(facts, clause), clause };
+}
+
+/** Returns the accepted model line, or null to keep the template already saved. */
+async function polishBrief(
+  user: User,
+  facts: MorningBriefFacts,
+  template: string,
+  clause: string | null,
+  now: Date,
+): Promise<string | null> {
+  if (morningBriefIsShort(facts)) return null;
+  if (!(await modelReady(user.id))) return null;
   try {
     await getDb().transaction((tx) => reserveBackgroundModelCall(tx, user.id, now));
   } catch (err) {
     if (err instanceof DeferredAgentJobError) {
       logger.info('morning brief template fallback', { userId: user.id, reason: 'DAILY_MODEL_BUDGET' });
-      return template;
+      return null;
     }
     throw err;
   }
   try {
     const text = await completeBrief(user, promptFor(facts, template, clause));
-    if (!text) return template;
-    return acceptMorningBriefText(text, gaps.length, template, clause);
+    if (!text) return null;
+    return acceptMorningBriefText(text, meetingGaps(facts.meetings).length, template, clause);
   } catch (err) {
     logger.info('morning brief template fallback', {
       userId: user.id,
       reason: err instanceof Error ? err.name : 'error',
     });
-    return template;
+    return null;
   }
+}
+
+async function savePayload(
+  job: NotificationOutboxRow,
+  payload: NotificationOutboxPayload,
+  now: Date,
+): Promise<boolean> {
+  const updated = await getDb()
+    .update(notificationOutbox)
+    .set({ payload, updatedAt: now })
+    .where(claimed(job.id))
+    .returning({ id: notificationOutbox.id });
+  if (updated.length === 0) return false;
+  job.payload = payload;
+  return true;
 }
 
 /**
@@ -453,7 +482,11 @@ async function cancel(id: string, now: Date, lastError: string): Promise<void> {
     .where(claimed(id));
 }
 
-/** Fill the body at send time. `stop` means the row was cancelled or pushed back. */
+/**
+ * Fill the body at send time. The template is stored before the model runs,
+ * so a crash or a channel retry uses `message` and does not pay again.
+ * `stop` means the row was cancelled or pushed back.
+ */
 export async function prepareMorningBrief(
   user: User,
   job: NotificationOutboxRow,
@@ -482,25 +515,38 @@ export async function prepareMorningBrief(
       .where(claimed(job.id));
     return 'stop';
   }
+  const savedRule = job.payload.briefRule;
+  if (savedRule) {
+    const message = job.payload.message?.trim() || savedRule;
+    const payload: NotificationOutboxPayload = {
+      ...job.payload,
+      eventType: 'agent.briefing',
+      title: '晨报',
+      timezone: zone,
+      message,
+      briefRule: savedRule,
+    };
+    if (!(await savePayload(job, payload, now))) return 'stop';
+    return 'ready';
+  }
   const { facts, context } = await loadFacts(user, now);
   if (todayPageRecentlyOpen(context, now)) {
     await cancel(job.id, now, 'today page open');
     return 'stop';
   }
-  const message = await composeMessage(user, facts, now);
+  const { template, clause } = await draftBrief(user, facts, now);
   const payload: NotificationOutboxPayload = {
     ...job.payload,
     eventType: 'agent.briefing',
     title: '晨报',
     timezone: zone,
-    message,
+    message: template,
+    briefRule: template,
   };
-  const updated = await getDb()
-    .update(notificationOutbox)
-    .set({ payload, updatedAt: now })
-    .where(claimed(job.id))
-    .returning({ id: notificationOutbox.id });
-  if (updated.length === 0) return 'stop';
-  job.payload = payload;
+  if (!(await savePayload(job, payload, now))) return 'stop';
+  const polished = await polishBrief(user, facts, template, clause, now);
+  if (polished && polished !== template && !(await savePayload(job, { ...payload, message: polished }, now))) {
+    return 'stop';
+  }
   return 'ready';
 }

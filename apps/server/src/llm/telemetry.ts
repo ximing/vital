@@ -39,7 +39,13 @@ export async function beginModelCall(input: {
         .where(ownsAgentJob(job))
         .for('share');
       if (!owned) throw new LostAgentJobLeaseError();
-      if (!('manual' in job.payload && job.payload.manual) && job.jobType !== 'task.draft') {
+      // Embed and rerank are retrieval. The daily cap stays for layout, cluster, and distill.
+      const retrieval = input.capability === 'agent.embed' || input.capability === 'agent.rerank';
+      if (
+        !retrieval &&
+        !('manual' in job.payload && job.payload.manual) &&
+        job.jobType !== 'task.draft'
+      ) {
         await reserveBackgroundModelCall(tx, input.userId, startedAt);
       }
     }

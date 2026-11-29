@@ -330,6 +330,10 @@ describe('morning brief delivery', () => {
     expect(await processDueNotifications(briefAt)).toBe(1);
     const body = postJson.mock.calls[0]?.[1] as { msg?: string };
     expect(body.msg).toBe('三个会中间只有 1 小时空档，建议把写报告挪到明天');
+    const [sent] = await getDb().select().from(notificationOutbox);
+    expect(sent?.payload.briefRule).toContain('空档');
+    expect(sent?.payload.message).toBe(body.msg);
+    expect(sent?.payload.briefRule).not.toBe(body.msg);
   });
 
   it('sends the short line and does not call the model', async () => {
@@ -343,6 +347,8 @@ describe('morning brief delivery', () => {
     const body = postJson.mock.calls[0]?.[1] as { msg?: string };
     expect(body.msg).toBe('今天 0 件，没有逾期');
     expect(body.msg).not.toContain('建议');
+    const [sent] = await getDb().select().from(notificationOutbox);
+    expect(sent?.payload.briefRule).toBe('今天 0 件，没有逾期');
   });
 
   it('skips when today was opened within 30 minutes', async () => {
@@ -420,6 +426,84 @@ describe('morning brief delivery', () => {
     const [dropped] = await getDb().select().from(notificationOutbox);
     expect(dropped?.status).toBe('cancelled');
     expect(dropped?.lastError).toBe('quiet hours crossed midnight');
+  });
+
+  it('does not call the model again when a crash already saved the rule', async () => {
+    const alice = await registerUser(app);
+    const postJson = await channel(alice.id);
+    expect(await enqueueMorningBriefs(early)).toBe(1);
+    const called = vi.fn(() => Promise.resolve('不应再调用'));
+    setMorningBriefComplete(called);
+    const [queued] = await getDb().select().from(notificationOutbox);
+    await getDb()
+      .update(notificationOutbox)
+      .set({
+        payload: {
+          ...present(queued).payload,
+          message: '已写好的晨报',
+          briefRule: '已写好的晨报',
+        },
+      })
+      .where(eq(notificationOutbox.userId, alice.id));
+    expect(await processDueNotifications(briefAt)).toBe(1);
+    expect(called).not.toHaveBeenCalled();
+    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string };
+    expect(body.title).toBe('晨报');
+    expect(body.msg).toBe('已写好的晨报');
+    const [budget] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
+    expect(budget).toBeUndefined();
+  });
+
+  it('does not call the model again while a composed brief waits for a channel', async () => {
+    const alice = await registerUser(app);
+    const listId = await inboxId(app, alice.token);
+    await seedGap(alice.id, listId);
+    const called = vi.fn(() => Promise.resolve('三个会中间只有 1 小时空档，建议把写报告挪到明天'));
+    setMorningBriefComplete(called);
+    expect(await enqueueMorningBriefs(early)).toBe(1);
+    expect(await processDueNotifications(briefAt)).toBe(1);
+    expect(called).toHaveBeenCalledTimes(1);
+    const [waiting] = await getDb().select().from(notificationOutbox);
+    expect(waiting?.status).toBe('pending');
+    expect(waiting?.payload.briefRule).toContain('空档');
+    expect(waiting?.payload.message).toContain('建议把写报告挪到明天');
+    const [spent] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
+    expect(spent?.requests).toBe(1);
+
+    const retryAt = new Date(briefAt.getTime() + 60_000);
+    await saveTodayLayoutContext(alice.id, { weather: null, meetings }, retryAt);
+    expect(await processDueNotifications(retryAt)).toBe(1);
+    expect(called).toHaveBeenCalledTimes(1);
+    const [still] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
+    expect(still?.requests).toBe(1);
+    const [row] = await getDb().select().from(notificationOutbox);
+    expect(row?.status).toBe('pending');
+    expect(row?.payload.message).toBe('三个会中间只有 1 小时空档，建议把写报告挪到明天');
+    expect(row?.lastError).toBeNull();
+  });
+
+  it('cancels a composed brief after the switch is turned off', async () => {
+    const alice = await registerUser(app);
+    const called = vi.fn(() => Promise.resolve('不应再调用'));
+    setMorningBriefComplete(called);
+    expect(await enqueueMorningBriefs(early)).toBe(1);
+    const [queued] = await getDb().select().from(notificationOutbox);
+    await getDb()
+      .update(notificationOutbox)
+      .set({
+        payload: {
+          ...present(queued).payload,
+          message: '已写好的晨报',
+          briefRule: '已写好的晨报',
+        },
+      })
+      .where(eq(notificationOutbox.userId, alice.id));
+    await getDb().update(users).set({ notifyMorningBrief: false }).where(eq(users.id, alice.id));
+    expect(await processDueNotifications(briefAt)).toBe(1);
+    expect(called).not.toHaveBeenCalled();
+    const [row] = await getDb().select().from(notificationOutbox);
+    expect(row?.status).toBe('cancelled');
+    expect(row?.lastError).toBe('morning brief off');
   });
 
   it('stamps a today-page report and allows the briefing route', async () => {

@@ -1,4 +1,5 @@
 import type { AgentMemoryRow } from '../db/schema.js';
+import type { QdrantStoredPoint } from './qdrant.js';
 import { getRetrievalClients } from './registry.js';
 import { rrfMerge } from './rrf.js';
 
@@ -46,30 +47,57 @@ export async function waitForIndexIdle(): Promise<void> {
  * aggregated and thrown for the fire-and-forget hook to log.
  * ------------------------------------------------------------------------ */
 
-/** Index (or re-index) one memory row. No-op when no store is configured. */
-export async function indexMemory(row: AgentMemoryRow): Promise<void> {
+function memoryFilterMatches(payload: Record<string, unknown>, row: AgentMemoryRow): boolean {
+  return (
+    payload['userId'] === row.userId &&
+    payload['kind'] === row.kind &&
+    payload['manual'] === row.manual &&
+    JSON.stringify(payload['scope'] ?? null) === JSON.stringify(row.scope)
+  );
+}
+
+/**
+ * Index (or re-index) one memory row. No-op when no store is configured.
+ * `existing` is the point already stored for this id. When its `content` equals
+ * the row, the vector is left in place. Filter fields that drifted are patched
+ * with setPayload. Omit `existing` to embed as usual.
+ */
+export async function indexMemory(
+  row: AgentMemoryRow,
+  existing?: QdrantStoredPoint | null,
+): Promise<void> {
   const clients = getRetrievalClients();
   const errors: unknown[] = [];
   if (clients.embedding && clients.qdrant) {
     try {
-      const vectors = await clients.embedding.embedTexts([row.content], { userId: row.userId });
-      const vector = vectors[0];
-      if (!vector || vector.length === 0) {
-        throw new Error('embedding returned no vector for memory content');
+      const payload = {
+        userId: row.userId,
+        scope: row.scope,
+        kind: row.kind,
+        manual: row.manual,
+        content: row.content,
+      };
+      if (
+        existing &&
+        typeof existing.payload['content'] === 'string' &&
+        existing.payload['content'] === row.content
+      ) {
+        if (!memoryFilterMatches(existing.payload, row)) {
+          if (!clients.qdrant.setPayload) {
+            throw new Error('qdrant payload update is unavailable');
+          }
+          await clients.qdrant.setPayload(MEMORY_COLLECTION, [row.id], payload);
+        }
+      } else {
+        const vectors = await clients.embedding.embedTexts([row.content], { userId: row.userId });
+        const vector = vectors[0];
+        if (!vector || vector.length === 0) {
+          throw new Error('embedding returned no vector for memory content');
+        }
+        await clients.qdrant.upsertPoints(MEMORY_COLLECTION, [
+          { id: row.id, vector, payload },
+        ]);
       }
-      await clients.qdrant.upsertPoints(MEMORY_COLLECTION, [
-        {
-          id: row.id,
-          vector,
-          payload: {
-            userId: row.userId,
-            scope: row.scope,
-            kind: row.kind,
-            manual: row.manual,
-            content: row.content,
-          },
-        },
-      ]);
     } catch (err) {
       errors.push(err);
     }

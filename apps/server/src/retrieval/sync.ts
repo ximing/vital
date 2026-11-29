@@ -51,9 +51,11 @@ function staleIds(indexed: Iterable<string>, alive: Set<string>): string[] {
 
 /**
  * Full-index healing for one user (the index.sync job). PostgreSQL is the
- * source of truth: every live row is re-upserted, and every indexed id that
- * no longer exists in PG is pruned. Collections/indexes are created here on
- * first sync — the fire-and-forget index hooks never ensure them.
+ * source of truth: every live row is reconciled, and every indexed id that
+ * no longer exists in PG is pruned. A stored point whose `content` already
+ * matches the text we would embed is not embedded again. Collections/indexes
+ * are created here on first sync — the fire-and-forget index hooks never
+ * ensure them.
  *
  * Returns zero counts when no store is configured. Infra errors propagate so
  * the caller can mark the job retryable instead of silently passing.
@@ -79,14 +81,22 @@ export async function syncUserIndexes(userId: string): Promise<IndexSyncStats> {
     .from(tasks)
     .where(and(eq(tasks.userId, userId), isNull(tasks.deletedAt)));
 
-  // Re-upsert is idempotent; a partial failure aborts the sync so the job
+  // Scroll before writing so an unchanged vector can be skipped. The same
+  // snapshot prunes stale ids. A partial failure aborts the sync so the job
   // retries rather than leaving a half-healed index looking done.
+  const memoryPoints = qdrant
+    ? await qdrant.scrollPoints(MEMORY_COLLECTION, userFilter(userId))
+    : [];
+  const taskPoints = qdrant ? await qdrant.scrollPoints(TASKS_COLLECTION, userFilter(userId)) : [];
+  const memoryById = new Map(memoryPoints.map((point) => [String(point.id), point]));
+  const taskById = new Map(taskPoints.map((point) => [String(point.id), point]));
+
   for (const row of memoryRows) {
-    await indexMemory(row);
+    await indexMemory(row, memoryById.get(row.id) ?? null);
     stats.memories += 1;
   }
   for (const row of taskRows) {
-    await indexTask(row);
+    await indexTask(row, taskById.get(row.id) ?? null);
     stats.tasks += 1;
   }
 
@@ -94,7 +104,6 @@ export async function syncUserIndexes(userId: string): Promise<IndexSyncStats> {
   const aliveTasks = new Set(taskRows.map((row) => row.id));
 
   if (qdrant) {
-    const memoryPoints = await qdrant.scrollPoints(MEMORY_COLLECTION, userFilter(userId));
     const staleMemories = staleIds(
       memoryPoints.map((point) => String(point.id)),
       aliveMemories,
@@ -103,7 +112,6 @@ export async function syncUserIndexes(userId: string): Promise<IndexSyncStats> {
       await qdrant.deletePoints(MEMORY_COLLECTION, staleMemories);
       stats.removed += staleMemories.length;
     }
-    const taskPoints = await qdrant.scrollPoints(TASKS_COLLECTION, userFilter(userId));
     const staleTasks = staleIds(
       taskPoints.map((point) => String(point.id)),
       aliveTasks,

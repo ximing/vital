@@ -67,6 +67,11 @@ export type NotificationOutboxPayload = {
    * Once set, a recovered send uses `message` and does not call the model again.
    */
   digestRule?: string;
+  /**
+   * Morning brief only. The template saved before the model runs.
+   * Once set, a recovered send uses `message` and does not call the model again.
+   */
+  briefRule?: string;
 };
 
 export const notificationOutbox = pgTable(

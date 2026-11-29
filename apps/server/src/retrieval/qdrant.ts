@@ -38,6 +38,15 @@ export interface QdrantClient {
     limit: number,
   ): Promise<QdrantScoredPoint[]>;
   deletePoints(name: string, ids: (string | number)[]): Promise<void>;
+  /**
+   * Overwrite payload keys on existing points. Optional so test fakes that only
+   * scroll or query do not have to implement it. The production client does.
+   */
+  setPayload?(
+    name: string,
+    ids: (string | number)[],
+    payload: Record<string, unknown>,
+  ): Promise<void>;
   scrollPoints(
     name: string,
     filter: unknown,
@@ -136,6 +145,17 @@ export function createQdrantClient(options: QdrantClientOptions): QdrantClient {
           points: ids,
         }),
         'qdrant delete points',
+      );
+    },
+
+    async setPayload(name, ids, payload) {
+      if (ids.length === 0) return;
+      ensure2xx(
+        await call('POST', `/collections/${qualify(name)}/points/payload?wait=true`, {
+          payload,
+          points: ids,
+        }),
+        'qdrant set payload',
       );
     },
 

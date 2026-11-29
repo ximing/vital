@@ -11,7 +11,10 @@ import { buildFastify } from '../../src/app.js';
 import { getUserEntity } from '../../src/auth/auth.service.js';
 import { getDb } from '../../src/db/index.js';
 import { agentExecutions, agentJobs, agentModelBudgets, agentUsage, outcomes } from '../../src/db/schema.js';
-import { enqueueOutcomeRefresh, processDueAgentJobs } from '../../src/agent/jobs.js';
+import { claimDueJobs, enqueueAgentJob, enqueueOutcomeRefresh, processDueAgentJobs } from '../../src/agent/jobs.js';
+import { DeferredAgentJobError, runWithAgentJob } from '../../src/agent/job-runtime.js';
+import { withExecution } from '../../src/agent/executions.service.js';
+import { beginModelCall } from '../../src/llm/telemetry.js';
 import { config } from '../../src/config.js';
 import { completeText, setModelResolveOverride } from '../../src/llm/models.js';
 import { runProposalPass } from '../../src/agent/harness.js';
@@ -104,6 +107,76 @@ describe('automatic model and execution telemetry', () => {
     expect(await processDueAgentJobs()).toBe(1);
     expect(faux.state.callCount).toBe(1);
     expect((await getDb().select().from(agentJobs).where(eq(agentJobs.userId, alice.id)))[0]?.status).toBe('done');
+  });
+
+  it('does not charge embed or rerank against a full daily budget, and still defers a generative call', async () => {
+    const alice = await configuredUser();
+    const day = DateTime.now().setZone(alice.user.timezone).toISODate();
+    if (!day) throw new Error('invalid day');
+    const cap = alice.user.dailyModelCallLimit;
+    await getDb().insert(agentModelBudgets).values({ userId: alice.id, day, requests: cap });
+    const jobId = await enqueueAgentJob(getDb(), {
+      userId: alice.id,
+      jobType: 'index.sync',
+      payload: { date: day },
+      dedupKey: `test:budget-embed:${alice.id}`,
+      scheduledAt: new Date(),
+    });
+    expect(jobId).toBeTruthy();
+    const [job] = await claimDueJobs(new Date(), 1);
+    expect(job?.id).toBe(jobId);
+    if (!job) throw new Error('job was not claimed');
+
+    const usage = {
+      inputTokens: 4,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      completeness: 'complete' as const,
+    };
+    await runWithAgentJob(job, () => withExecution({
+      userId: alice.id,
+      capability: 'index.sync',
+      jobId: job.id,
+    }, async () => {
+      const finishEmbed = await beginModelCall({
+        userId: alice.id,
+        capability: 'agent.embed',
+        provider: 'dashscope',
+        model: 'embed-test',
+        priced: false,
+      });
+      await finishEmbed({ finishReason: 'stop', usage });
+      const finishRerank = await beginModelCall({
+        userId: alice.id,
+        capability: 'agent.rerank',
+        provider: 'dashscope',
+        model: 'rerank-test',
+        priced: false,
+      });
+      await finishRerank({ finishReason: 'stop', usage });
+    }));
+
+    const [budget] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
+    expect(budget?.requests).toBe(cap);
+    const calls = await getDb().select().from(agentUsage).where(eq(agentUsage.userId, alice.id));
+    expect(calls.map((call) => call.capability).sort()).toEqual(['embed', 'rerank']);
+
+    await expect(runWithAgentJob(job, () => withExecution({
+      userId: alice.id,
+      capability: 'today.layout',
+      jobId: job.id,
+    }, () => beginModelCall({
+      userId: alice.id,
+      capability: 'default',
+      provider: 'custom',
+      model: 'faux-1',
+      priced: false,
+    })))).rejects.toBeInstanceOf(DeferredAgentJobError);
+
+    const [still] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
+    expect(still?.requests).toBe(cap);
+    expect(await getDb().select().from(agentUsage).where(eq(agentUsage.userId, alice.id))).toHaveLength(2);
   });
   it('persists running records before a request and finalizes with unknown usage after failure', async () => {
     const alice = await configuredUser();
