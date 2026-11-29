@@ -226,17 +226,17 @@ importers:
         specifier: ^0.34.49
         version: 0.34.52
       '@soiljs/agent':
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.3.0
+        version: 0.3.0
       '@soiljs/cloud':
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.3.0
+        version: 0.3.0
       '@soiljs/models':
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.3.0
+        version: 0.3.0
       '@soiljs/spi':
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.3.0
+        version: 0.3.0
       '@vital/article-doc':
         specifier: workspace:*
         version: link:../../packages/article-doc
@@ -3095,20 +3095,20 @@ packages:
     resolution: {integrity: sha512-CgB6HHWer/vrKps24ulRIbpcpb7K4xAU7SkZ7YHzBPlwHsvsrCJFEXK421s+cJzX+ZrqtA/TuU5w1HzI7k9N8A==}
     engines: {node: '>=18.0.0'}
 
-  '@soiljs/agent@0.2.0':
-    resolution: {integrity: sha512-zzM0X+CZehFBZc1tzxdmfVjoABZvBZ/2AMJfo8uWHaw0AxrmW1BQ4LoqNBL8kwpmqgX5qCTeIj24rJMFzwLLew==}
+  '@soiljs/agent@0.3.0':
+    resolution: {integrity: sha512-2PK26P2bXKQypTErwZiAj/3c04wabazDm0UutMEdO96lFe3ofp7lqEB6bMwIF4jOAdWIk1HPSRw7n4RA5qyN9g==}
     engines: {node: '>=22.19'}
 
-  '@soiljs/cloud@0.2.0':
-    resolution: {integrity: sha512-Hy15oU6yTfCFA+0JyRnoTU+W25HztOXEQm3SJt+QMRFXfjl/cA5qeHTKEk99KMdBo6KcQUrgP1eoJW6ZnMWH4A==}
+  '@soiljs/cloud@0.3.0':
+    resolution: {integrity: sha512-mxog0DSph2rvKxr+hQGwQyFoiyXipbq2N39F3MQ54h8CsbaLtPGqGsdQog2ZGgIbv4nzgvmbTPq9Vd5HQurDrQ==}
     engines: {node: '>=22.19'}
 
-  '@soiljs/models@0.2.0':
-    resolution: {integrity: sha512-kIFRbJIqfFPt76wdWsFuvQHB04zLxLskCF3ni4y3GsjwG5btqMQuRIM+Flfp/06N4gM2MmJ5E3mGQmr7Qb63/A==}
+  '@soiljs/models@0.3.0':
+    resolution: {integrity: sha512-6wOiiRInWOq26DcUHDD21EXgnFzHg5+OP3FV1Bx5zYHhB8UPMY2YjNIhyEZ+iFX5rU0Wx9IzB45DLRg9dZM9KQ==}
     engines: {node: '>=22.19'}
 
-  '@soiljs/spi@0.2.0':
-    resolution: {integrity: sha512-ZRF3dA7aQe4b3e2righOuY0HNL8hXSV+UdrraCABMkYjpf6QbE2AOMj8IrBXvdlL5m3Zqij8/5jw7F1CB7OAQg==}
+  '@soiljs/spi@0.3.0':
+    resolution: {integrity: sha512-DSOrrmUgjO8fUPYdmiiOVFoysIeOLCrpZMuiVWaz5n/pY/Lz6qn8NB8BFdEQM8ctlVeSJ209X28r6dgxrAM/Ug==}
     engines: {node: '>=22.19'}
 
   '@standard-schema/spec@1.1.0':
@@ -10803,18 +10803,18 @@ snapshots:
     dependencies:
       tslib: 2.8.1
 
-  '@soiljs/agent@0.2.0':
+  '@soiljs/agent@0.3.0':
     dependencies:
-      '@soiljs/models': 0.2.0
-      '@soiljs/spi': 0.2.0
+      '@soiljs/models': 0.3.0
+      '@soiljs/spi': 0.3.0
 
-  '@soiljs/cloud@0.2.0':
+  '@soiljs/cloud@0.3.0':
     dependencies:
-      '@soiljs/spi': 0.2.0
+      '@soiljs/spi': 0.3.0
 
-  '@soiljs/models@0.2.0': {}
+  '@soiljs/models@0.3.0': {}
 
-  '@soiljs/spi@0.2.0': {}
+  '@soiljs/spi@0.3.0': {}
 
   '@standard-schema/spec@1.1.0': {}
 

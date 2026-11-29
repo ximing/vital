@@ -45,6 +45,8 @@ export function initializeObservability(runtimeName: string): CloudConnector | u
     connector = cloudConnector({
       endpoint,
       token: process.env.AF_CLOUD_RUNTIME_TOKEN,
+      // One logical runtime per process. ephemeral open() still mints a new instanceId.
+      runtimeId: runtimeName,
       runtimeName,
       ephemeral: true,
       configuration: { mode: 'code' },

@@ -95,8 +95,11 @@ function spanError(span: IngestSpan | undefined): Record<string, unknown> | unde
   return span?.outputRef?.body?.error;
 }
 
-it('delivers both channels, scrubs canary credentials, rejects remote commands and uses ephemeral identity', async () => {
+it('delivers both channels, scrubs canary credentials, rejects remote commands and keeps a stable runtime id', async () => {
   const bytes: string[] = [];
+  const hellos: { runtimeId?: string; instanceId?: string; runtimeName?: string }[] = [];
+  const pulls: { runtimeId?: string; instanceId?: string }[] = [];
+  const ingests: { runtimeId?: string; instanceId?: string }[] = [];
   const batches: { items: { updateId: string; revision: number; spans?: unknown[] }[] }[] = [];
   class Socket {
     readyState = 0;
@@ -116,13 +119,21 @@ it('delivers both channels, scrubs canary credentials, rejects remote commands a
     }
     send(data: string) {
       bytes.push(data);
-      const frame = JSON.parse(data) as { type: string };
-      if (frame.type === 'runtime.hello')
+      const frame = JSON.parse(data) as {
+        type: string;
+        runtimeId?: string;
+        instanceId?: string;
+        runtimeName?: string;
+      };
+      if (frame.type === 'runtime.hello') {
+        hellos.push(frame);
         queueMicrotask(() => {
           this.emit('message', {
             data: JSON.stringify({ type: 'runtime.hello_ack', protocolVersion: '1' }),
           });
         });
+      }
+      if (frame.type === 'commands.pull_pending') pulls.push(frame);
     }
     close() {
       this.readyState = 3;
@@ -143,11 +154,9 @@ it('delivers both channels, scrubs canary credentials, rejects remote commands a
           : buffer.toString();
       bytes.push(body);
       const parsed = JSON.parse(body);
-      if (
-        (typeof url === 'string' ? url : url instanceof URL ? url.href : url.url).includes(
-          '/api/ingest/traces',
-        )
-      ) {
+      const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      if (href.includes('/v1/ingest/events')) ingests.push(parsed);
+      if (href.includes('/api/ingest/traces')) {
         batches.push(parsed);
         return Response.json({
           items: parsed.items.map(
@@ -201,7 +210,12 @@ it('delivers both channels, scrubs canary credentials, rejects remote commands a
   }));
   const runtime = await initializeRuntime('vital-api');
   const cloud = initializeObservability('vital-api');
+  const identityDeadline = Date.now() + 1000;
+  while ((!cloud?.runtimeId || !cloud.instanceId) && Date.now() < identityDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   const firstId = cloud?.runtimeId;
+  const firstInstanceId = cloud?.instanceId;
   const user = { id: 'raw-private-user-id', timezone: 'UTC' } as User;
   try {
     await completeText(user, 'agent.headline', {
@@ -257,18 +271,88 @@ it('delivers both channels, scrubs canary credentials, rejects remote commands a
   ]) {
     expect(outbound).toContain(`"${flag}":false`);
   }
-  // A fresh memory host must never reuse Channel A's runtime identity.
+  expect(firstId).toBe('vital-api');
+  expect(firstInstanceId).toEqual(expect.stringMatching(/.+/));
+  const apiHellos = hellos.filter((frame) => frame.runtimeId === 'vital-api');
+  expect(apiHellos.length).toBeGreaterThan(0);
+  expect(apiHellos[0]).toMatchObject({
+    runtimeId: 'vital-api',
+    instanceId: firstInstanceId,
+    runtimeName: 'vital-api',
+  });
+  const apiPulls = pulls.filter((frame) => frame.instanceId === firstInstanceId);
+  expect(apiPulls.length).toBeGreaterThan(0);
+  for (const frame of apiPulls) expect(frame.runtimeId).toBe('vital-api');
+  const apiIngests = ingests.filter((body) => body.runtimeId === 'vital-api');
+  expect(apiIngests.length).toBeGreaterThan(0);
+  for (const body of apiIngests) expect(body.instanceId).toBe(firstInstanceId);
+
+  // A new ephemeral open keeps the stable runtimeId and mints another instanceId.
   const { cloudConnector } = await import('@soiljs/cloud');
   const { openRuntime, memoryStorage } = await import('@soiljs/agent');
-  const next = cloudConnector({
-    endpoint: 'https://af.aimo.plus',
-    token: 'runtime-test',
-    ephemeral: true,
-  });
-  const fresh = await openRuntime({ storage: memoryStorage(), cloud: next });
-  expect(next.runtimeId).not.toBe(firstId);
-  await next.flush(3000);
-  await fresh.close();
+  const hosts: Awaited<ReturnType<typeof openRuntime>>[] = [];
+  async function opened(runtimeId: string) {
+    const connector = cloudConnector({
+      endpoint: 'https://af.aimo.plus',
+      token: 'runtime-test',
+      runtimeName: runtimeId,
+      runtimeId,
+      ephemeral: true,
+    });
+    const host = await openRuntime({ storage: memoryStorage(), cloud: connector });
+    hosts.push(host);
+    const deadline = Date.now() + 1500;
+    while (
+      (!connector.runtimeId ||
+        !connector.instanceId ||
+        !hellos.some((frame) => frame.instanceId === connector.instanceId) ||
+        !pulls.some((frame) => frame.instanceId === connector.instanceId)) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return connector;
+  }
+  try {
+    const again = await opened('vital-api');
+    expect(again.runtimeId).toBe('vital-api');
+    expect(again.instanceId).toEqual(expect.stringMatching(/.+/));
+    expect(again.instanceId).not.toBe(firstInstanceId);
+    expect(hellos).toContainEqual(
+      expect.objectContaining({
+        runtimeId: 'vital-api',
+        instanceId: again.instanceId,
+        runtimeName: 'vital-api',
+      }),
+    );
+    expect(pulls).toContainEqual(
+      expect.objectContaining({ runtimeId: 'vital-api', instanceId: again.instanceId }),
+    );
+
+    const worker = await opened('vital-worker');
+    const workerAgain = await opened('vital-worker');
+    expect(worker.runtimeId).toBe('vital-worker');
+    expect(workerAgain.runtimeId).toBe('vital-worker');
+    expect(worker.instanceId).toEqual(expect.stringMatching(/.+/));
+    expect(workerAgain.instanceId).toEqual(expect.stringMatching(/.+/));
+    expect(worker.instanceId).not.toBe(workerAgain.instanceId);
+    expect(worker.instanceId).not.toBe(again.instanceId);
+    expect(worker.runtimeId).not.toBe(again.runtimeId);
+    for (const instanceId of [worker.instanceId, workerAgain.instanceId]) {
+      expect(hellos).toContainEqual(
+        expect.objectContaining({
+          runtimeId: 'vital-worker',
+          instanceId,
+          runtimeName: 'vital-worker',
+        }),
+      );
+      expect(pulls).toContainEqual(
+        expect.objectContaining({ runtimeId: 'vital-worker', instanceId }),
+      );
+    }
+  } finally {
+    await Promise.all(hosts.map((host) => host.close()));
+  }
 });
 
 it('an unreachable trace endpoint cannot block a Vital completion or bounded shutdown', async () => {
