@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ModelUsage } from '@soiljs/models';
 import type { PricedModel } from '../../src/llm/pricing.js';
 import { applyModelPricing, costMicrosFromUsage, modelIsPriced } from '../../src/llm/pricing.js';
 
@@ -67,5 +68,134 @@ describe('applyModelPricing', () => {
         completeness: 'complete',
       }),
     ).toBe(2_000_000);
+  });
+});
+
+describe('costMicrosFromUsage cache applicability', () => {
+  const model = modelWithCost({ input: 2, output: 4, cacheRead: 1, cacheWrite: 3 });
+  const applicable: ModelUsage['applicability'] = {
+    inputTokens: 'applicable',
+    outputTokens: 'applicable',
+    cacheReadTokens: 'applicable',
+    cacheWriteTokens: 'applicable',
+  };
+
+  function observed(
+    counters: Pick<ModelUsage, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'completeness'>,
+    applicability: ModelUsage['applicability'],
+    basis: ModelUsage['basis'],
+  ): ModelUsage {
+    return { schemaVersion: 2, observed: true, ...counters, applicability, basis };
+  }
+
+  it('prices a GLM success when the write count is not applicable', () => {
+    // 80 uncached * 2 + 10 * 4 + 20 read * 1. The null write is omitted.
+    expect(
+      costMicrosFromUsage(
+        model,
+        observed(
+          {
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 20,
+            cacheWriteTokens: null,
+            completeness: 'complete',
+          },
+          { ...applicable, cacheWriteTokens: 'not_applicable' },
+          { protocolId: 'glm/chat', profileId: 'glm.chat', profileVersion: 1 },
+        ),
+      ),
+    ).toBe(220);
+  });
+
+  it('skips a not_applicable null cache read instead of subtracting it', () => {
+    // 90 uncached * 2 + 10 * 4 + 10 write * 3.
+    expect(
+      costMicrosFromUsage(
+        model,
+        observed(
+          {
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: null,
+            cacheWriteTokens: 10,
+            completeness: 'complete',
+          },
+          { ...applicable, cacheReadTokens: 'not_applicable' },
+          { protocolId: 'glm/chat', profileId: 'glm.chat', profileVersion: 1 },
+        ),
+      ),
+    ).toBe(250);
+  });
+
+  it('keeps an OpenAI charge unknown when the applicable write count is missing', () => {
+    expect(
+      costMicrosFromUsage(
+        model,
+        observed(
+          {
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: null,
+            completeness: 'partial',
+          },
+          applicable,
+          { protocolId: 'openai/chat', profileId: 'openai.chat', profileVersion: 1 },
+        ),
+      ),
+    ).toBeNull();
+  });
+
+  it('keeps an undetermined missing write unknown and still bills an explicit zero', () => {
+    const basis: ModelUsage['basis'] = {
+      protocolId: 'openrouter/chat',
+      profileId: 'openrouter.chat',
+      profileVersion: 1,
+    };
+    expect(
+      costMicrosFromUsage(
+        model,
+        observed(
+          {
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: null,
+            completeness: 'partial',
+          },
+          { ...applicable, cacheWriteTokens: 'undetermined' },
+          basis,
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      costMicrosFromUsage(
+        model,
+        observed(
+          {
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            completeness: 'complete',
+          },
+          applicable,
+          basis,
+        ),
+      ),
+    ).toBe(240);
+  });
+
+  it('does not promote a v1 null cache write to not_applicable', () => {
+    expect(
+      costMicrosFromUsage(model, {
+        inputTokens: 100,
+        outputTokens: 10,
+        cacheReadTokens: 0,
+        cacheWriteTokens: null,
+        completeness: 'partial',
+      }),
+    ).toBeNull();
   });
 });

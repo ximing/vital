@@ -2,7 +2,7 @@ import { modelFailure } from '../helpers/models.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import {  modelResult, scriptedModel, toolCall } from '../helpers/models.js';
+import { modelResult, modelUsage, scriptedModel, toolCall } from '../helpers/models.js';
 import { eq } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import type { FastifyInstance } from 'fastify';
@@ -60,9 +60,34 @@ describe('automatic model and execution telemetry', () => {
     const alice = await configuredUser();
     const model = installFaux();
     model.setResponses([
-      modelResult('cached', { usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 20, cacheWriteTokens: 10, completeness: 'complete' } }),
-      modelResult('zero', { usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, completeness: 'complete' } }),
-      modelResult('partial', { finishReason: 'length', usage: { inputTokens: null, outputTokens: 4, cacheReadTokens: null, cacheWriteTokens: null, completeness: 'partial' } }),
+      modelResult('cached', {
+        usage: modelUsage({
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 20,
+          cacheWriteTokens: 10,
+          completeness: 'complete',
+        }),
+      }),
+      modelResult('zero', {
+        usage: modelUsage({
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          completeness: 'complete',
+        }),
+      }),
+      modelResult('partial', {
+        finishReason: 'length',
+        usage: modelUsage({
+          inputTokens: null,
+          outputTokens: 4,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
+          completeness: 'partial',
+        }),
+      }),
     ]);
     const input = { messages: [{ role: 'user' as const, content: 'test' }] };
     await completeText(alice.user, 'task.parse', input);

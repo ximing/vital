@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { ModelUsage } from '@soiljs/models';
-import type { PricedModel } from './pricing.js';
+import type { BillableUsage, PricedModel } from './pricing.js';
 export interface UsageResult {
-  usage: ModelUsage;
+  usage: BillableUsage;
   finishReason: string;
 }
 import { and, eq } from 'drizzle-orm';

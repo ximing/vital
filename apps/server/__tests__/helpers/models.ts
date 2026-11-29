@@ -4,6 +4,7 @@ import type {
   BoundCallInput,
   ModelResult,
   ModelToolCall,
+  ModelUsage,
   JsonValue,
 } from '@soiljs/models';
 import { openaiCompatibleChat } from '@soiljs/models/openai-compatible';
@@ -12,6 +13,36 @@ import { AppError } from '../../src/errors.js';
 export type ModelContext = BoundCallInput;
 export function toolCall(name: string, input: JsonValue): ModelToolCall {
   return { id: randomUUID(), name, input };
+}
+const fauxUsageBasis: ModelUsage['basis'] = {
+  protocolId: 'openai-compatible/v1/chat',
+  profileId: 'openai-compatible.chat',
+  profileVersion: 1,
+};
+const applicableCounters: ModelUsage['applicability'] = {
+  inputTokens: 'applicable',
+  outputTokens: 'applicable',
+  cacheReadTokens: 'applicable',
+  cacheWriteTokens: 'applicable',
+};
+/** Schema 2 usage for scripted results. Callers pass applicability; this does not infer it. */
+export function modelUsage(
+  counters: Pick<
+    ModelUsage,
+    'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'completeness'
+  >,
+  options?: {
+    applicability?: ModelUsage['applicability'];
+    basis?: ModelUsage['basis'];
+  },
+): ModelUsage {
+  return {
+    schemaVersion: 2,
+    observed: true,
+    ...counters,
+    applicability: options?.applicability ?? applicableCounters,
+    basis: options?.basis ?? fauxUsageBasis,
+  };
 }
 export function modelResult(
   content: string | ModelToolCall | ModelToolCall[],
@@ -44,13 +75,13 @@ export function modelResult(
   );
   return {
     ...decoded,
-    usage: {
+    usage: modelUsage({
       inputTokens: 10,
       outputTokens: 5,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       completeness: 'complete',
-    },
+    }),
     ...options,
   };
 }

@@ -5,7 +5,7 @@ import type { ToolDefinition } from '@soiljs/agent';
 import type { BoundModel } from '@soiljs/models';
 import type { User } from '../../src/db/schema.js';
 import { AppError } from '../../src/errors.js';
-import { modelResult, scriptedModel, toolCall } from '../helpers/models.js';
+import { modelResult, modelUsage, scriptedModel, toolCall } from '../helpers/models.js';
 
 const mocks = vi.hoisted(() => ({
   store: vi.fn(),
@@ -436,7 +436,13 @@ it.each([
   const add = vi.spyOn(trace, 'add');
   const model = scriptedModel('model-name-is-not-a-channel');
   const result = modelResult('answer', {
-    usage: { inputTokens: null, outputTokens: 4, cacheReadTokens: null, cacheWriteTokens: null, completeness: 'partial' },
+    usage: modelUsage({
+      inputTokens: null,
+      outputTokens: 4,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      completeness: 'partial',
+    }),
   });
   model.setResponses([result]);
   const onResult = vi.fn();
@@ -450,11 +456,11 @@ it.each([
     },
   }).generate({ messages: [{ role: 'user', content: 'prompt' }] });
   const span = add.mock.calls[0]?.[0];
-  const usage = { ...result.usage, totalTokens: null, source: 'provider' };
+  const usage = { ...result.usage, source: 'provider' };
   expect(span).toMatchObject({
     kind: 'generation', status: 'completed',
     attributes: {
-      projectionContractVersion: 1, channelId, providerId,
+      projectionContractVersion: 2, channelId, providerId,
       modelId: model.bound.model, callId: span?.spanId,
       usage, physicalAttempts: [{ physicalAttemptIndex: 1, usage }],
       nativeParameters: { temperature: 0.5 },
