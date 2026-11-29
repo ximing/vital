@@ -2,6 +2,7 @@ import { gunzipSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ToolDefinition } from '@soiljs/agent';
+import type { BoundModel } from '@soiljs/models';
 import type { User } from '../../src/db/schema.js';
 import { AppError } from '../../src/errors.js';
 import { modelResult, scriptedModel, toolCall } from '../helpers/models.js';
@@ -424,6 +425,85 @@ async function routedModel(canary = CANARY) {
   return model;
 }
 
+it.each([
+  ['deepseek/responses', 'custom', 'deepseek/responses'],
+  ['unknown/protocol', 'zhipu', 'provider:vital:zhipu'],
+  ['unknown/protocol', 'custom', 'provider:vital:custom'],
+])('projects %s with the app provider %s', async (protocolId, providerId, channelId) => {
+  const { ModelTrace } = await import('../../src/llm/observability.js');
+  const { trackedModel } = await import('../../src/llm/model-transport.js');
+  const trace = new ModelTrace('test', 'user', [], true);
+  const add = vi.spyOn(trace, 'add');
+  const model = scriptedModel('model-name-is-not-a-channel');
+  const result = modelResult('answer', {
+    usage: { inputTokens: null, outputTokens: 4, cacheReadTokens: null, cacheWriteTokens: null, completeness: 'partial' },
+  });
+  model.setResponses([result]);
+  const onResult = vi.fn();
+  await trackedModel({
+    userId: 'user', capability: 'test', timezone: 'UTC', trace, onResult,
+    resolved: {
+      apiKey: '', bound: { ...model.bound, protocolId: protocolId as BoundModel['protocolId'] },
+      route: { providerId: 'saved', model: model.bound.model, parameters: { temperature: 0.5 } },
+      stored: { id: 'saved', providerId, label: 'test', apiKeyEnc: '', models: [model.bound.model] },
+      model: { id: model.bound.model, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+    },
+  }).generate({ messages: [{ role: 'user', content: 'prompt' }] });
+  const span = add.mock.calls[0]?.[0];
+  const usage = { ...result.usage, totalTokens: null, source: 'provider' };
+  expect(span).toMatchObject({
+    kind: 'generation', status: 'completed',
+    attributes: {
+      projectionContractVersion: 1, channelId, providerId,
+      modelId: model.bound.model, callId: span?.spanId,
+      usage, physicalAttempts: [{ physicalAttemptIndex: 1, usage }],
+      nativeParameters: { temperature: 0.5 },
+      inputMessages: [{ role: 'user', content: 'prompt' }],
+      outputMessage: { role: 'assistant', content: 'answer' },
+    },
+  });
+  expect(onResult).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])('preserves observed stream usage after a later failure: %s', async (completed) => {
+  const { ModelTrace } = await import('../../src/llm/observability.js');
+  const { trackedModel } = await import('../../src/llm/model-transport.js');
+  const trace = new ModelTrace('test', 'user', [], true);
+  const add = vi.spyOn(trace, 'add');
+  const model = scriptedModel();
+  const response = modelResult('answer');
+  const bound = trackedModel({
+    userId: 'user', capability: 'test', timezone: 'UTC', trace,
+    resolved: {
+      apiKey: '',
+      bound: {
+        ...model.bound,
+        async *stream() {
+          if (completed) yield { type: 'response.completed' as const, response: await Promise.resolve(response) };
+          throw new DOMException('cancelled', 'AbortError');
+        },
+      },
+      route: { providerId: 'saved', model: 'faux-1' },
+      stored: { id: 'saved', providerId: 'custom', label: 'test', apiKeyEnc: '', models: ['faux-1'] },
+      model: { id: 'faux-1', cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+    },
+  }, false);
+  await expect((async () => {
+    const events = [];
+    for await (const event of bound.stream({ messages: [] })) events.push(event);
+    return events;
+  })()).rejects.toThrow();
+  const attributes = add.mock.calls[0]?.[0].attributes;
+  expect(attributes).toMatchObject({ requestStage: 'dispatched', deliveryState: 'may-have-been-sent' });
+  if (completed) {
+    const usage = { ...response.usage, totalTokens: 15, source: 'provider' };
+    expect(attributes).toMatchObject({ usage, physicalAttempts: [{ physicalAttemptIndex: 1, usage }] });
+  } else {
+    expect(attributes).not.toHaveProperty('usage');
+    expect(attributes).toHaveProperty('physicalAttempts', [{ physicalAttemptIndex: 1 }]);
+  }
+});
+
 it('reports budget exhaustion for a standalone completion without calling the provider', async () => {
   const captured = installTraceCapture();
   const nextAttemptAt = new Date('2030-01-02T00:00:00.000Z');
@@ -460,6 +540,8 @@ it('reports budget exhaustion for a standalone completion without calling the pr
     status: 'failed',
     attributes: { deliveryState: 'not-sent', requestStage: 'admission_rejected' },
   });
+  expect(generation?.attributes).not.toHaveProperty('usage');
+  expect(generation?.attributes?.physicalAttempts).toEqual([{ physicalAttemptIndex: 1 }]);
   expect(spanError(generation)).toMatchObject({
     reason: 'DAILY_MODEL_BUDGET',
     requestStage: 'admission_rejected',
@@ -578,6 +660,8 @@ it('records a dispatched model failure and scrubs a decrypted key out of the err
     status: 'failed',
     attributes: { deliveryState: 'may-have-been-sent', requestStage: 'dispatched' },
   });
+  expect(generation?.attributes).not.toHaveProperty('usage');
+  expect(generation?.attributes?.physicalAttempts).toEqual([{ physicalAttemptIndex: 1 }]);
   expect(spanError(generation)?.message).toBe('provider exploded [REDACTED]');
   const outbound = captured.bytes.join('\n');
   expect(outbound).not.toContain(CANARY);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { projectModelAttempt } from '@soiljs/cloud';
 import type { BoundModel, BoundCallInput, JsonValue, ModelResult } from '@soiljs/models';
 import { config } from '../config.js';
 import { pinnedFetch } from '../extract/pin.js';
@@ -99,18 +100,26 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
     ) => {
       if (result) input.onResult?.(result);
       const serialized = error === undefined ? undefined : stagedError(error, trace.secrets, stage.requestStage);
-      trace.add({
-        kind: 'generation',
+      const projected = projectModelAttempt({
+        callId,
+        physicalAttemptIndex: 1,
         spanId: callId,
         name: input.capability,
         startedAt,
         endedAt: new Date().toISOString(),
         status: error === undefined ? 'completed' : 'failed',
+        model: { model: bound.model, protocolId: bound.protocolId },
+        providerId: input.resolved.stored.providerId,
+        namespace: 'vital',
+        ...stage,
+        ...(result ? { result } : {}),
+      });
+      trace.add({
+        ...projected,
+        kind: 'generation',
         ...(serialized !== undefined ? { error: serialized } : {}),
         attributes: {
-          callId,
-          providerId: input.resolved.stored.providerId,
-          modelId: bound.model,
+          ...projected.attributes,
           nativeParameters: { ...input.resolved.route.parameters },
           inputMessages: jsonValue(request.messages),
           ...(result
@@ -118,13 +127,8 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
                 outputMessage: { role: 'assistant', content: result.text },
                 reasoningContent: result.reasoningText,
                 toolCalls: result.toolCalls.map((call) => jsonValue(call)),
-                usage: { ...result.usage },
-                physicalAttempts: [{ physicalAttemptIndex: 1, usage: { ...result.usage } }],
-                finishReason: result.finishReason,
               }
             : {}),
-          deliveryState: stage.deliveryState,
-          requestStage: stage.requestStage,
         },
       });
       if (!inherited)
