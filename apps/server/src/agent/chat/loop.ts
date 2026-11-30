@@ -1,5 +1,5 @@
 import { runHostTurn } from '../runtime-host.js';
-import { ModelTrace } from '../../llm/observability.js';
+import { ModelTrace, runWithObservationSession, type ObservationSession } from '../../llm/observability.js';
 import { isHostControl } from '../../llm/host-control.js';
 import type { ChatContext, ChatMessage, ChatToolCard } from '@vital/dto';
 import { loadAgentMemory, type MemoryItem } from '../harness.js';
@@ -117,7 +117,41 @@ function publicError(err: unknown): { code: string; message: string } {
   return { code: 'EXECUTION_FAILED', message: '这一步没有做成。' };
 }
 
-export async function runChatTurn(input: {
+function chatObservation(input: {
+  conversationId: string;
+  userMessageId: string;
+}): ObservationSession | undefined {
+  const sessionId = input.conversationId.trim();
+  if (!sessionId) return undefined;
+  const messageId = input.userMessageId.trim();
+  return {
+    namespace: 'vital.chat',
+    sessionId,
+    metadata: {
+      conversationId: sessionId,
+      ...(messageId ? { messageId } : {}),
+    },
+  };
+}
+
+export function runChatTurn(input: {
+  userId: string;
+  conversationId: string;
+  userMessageId: string;
+  text: string;
+  timezone: string;
+  displayName?: string;
+  page: ChatContext;
+  signal: AbortSignal;
+  sink: ChatSink;
+}): Promise<{ domainMutated: boolean }> {
+  const session = chatObservation(input);
+  const run = () => runChatTurnObserved(input);
+  // Shortcuts that never call a model create no trace. The session only labels real ones.
+  return session ? runWithObservationSession(session, run) : run();
+}
+
+async function runChatTurnObserved(input: {
   userId: string;
   conversationId: string;
   userMessageId: string;

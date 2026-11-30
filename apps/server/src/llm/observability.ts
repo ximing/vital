@@ -192,6 +192,50 @@ export interface TraceAnnotation {
   tags?: readonly string[];
   metadata?: Record<string, unknown>;
 }
+
+/**
+ * Console observation session. Grouping key only.
+ * It is not the Runtime session, and it must not be copied into hostSessionId or hostRunId.
+ */
+export interface ObservationSession {
+  namespace: string;
+  sessionId: string;
+  metadata?: Record<string, unknown>;
+}
+
+/** One async context. An outer session keeps its namespace and session id. */
+const observationStorage = new AsyncLocalStorage<ObservationSession>();
+
+export function currentObservationSession(): ObservationSession | undefined {
+  return observationStorage.getStore();
+}
+
+/**
+ * Bind traces created while `fn` runs to this session.
+ * The store is per async context, so concurrent requests do not share it.
+ * A session already established by the caller wins; extra metadata is merged under that key.
+ */
+export function runWithObservationSession<T>(session: ObservationSession, fn: () => T): T {
+  const namespace = session.namespace.trim();
+  const sessionId = session.sessionId.trim();
+  if (!namespace || !sessionId) return fn();
+  const next: ObservationSession = {
+    namespace,
+    sessionId,
+    ...(session.metadata ? { metadata: session.metadata } : {}),
+  };
+  const outer = observationStorage.getStore();
+  if (!outer) return observationStorage.run(next, fn);
+  if (!next.metadata) return fn();
+  return observationStorage.run(
+    {
+      namespace: outer.namespace,
+      sessionId: outer.sessionId,
+      metadata: { ...outer.metadata, ...next.metadata },
+    },
+    fn,
+  );
+}
 function plainJson(value: unknown, secrets: readonly string[]): JsonValue | undefined {
   try {
     return scrub(jsonValue(value), secrets);
@@ -234,6 +278,8 @@ export class ModelTrace {
   private traceOutput: JsonValue | undefined;
   private hostSessionId: string | undefined;
   private hostRunId: string | undefined;
+  private sessionNamespace: string | undefined;
+  private sessionId: string | undefined;
   private tags = ['vital'];
   private metadata: Record<string, unknown> = {};
   constructor(
@@ -246,6 +292,17 @@ export class ModelTrace {
     // Console filter. metadata.userId stays the pseudonym.
     const tag = accountName?.trim();
     if (tag) this.annotate({ tags: [tag] });
+    // Captured now, so a later Runtime hostSessionId cannot become the grouping key.
+    this.captureObservation(currentObservationSession());
+  }
+  private captureObservation(session: ObservationSession | undefined): void {
+    const namespace = session?.namespace.trim() ?? '';
+    const sessionId = session?.sessionId.trim() ?? '';
+    if (!namespace || !sessionId) return;
+    this.sessionNamespace = namespace;
+    this.sessionId = sessionId;
+    if (session?.metadata && Object.keys(session.metadata).length > 0)
+      this.annotate({ metadata: session.metadata });
   }
   annotate(fields: TraceAnnotation): void {
     if (fields.input !== undefined) this.traceInput = plainJson(fields.input, this.secrets);
@@ -318,6 +375,9 @@ export class ModelTrace {
       status: reported,
       startedAt: this.startedAt,
       endedAt,
+      ...(this.sessionNamespace && this.sessionId
+        ? { sessionNamespace: this.sessionNamespace, sessionId: this.sessionId }
+        : {}),
       ...(this.hostSessionId ? { hostSessionId: this.hostSessionId } : {}),
       ...(this.hostRunId ? { hostRunId: this.hostRunId } : {}),
       metadata: { ...this.metadata, userId: pseudonym(this.userId) },

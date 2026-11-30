@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type { ToolDefinition } from '@soiljs/agent';
 import { runHostTurn } from './runtime-host.js';
-import { ModelTrace } from '../llm/observability.js';
+import { ModelTrace, runWithObservationSession, type ObservationSession } from '../llm/observability.js';
 import { isHostControl } from '../llm/host-control.js';
 import type { LlmCapability } from '@vital/dto';
 import { and, arrayContains, desc, eq, inArray, or } from 'drizzle-orm';
@@ -176,11 +177,34 @@ export async function runProposalPass<T>(input: {
 }
 
 /**
+ * Proposal and critic share one observation session.
+ * An outer chat session wins. Otherwise the business job id is the session,
+ * so retries of that job stay together and a different job does not.
+ * A call with no job id gets a fresh id used only by this invocation.
+ */
+function sessionForCritic(job: AgentJobRow): ObservationSession {
+  const jobId = typeof job.id === 'string' ? job.id.trim() : '';
+  if (jobId) return { namespace: 'vital.job', sessionId: jobId, metadata: { jobId } };
+  return { namespace: 'vital.harness', sessionId: randomUUID() };
+}
+
+/**
  * reason → review: runs the proposal pass, then — when the
  * critic is enabled — a second pass on capability 'agent.critic' that may
  * replace the proposal. Critic failures never fail the job.
  */
-export async function runWithCritic<T>(input: {
+export function runWithCritic<T>(input: {
+  user: User;
+  job: AgentJobRow;
+  capability: LlmCapability;
+  systemPrompt: string;
+  userPrompt: string;
+  makeTool: (capture: (args: T) => void) => ToolDefinition<T>;
+}): Promise<ProposalPassResult<T> | null> {
+  return runWithObservationSession(sessionForCritic(input.job), () => criticPasses(input));
+}
+
+async function criticPasses<T>(input: {
   user: User;
   job: AgentJobRow;
   capability: LlmCapability;
