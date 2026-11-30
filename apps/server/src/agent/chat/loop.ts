@@ -123,6 +123,7 @@ export async function runChatTurn(input: {
   userMessageId: string;
   text: string;
   timezone: string;
+  displayName?: string;
   page: ChatContext;
   signal: AbortSignal;
   sink: ChatSink;
@@ -250,7 +251,13 @@ export async function runChatTurn(input: {
       }
       const history = foldHistory(await listChatMessages(input.userId, input.conversationId), input.userMessageId);
       const prompt = buildPrompt(input.text, history, input.page, memories);
-      const trace = new ModelTrace('agent.chat', input.userId, [resolved.apiKey], true);
+      const trace = new ModelTrace(
+        'agent.chat',
+        input.userId,
+        [resolved.apiKey],
+        true,
+        input.displayName,
+      );
       const pending: Promise<void>[] = [];
       const model = trackedModel({ userId: input.userId, capability: 'agent.chat', resolved,
         timezone: input.timezone, trace, pending });

@@ -241,7 +241,12 @@ export class ModelTrace {
     readonly userId: string,
     readonly secrets: readonly string[],
     readonly agent = false,
-  ) {}
+    accountName?: string,
+  ) {
+    // Console filter. metadata.userId stays the pseudonym.
+    const tag = accountName?.trim();
+    if (tag) this.annotate({ tags: [tag] });
+  }
   annotate(fields: TraceAnnotation): void {
     if (fields.input !== undefined) this.traceInput = plainJson(fields.input, this.secrets);
     if (fields.output !== undefined) this.traceOutput = plainJson(fields.output, this.secrets);

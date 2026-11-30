@@ -172,9 +172,15 @@ export async function testLlmProvider(
   const stored = findProviderOr404(store, id);
   if (!stored.models.includes(model)) throw AppError.of(400, 'VALIDATION_ERROR');
   const [row] = await getDb()
-    .select({ timezone: users.timezone })
+    .select({ timezone: users.timezone, displayName: users.displayName })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return testProviderModel(userId, stored, model, row?.timezone ?? 'Asia/Shanghai');
+  return testProviderModel(
+    userId,
+    stored,
+    model,
+    row?.timezone ?? 'Asia/Shanghai',
+    row?.displayName,
+  );
 }

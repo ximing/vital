@@ -249,6 +249,7 @@ async function completion(
   messages: DialogueMessage[],
   timeoutMs = 60_000,
   json = false,
+  accountName?: string,
 ): Promise<LlmRunResult> {
   try {
     const bound = json
@@ -256,7 +257,13 @@ async function completion(
         bindProvider(resolved.stored, resolved.route, resolved.apiKey, true))
       : resolved.bound;
     const result = await completeModel(
-      { userId, capability, resolved: { ...resolved, bound }, timezone },
+      {
+        userId,
+        capability,
+        resolved: { ...resolved, bound },
+        timezone,
+        ...(accountName ? { accountName } : {}),
+      },
       { messages, signal: AbortSignal.timeout(timeoutMs) },
     );
     if (result.finishReason === 'length') throw AppError.of(502, 'LLM_OUTPUT_TRUNCATED');
@@ -302,6 +309,7 @@ export async function completeText(
     messages,
     input.timeoutMs,
     input.json,
+    user.displayName,
   );
 }
 export async function testProviderModel(
@@ -309,10 +317,11 @@ export async function testProviderModel(
   stored: StoredLlmProvider,
   modelId: string,
   timezone = 'Asia/Shanghai',
+  accountName?: string,
 ): Promise<{ ok: true }> {
   if (!executionContext())
     return withExecution({ userId, capability: 'llm.test' }, () =>
-      testProviderModel(userId, stored, modelId, timezone),
+      testProviderModel(userId, stored, modelId, timezone, accountName),
     );
   if (!stored.models.includes(modelId)) throw AppError.of(400, 'VALIDATION_ERROR');
   const resolved = resolve(stored, {
@@ -321,8 +330,15 @@ export async function testProviderModel(
     parameters: stored.modelParameters?.[modelId],
   });
   if (!resolved) throw AppError.of(400, 'LLM_NOT_CONFIGURED');
-  await completion(resolved, userId, 'llm.test', timezone, [
-    { role: 'user', content: 'Reply with only: pong' },
-  ]);
+  await completion(
+    resolved,
+    userId,
+    'llm.test',
+    timezone,
+    [{ role: 'user', content: 'Reply with only: pong' }],
+    undefined,
+    false,
+    accountName,
+  );
   return { ok: true };
 }

@@ -150,7 +150,13 @@ export async function runProposalPass<T>(input: {
   const tool = input.makeTool((args) => {
     box.value = args;
   });
-  const trace = new ModelTrace(input.capability, input.user.id, [resolved.apiKey], true);
+  const trace = new ModelTrace(
+    input.capability,
+    input.user.id,
+    [resolved.apiKey],
+    true,
+    input.user.displayName,
+  );
   const usage: LlmRunUsage = { promptTokens: 0, completionTokens: 0, costMicros: 0 };
   const pending: Promise<void>[] = [];
   const model = trackedModel({ userId: input.user.id, capability: input.capability, resolved,

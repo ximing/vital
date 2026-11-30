@@ -45,6 +45,7 @@ interface IngestItem {
   trace?: {
     name?: string;
     executionStatus?: string;
+    tags?: string[];
     hostSessionId?: string;
     hostRunId?: string;
     inputRef?: { body?: unknown } | null;
@@ -101,7 +102,9 @@ it('delivers both channels, scrubs canary credentials, rejects remote commands a
   const hellos: { runtimeId?: string; instanceId?: string; runtimeName?: string }[] = [];
   const pulls: { runtimeId?: string; instanceId?: string }[] = [];
   const ingests: { runtimeId?: string; instanceId?: string }[] = [];
-  const batches: { items: { updateId: string; revision: number; spans?: unknown[] }[] }[] = [];
+  const batches: {
+    items: { updateId: string; revision: number; spans?: unknown[]; trace?: { tags?: string[] } }[];
+  }[] = [];
   class Socket {
     readyState = 0;
     bufferedAmount = 0;
@@ -217,7 +220,7 @@ it('delivers both channels, scrubs canary credentials, rejects remote commands a
   }
   const firstId = cloud?.runtimeId;
   const firstInstanceId = cloud?.instanceId;
-  const user = { id: 'raw-private-user-id', timezone: 'UTC' } as User;
+  const user = { id: 'raw-private-user-id', timezone: 'UTC', displayName: 'ximing' } as User;
   try {
     await completeText(user, 'agent.headline', {
       messages: [{ role: 'user', content: `prompt ${canary}` }],
@@ -251,6 +254,9 @@ it('delivers both channels, scrubs canary credentials, rejects remote commands a
     setModelResolveOverride(null);
   }
   expect(batches.length).toBeGreaterThan(0);
+  for (const item of batches.flatMap((batch) => batch.items)) {
+    expect(item.trace?.tags).toEqual(expect.arrayContaining(['vital', 'ximing']));
+  }
   const generations = batches
     .flatMap((batch) => batch.items.flatMap((item) => item.spans ?? []))
     .filter(
@@ -681,7 +687,7 @@ it('puts the sanitized tool error on the failed tool span and correlates the hos
   const model = scriptedModel();
   model.setResponses([modelResult(toolCall('explode', {}))]);
   const userId = 'raw-private-user-id';
-  const trace = new ModelTrace('agent.tool', userId, [CANARY], true);
+  const trace = new ModelTrace('agent.tool', userId, [CANARY], true, 'ximing');
   const tool = {
     name: 'explode',
     version: '1',
@@ -717,6 +723,7 @@ it('puts the sanitized tool error on the failed tool span and correlates the hos
     await closeRuntime();
   }
   const item = captured.items().at(-1);
+  expect(item?.trace?.tags).toEqual(expect.arrayContaining(['vital', 'ximing']));
   expect(item?.trace?.hostSessionId).toEqual(expect.any(String));
   expect(item?.trace?.hostRunId).toEqual(expect.any(String));
   expect(item?.trace?.hostSessionId?.length).toBeGreaterThan(0);

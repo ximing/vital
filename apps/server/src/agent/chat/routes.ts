@@ -137,6 +137,7 @@ export function registerChatRoutes(app: FastifyInstance): void {
         userMessageId: turn.messageId,
         text: body.text,
         timezone: turn.timezone,
+        displayName: turn.displayName,
         page: body.context,
         signal: ac.signal,
         sink: {

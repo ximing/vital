@@ -82,10 +82,18 @@ async function insertConversation(tx: Parameters<Parameters<ReturnType<typeof ge
 }
 
 /** Insert the user row and consume one daily turn. Returns the active conversation id. */
-export async function beginUserTurn(userId: string, text: string, now = new Date()): Promise<{ conversationId: string; messageId: string; timezone: string }> {
+export async function beginUserTurn(
+  userId: string,
+  text: string,
+  now = new Date(),
+): Promise<{ conversationId: string; messageId: string; timezone: string; displayName: string }> {
   return getDb().transaction(async (tx) => {
     const timezone = await reserveChatTurn(tx, userId, now);
-    const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
+    const [user] = await tx
+      .select({ id: users.id, displayName: users.displayName })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
     if (!user) throw AppError.of(401, 'INVALID_TOKEN');
     let conversationId: string;
     const [active] = await tx
@@ -125,7 +133,7 @@ export async function beginUserTurn(userId: string, text: string, now = new Date
       .update(agentChatConversations)
       .set({ updatedAt: now })
       .where(eq(agentChatConversations.id, conversationId));
-    return { conversationId, messageId, timezone };
+    return { conversationId, messageId, timezone, displayName: user.displayName };
   });
 }
 

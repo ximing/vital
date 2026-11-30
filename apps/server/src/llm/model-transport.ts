@@ -46,6 +46,8 @@ export interface ModelCall {
   capability: string;
   resolved: ResolvedModel;
   timezone: string;
+  /** Account display name, reported as a trace tag. */
+  accountName?: string;
   trace?: ModelTrace;
   onResult?: (result: ModelResult) => void;
   pending?: Promise<void>[];
@@ -87,7 +89,14 @@ export function trackedModel(input: ModelCall, control = true): BoundModel {
     // A turn already has the tree. A standalone call becomes its own agent → generation tree.
     const inherited = input.trace ?? currentModelTrace();
     const trace =
-      inherited ?? new ModelTrace(input.capability, input.userId, [input.resolved.apiKey], true);
+      inherited ??
+      new ModelTrace(
+        input.capability,
+        input.userId,
+        [input.resolved.apiKey],
+        true,
+        input.accountName,
+      );
     const startedAt = new Date().toISOString();
     const callId = randomUUID();
     return (
