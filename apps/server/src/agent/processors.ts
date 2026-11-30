@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { DateTime } from 'luxon';
 import { getDb } from '../db/index.js';
 import { users, type AgentJobRow, type User } from '../db/schema.js';
 import { processContinuityRecompute } from '../continuity/recompute-job.js';
@@ -81,8 +82,17 @@ async function processAgentJobInner(job: AgentJobRow, now: Date): Promise<AgentJ
       return processMemoryDistill(job, user, now);
     case 'index.sync':
       return processIndexSync(job, user, now);
-    case 'today.layout':
+    case 'today.layout': {
+      // Layouts describe the current three-hour slot; never replay an old slot
+      // after a budget deferral or worker outage. Check before retrieval/model work.
+      const local = DateTime.fromJSDate(now).setZone(user.timezone);
+      const slotStart = local.startOf('day').set({ hour: Math.floor(local.hour / 3) * 3 });
+      if (job.scheduledAt.getTime() < slotStart.toMillis()) {
+        skipExecution('EXPIRED_LAYOUT');
+        return 'done';
+      }
       return processTodayLayout(user, now);
+    }
     case 'errand.run':
       return processErrand(job, user, now);
     case 'notify.scan':
