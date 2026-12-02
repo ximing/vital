@@ -42,8 +42,7 @@ export class TodayPageService extends Service {
   }
 
   async refresh(): Promise<void> {
-    await this.query.invalidate(todayKeys.all);
-    await this.query.invalidate(todoKeys.all);
+    await Promise.all([this.query.invalidate(todayKeys.all), this.query.invalidate(todoKeys.all)]);
   }
 
   postponeOverdue(overdue: Task[]): void {
@@ -70,10 +69,9 @@ export class TodayPageService extends Service {
       });
       this.query.setQueryData(todoKeys.item(task.id), task);
       this.todos.noteSimilarOpen(task.similarOpenTasks);
-      await markOnboarding({ createdTask: true });
       this.todos.setSelected(task.id);
       this.todos.openDetail(task.id);
-      await this.refresh();
+      await Promise.all([markOnboarding({ createdTask: true }), this.refresh()]);
       return;
     }
     const base = createPayload(name, TODAY_LIST_ID, inboxId, timeZone, new Date());
@@ -84,8 +82,7 @@ export class TodayPageService extends Service {
     const task = await client.createTask(next);
     this.query.setQueryData(todoKeys.item(task.id), task);
     this.todos.noteSimilarOpen(task.similarOpenTasks);
-    await markOnboarding({ createdTask: true });
     this.todos.setSelected(task.id);
-    await this.refresh();
+    await Promise.all([markOnboarding({ createdTask: true }), this.refresh()]);
   }
 }

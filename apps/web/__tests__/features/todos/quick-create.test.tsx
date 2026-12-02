@@ -6,7 +6,7 @@ import {
   type UserProfile,
 } from '@vital/dto';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ import {
   quickCreateTask,
 } from '../../../src/features/todos/quick-create';
 import { emptyScheduleDraft, type ScheduleDraft } from '../../../src/features/todos/schedule-draft';
+import { todoKeys } from '../../../src/features/todos/queries';
 import { resetTodosUi } from '../../../src/features/todos/todos-ui.service';
 import { RabRoot } from '../../helpers/rab-root';
 
@@ -85,7 +86,7 @@ const createdTask = { id: 'task-new', title: '买牛奶', similarOpenTasks: [] }
 
 function renderOverlay() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <RabRoot>
       <QueryClientProvider client={qc}>
         <MemoryRouter>
@@ -94,6 +95,15 @@ function renderOverlay() {
       </QueryClientProvider>
     </RabRoot>,
   );
+  return { ...view, qc };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 describe('quickCreateTask', () => {
@@ -152,6 +162,26 @@ describe('quickCreateTask', () => {
       dueAt: new Date('2026-10-30T09:15:00+08:00').toISOString(),
       isAllDay: false,
     });
+    expect(client.createTask).not.toHaveBeenCalled();
+  });
+
+  it('keeps a parsed task as created when pinning its schedule fails', async () => {
+    vi.mocked(client.patchTask).mockRejectedValue(new Error('network'));
+
+    await expect(
+      quickCreateTask({
+        name: '明天下午三点开会',
+        draft: pinned,
+        extras: { listId: '' },
+        inboxId: 'inbox-1',
+        timeZone: 'Asia/Shanghai',
+        intent: true,
+        pinSchedule: true,
+      }),
+    ).resolves.toEqual({ task: createdTask, schedulePinFailed: true });
+
+    expect(client.createTaskFromText).toHaveBeenCalledTimes(1);
+    expect(client.patchTask).toHaveBeenCalledTimes(1);
     expect(client.createTask).not.toHaveBeenCalled();
   });
 
@@ -247,6 +277,40 @@ describe('quick create overlay', () => {
     );
   });
 
+  it('reports a schedule pin failure without treating the created task as a failed create', async () => {
+    vi.mocked(client.patchTask).mockRejectedValue(new Error('network'));
+    const user = userEvent.setup();
+    const { qc } = renderOverlay();
+    const draft: ScheduleDraft = {
+      ...emptyScheduleDraft(),
+      mode: 'range',
+      startYmd: '2026-10-30',
+      endYmd: '2026-10-30',
+      startHm: '09:00',
+      endHm: '09:15',
+    };
+    fireEvent(
+      window,
+      new CustomEvent(OPEN_QUICK_CREATE_EVENT, {
+        detail: { pinSchedule: true, draft, rangeLabel: '10月30日 09:00–09:15' },
+      }),
+    );
+    await screen.findByRole('dialog', { name: t.todos.quickCreate.title });
+
+    const input = await readyInput();
+    await user.type(input, '明天下午三点开会{Enter}');
+
+    expect(await screen.findByText(t.todos.quickCreate.schedulePinFailed)).toBeInTheDocument();
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(input).toBeEnabled();
+    expect(client.createTaskFromText).toHaveBeenCalledTimes(1);
+    expect(client.patchTask).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryData(todoKeys.item(createdTask.id))).toEqual(createdTask);
+
+    await user.type(input, '{Enter}');
+    expect(client.createTaskFromText).toHaveBeenCalledTimes(1);
+  });
+
   it('closes on Escape and on backdrop mousedown', async () => {
     renderOverlay();
     fireEvent(window, new CustomEvent(OPEN_QUICK_CREATE_EVENT));
@@ -259,6 +323,39 @@ describe('quick create overlay', () => {
     fireEvent.mouseDown(dialog.parentElement!);
     expect(screen.queryByRole('dialog', { name: t.todos.quickCreate.title })).not.toBeInTheDocument();
   });
+
+  it.each(['Escape', 'backdrop', 'reopen'] as const)(
+    'blocks %s while submitting but still closes after a successful create',
+    async (closeAttempt) => {
+      const pendingCreate = deferred<Task>();
+      vi.mocked(client.createTaskFromText).mockReturnValue(pendingCreate.promise);
+      const user = userEvent.setup();
+      renderOverlay();
+      fireEvent(window, new CustomEvent(OPEN_QUICK_CREATE_EVENT));
+      const dialog = await screen.findByRole('dialog', { name: t.todos.quickCreate.title });
+
+      const input = await readyInput();
+      await user.type(input, '明天下午三点开会{Enter}');
+      await waitFor(() => expect(client.createTaskFromText).toHaveBeenCalledTimes(1));
+      expect(input).toHaveAttribute('aria-busy', 'true');
+
+      if (closeAttempt === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
+      else if (closeAttempt === 'backdrop') fireEvent.mouseDown(dialog.parentElement!);
+      else fireEvent(window, new CustomEvent(OPEN_QUICK_CREATE_EVENT));
+
+      expect(dialog).toBeInTheDocument();
+      expect(screen.getByLabelText(t.todos.quickAddPlaceholder)).toBe(input);
+      expect(input).toHaveValue('明天下午三点开会');
+      expect(input).toHaveAttribute('aria-busy', 'true');
+      expect(client.createTaskFromText).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        pendingCreate.resolve(createdTask);
+        await pendingCreate.promise;
+      });
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    },
+  );
 
   it('falls back to a plain create when no model is configured', async () => {
     setAuthForTest({ ...mockUser, llm: DEFAULT_LLM_SETTINGS });

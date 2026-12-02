@@ -1,7 +1,7 @@
 import { llmReady } from '@vital/dto';
 import { useService } from '@rabjs/react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState, type FC } from 'react';
+import { useCallback, useEffect, useRef, useState, type FC } from 'react';
 import { t } from '@/copy';
 import { markOnboarding } from '@/features/onboarding/mark';
 import { todayKeys } from '@/features/today/queries';
@@ -34,27 +34,37 @@ export const QuickCreateOverlay: FC = () => {
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState<QuickCreateOpenDetail | null>(null);
   const [session, setSession] = useState(0);
+  const [schedulePinFailed, setSchedulePinFailed] = useState(false);
+  const submittingRef = useRef(false);
 
   const close = useCallback((): void => {
     setOpen(false);
     setPinned(null);
+    setSchedulePinFailed(false);
     window.dispatchEvent(new CustomEvent(QUICK_CREATE_CLOSED_EVENT));
   }, []);
 
+  const requestClose = useCallback((): void => {
+    if (submittingRef.current) return;
+    close();
+  }, [close]);
+
   useEffect(() => {
     function onOpen(event: Event): void {
+      if (submittingRef.current) return;
       const detail = event instanceof CustomEvent ? event.detail : undefined;
       setPinned(isQuickCreatePin(detail) ? detail : null);
+      setSchedulePinFailed(false);
       setSession((value) => value + 1);
       setOpen(true);
     }
     window.addEventListener(OPEN_QUICK_CREATE_EVENT, onOpen);
-    window.addEventListener(CLOSE_QUICK_CREATE_EVENT, close);
+    window.addEventListener(CLOSE_QUICK_CREATE_EVENT, requestClose);
     return () => {
       window.removeEventListener(OPEN_QUICK_CREATE_EVENT, onOpen);
-      window.removeEventListener(CLOSE_QUICK_CREATE_EVENT, close);
+      window.removeEventListener(CLOSE_QUICK_CREATE_EVENT, requestClose);
     };
-  }, [close]);
+  }, [requestClose]);
 
   const lists = listsQuery.data ?? [];
   const inbox = inboxList(lists);
@@ -65,21 +75,34 @@ export const QuickCreateOverlay: FC = () => {
 
   async function onSubmit(name: string, draft: ScheduleDraft, extras: ComposeExtras): Promise<void> {
     if (inboxId === '') return;
-    const task = await quickCreateTask({
-      name,
-      draft,
-      extras,
-      inboxId,
-      timeZone,
-      intent,
-      pinSchedule: pinned?.pinSchedule === true,
-    });
-    queryClient.setQueryData(todoKeys.item(task.id), task);
-    todos.noteSimilarOpen(task.similarOpenTasks);
-    await markOnboarding({ createdTask: true });
-    await queryClient.invalidateQueries({ queryKey: todoKeys.all });
-    await queryClient.invalidateQueries({ queryKey: todayKeys.all });
-    close();
+    submittingRef.current = true;
+    setSchedulePinFailed(false);
+    try {
+      const { task, schedulePinFailed } = await quickCreateTask({
+        name,
+        draft,
+        extras,
+        inboxId,
+        timeZone,
+        intent,
+        pinSchedule: pinned?.pinSchedule === true,
+      });
+      queryClient.setQueryData(todoKeys.item(task.id), task);
+      todos.noteSimilarOpen(task.similarOpenTasks);
+      await Promise.all([
+        markOnboarding({ createdTask: true }),
+        queryClient.invalidateQueries({ queryKey: todoKeys.all }),
+        queryClient.invalidateQueries({ queryKey: todayKeys.all }),
+      ]);
+      if (schedulePinFailed) {
+        setSchedulePinFailed(true);
+        return;
+      }
+      // QuickAdd clears its own busy state after this resolves; bypass the user-close guard.
+      close();
+    } finally {
+      submittingRef.current = false;
+    }
   }
 
   if (!open) return null;
@@ -89,7 +112,7 @@ export const QuickCreateOverlay: FC = () => {
       tone="scrim"
       align="start"
       className="px-4 pt-[15vh]"
-      onClose={close}
+      onClose={requestClose}
       closeOnEscape
       closeOnBackdrop
       backdropEvent="mousedown"
@@ -127,6 +150,14 @@ export const QuickCreateOverlay: FC = () => {
             intent={intent}
           />
         </div>
+        {schedulePinFailed ? (
+          <p
+            role="status"
+            className="mx-4 mb-2 rounded-md bg-danger/10 px-3 py-2 text-[length:var(--text-caption)] leading-[var(--text-caption-lh)] text-danger"
+          >
+            {t.todos.quickCreate.schedulePinFailed}
+          </p>
+        ) : null}
         <div className="flex items-center gap-3 border-t border-border px-4 py-2 text-[length:var(--text-caption)] text-muted">
           <span>
             <kbd className="rounded border border-border bg-surface-muted px-1 font-mono">↵</kbd>{' '}
