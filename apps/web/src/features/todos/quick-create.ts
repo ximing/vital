@@ -38,6 +38,12 @@ export function closeQuickCreate(): void {
   window.dispatchEvent(new CustomEvent(CLOSE_QUICK_CREATE_EVENT));
 }
 
+export type QuickCreateResult = {
+  task: Task;
+  /** The task exists; only the follow-up schedule pin failed. */
+  schedulePinFailed?: boolean;
+};
+
 /**
  * Global quick create (设计稿 design/today.html 画板 3): lands in the inbox by
  * default, AI parse keeps the today-page behavior — smart:today makes a
@@ -53,7 +59,7 @@ export async function quickCreateTask(input: {
   timeZone: string;
   intent: boolean;
   pinSchedule?: boolean;
-}): Promise<Task> {
+}): Promise<QuickCreateResult> {
   const { name, draft, extras, inboxId, timeZone, intent, pinSchedule = false } = input;
   if (intent) {
     const task = await client.createTaskFromText({
@@ -64,10 +70,14 @@ export async function quickCreateTask(input: {
       ...(extras.status !== undefined ? { status: extras.status } : {}),
       ...(extras.priority !== undefined ? { priority: extras.priority } : {}),
     });
-    if (!pinSchedule) return task;
+    if (!pinSchedule) return { task };
     const pin = schedulePinPatch(draft, timeZone);
-    if (pin === null) return task;
-    return client.patchTask(task.id, pin);
+    if (pin === null) return { task };
+    try {
+      return { task: await client.patchTask(task.id, pin) };
+    } catch {
+      return { task, schedulePinFailed: true };
+    }
   }
   const base = createPayload(name, inboxId, inboxId, timeZone, new Date());
   const next = pinSchedule
@@ -76,5 +86,5 @@ export async function quickCreateTask(input: {
   if (extras.listId) next.listId = extras.listId;
   if (extras.priority !== undefined && extras.priority !== 3) next.priority = extras.priority;
   if (extras.status) next.status = extras.status;
-  return client.createTask(next);
+  return { task: await client.createTask(next) };
 }

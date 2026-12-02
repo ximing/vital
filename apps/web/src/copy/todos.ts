@@ -155,5 +155,6 @@ export const todos = {
     submit: '创建',
     close: '关闭',
     intentHint: '一句话识别日期与优先级',
+    schedulePinFailed: '任务已创建，但未能固定日程时间，请在任务详情中调整。',
   },
 } as const;

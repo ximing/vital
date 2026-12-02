@@ -68,6 +68,7 @@ export const QuickAdd: FC<{
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
+  const restoreFocusRef = useRef(false);
   const statusId = useId();
   const nonce = useService(TodosUiService).quickAddNonce;
   const [draft, setDraft] = useState<ScheduleDraft>(initialDraft ?? emptyScheduleDraft);
@@ -79,6 +80,7 @@ export const QuickAdd: FC<{
   const [stage, setStage] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [hasText, setHasText] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
 
   // Follow defaultListId changes by adjusting state during render.
   if (defaultListId !== prevDefaultListId) {
@@ -91,6 +93,15 @@ export const QuickAdd: FC<{
   }, [captureId, nonce]);
 
   useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => setReducedMotion(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
     if (!busy) return;
     const timer = window.setTimeout(() => setWaiting(true), 8000);
     return () => window.clearTimeout(timer);
@@ -99,7 +110,7 @@ export const QuickAdd: FC<{
   // intent 解析中：阶段文案逐段推进，停在最后一段直到请求结束；
   // 进入慢请求（waiting）后表演停止，退回克制文案。
   const aiBusy = intent && busy;
-  const aiLive = aiBusy && !waiting;
+  const aiLive = aiBusy && !waiting && !reducedMotion;
   useEffect(() => {
     if (!aiLive) return;
     setStage(0);
@@ -121,12 +132,14 @@ export const QuickAdd: FC<{
     setWaiting(false);
     setBusy(true);
     setError(null);
+    let succeeded = false;
     try {
       await onSubmit(title, next, {
         listId,
         priority: intent ? lockedPriority : priority,
         status: lockedStatus,
       });
+      succeeded = true;
       el.value = '';
       setHasText(false);
       setDraft(emptyScheduleDraft());
@@ -136,12 +149,21 @@ export const QuickAdd: FC<{
       setError(humanError(err));
     } finally {
       submittingRef.current = false;
+      // Plain Today create returns to rapid entry; AI success leaves the detail pane in charge.
+      restoreFocusRef.current = row && (!succeeded || !intent);
       setBusy(false);
     }
   }
 
   const card = variant === 'card';
   const row = variant === 'row';
+
+  useEffect(() => {
+    if (busy || !restoreFocusRef.current) return;
+    restoreFocusRef.current = false;
+    if (!disabled) inputRef.current?.focus();
+  }, [busy, disabled]);
+
   const placeholder =
     hint ??
     (intent
@@ -283,7 +305,7 @@ export const QuickAdd: FC<{
         <div
           className={
             aiBusy
-              ? 'ai-shell-inner flex min-h-[41px] items-center gap-2.5 px-3 py-2'
+              ? 'ai-shell-inner flex min-h-[41px] items-center gap-2.5 bg-surface px-3 py-2'
               : 'field-shell flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2'
           }
         >
