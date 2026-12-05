@@ -292,7 +292,12 @@ async function linkEmailAccount(
   if (mine && mine.sub !== sub) return { error: 'OIDC_IDENTITY_EXISTS' };
   if (mine) return { user: owner, jit: false };
   try {
-    await db.insert(oidcIdentities).values({ userId: owner.id, issuer: cfg.issuer, sub });
+    await db.insert(oidcIdentities).values({
+      id: randomUUID(),
+      userId: owner.id,
+      issuer: cfg.issuer,
+      sub,
+    });
   } catch (err) {
     if (!isUniqueViolation(err)) throw err;
     const [raced] = await db
