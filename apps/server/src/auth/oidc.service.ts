@@ -275,6 +275,37 @@ async function finish(reply: FastifyReply, userId: string, returnTo: string): Pr
   return web(returnTo);
 }
 
+/** Same email is the same local account. Do not create a second user. */
+async function linkEmailAccount(
+  cfg: OidcConfig,
+  sub: string,
+  email: string,
+): Promise<{ user: User; jit: boolean } | { error: OidcErrorCode }> {
+  const db = getDb();
+  const [owner] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+  if (!owner) return { error: 'OIDC_EMAIL_CONFLICT' };
+  const [mine] = await db
+    .select()
+    .from(oidcIdentities)
+    .where(and(eq(oidcIdentities.userId, owner.id), eq(oidcIdentities.issuer, cfg.issuer)))
+    .limit(1);
+  if (mine && mine.sub !== sub) return { error: 'OIDC_IDENTITY_EXISTS' };
+  if (mine) return { user: owner, jit: false };
+  try {
+    await db.insert(oidcIdentities).values({ userId: owner.id, issuer: cfg.issuer, sub });
+  } catch (err) {
+    if (!isUniqueViolation(err)) throw err;
+    const [raced] = await db
+      .select()
+      .from(oidcIdentities)
+      .where(and(eq(oidcIdentities.issuer, cfg.issuer), eq(oidcIdentities.sub, sub)))
+      .limit(1);
+    if (raced?.userId === owner.id) return { user: owner, jit: false };
+    return { error: 'OIDC_IDENTITY_TAKEN' };
+  }
+  return { user: owner, jit: false };
+}
+
 async function loginIdentity(
   cfg: OidcConfig,
   sub: string,
@@ -305,7 +336,9 @@ async function loginIdentity(
       : false;
   const decision = decideEmail(emailRaw, taken);
   if (decision.kind === 'invalid') return { error: 'OIDC_EMAIL_INVALID' };
-  if (decision.kind === 'conflict') return { error: 'OIDC_EMAIL_CONFLICT' };
+  if (decision.kind === 'conflict') {
+    return linkEmailAccount(cfg, sub, (emailRaw as string).trim().toLowerCase());
+  }
   const email = decision.kind === 'use' ? decision.email : syntheticEmail(cfg.issuer, sub);
   const displayName = displayNameFromClaims(claims.name, claims.preferred_username);
   try {
@@ -576,6 +609,44 @@ async function adminAccessToken(origin: string): Promise<string> {
   return json.access_token;
 }
 
+const KEYCLOAK_USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function keycloakCreatedUserId(location: string, origin: string, realm: string): string | null {
+  try {
+    const url = new URL(location);
+    if (url.origin !== origin) return null;
+    const path = decodeURIComponent(url.pathname).replace(/\/$/, '');
+    const prefix = `/admin/realms/${realm}/users/`;
+    if (!path.startsWith(prefix)) return null;
+    const id = path.slice(prefix.length);
+    return KEYCLOAK_USER_ID.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+async function deleteKeycloakUserStrict(origin: string, realm: string, id: string, token: string): Promise<void> {
+  const response = await fetchJson(
+    `${origin}/admin/realms/${encodeURIComponent(realm)}/users/${encodeURIComponent(id)}`,
+    { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+    10_000,
+  );
+  if (!response.ok && response.status !== 404) throw AppError.of(503, 'OIDC_PROVISION_FAILED');
+}
+
+async function deleteSoleCreatedUser(cfg: OidcConfig, email: string, token: string): Promise<void> {
+  let matches: Array<{ id: string }>;
+  try {
+    matches = await keycloakUsersByEmail(cfg, email);
+  } catch {
+    return;
+  }
+  const id = matches.length === 1 ? matches[0]?.id : undefined;
+  if (!id) return;
+  const { origin, realm } = realmOf(cfg.issuer);
+  await deleteKeycloakUserStrict(origin, realm, id, token);
+}
+
 async function keycloakUsersByEmail(cfg: OidcConfig, email: string): Promise<Array<{ id: string }>> {
   const { origin, realm } = realmOf(cfg.issuer);
   const token = await adminAccessToken(origin);
@@ -649,10 +720,13 @@ export async function provisionOidcRegistration(user: User, passwordHash: string
     10_000,
   );
   if (response.status === 409) throw AppError.of(409, 'OIDC_EMAIL_EXISTS');
-  if (response.status !== 201) throw AppError.of(503, 'OIDC_PROVISION_FAILED');
+  if (response.status !== 201 && response.status !== 204) throw AppError.of(503, 'OIDC_PROVISION_FAILED');
   const location = response.headers.get('location') ?? '';
-  const sub = location.replace(/\/$/, '').split('/').pop() ?? '';
-  if (!/^[0-9a-f-]{36}$/i.test(sub)) throw AppError.of(503, 'OIDC_PROVISION_FAILED');
+  const sub = keycloakCreatedUserId(location, origin, realm);
+  if (!sub) {
+    await deleteSoleCreatedUser(cfg, user.email, token);
+    throw AppError.of(503, 'OIDC_PROVISION_FAILED');
+  }
   try {
     await getDb().insert(oidcIdentities).values({
       id: randomUUID(),
@@ -661,11 +735,7 @@ export async function provisionOidcRegistration(user: User, passwordHash: string
       sub,
     });
   } catch (err) {
-    await fetchJson(
-      `${origin}/admin/realms/${encodeURIComponent(realm)}/users/${encodeURIComponent(sub)}`,
-      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
-      10_000,
-    ).catch(() => undefined);
+    await deleteKeycloakUserStrict(origin, realm, sub, token);
     if (err instanceof AppError) throw err;
     throw AppError.of(503, 'OIDC_PROVISION_FAILED');
   }
