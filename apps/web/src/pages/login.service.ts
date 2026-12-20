@@ -2,7 +2,6 @@ import { loginInputSchema, type QrLoginTicket } from '@vital/dto';
 import { Service } from '@rabjs/react';
 import { client } from '@/api/client';
 import { t } from '@/copy';
-import { isDesktopHost } from '@/host';
 import { humanError } from '@/lib/errors';
 import { oidcErrorText } from '@/lib/oidc-error-text';
 import { AuthService } from '@/services/auth.service';
@@ -112,10 +111,6 @@ export class LoginPageService extends Service {
   }
 
   async loadOidc(): Promise<void> {
-    if (isDesktopHost()) {
-      this.oidcEnabled = false;
-      return;
-    }
     try {
       this.oidcEnabled = (await client.getOidcStatus()).enabled;
     } catch {

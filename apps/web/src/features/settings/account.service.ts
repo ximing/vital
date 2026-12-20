@@ -1,7 +1,6 @@
 import { IMAGE_MIME_TYPES } from '@vital/dto';
 import { Service } from '@rabjs/react';
 import { client } from '@/api/client';
-import { isDesktopHost } from '@/host';
 import { humanError } from '@/lib/errors';
 import { oidcErrorText } from '@/lib/oidc-error-text';
 import { AuthService } from '@/services/auth.service';
@@ -29,10 +28,6 @@ export class AccountSectionService extends Service {
   }
 
   async loadOidc(): Promise<void> {
-    if (isDesktopHost()) {
-      this.oidcEnabled = false;
-      return;
-    }
     try {
       const account = await client.getOidcAccount();
       this.oidcEnabled = account.enabled;

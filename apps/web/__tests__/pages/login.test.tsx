@@ -113,7 +113,7 @@ describe('LoginPage QR', () => {
     expect(screen.getByText(t.auth.oidcHint)).toBeInTheDocument();
   });
 
-  it('hides unified login in the desktop shell', async () => {
+  it('shows unified login in the desktop shell when the server enables it', async () => {
     vi.mocked(client.getOidcStatus).mockResolvedValue({ enabled: true });
     window.__VITAL_HOST__ = {
       kind: 'desktop',
@@ -131,8 +131,8 @@ describe('LoginPage QR', () => {
         </MemoryRouter>
       </RabRoot>,
     );
-    expect(await screen.findByLabelText(t.auth.password)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: t.auth.oidcLogin })).not.toBeInTheDocument();
-    expect(client.getOidcStatus).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: t.auth.oidcLogin })).toBeInTheDocument();
+    expect(screen.getByLabelText(t.auth.password)).toBeInTheDocument();
+    expect(client.getOidcStatus).toHaveBeenCalled();
   });
 });
