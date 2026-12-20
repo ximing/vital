@@ -144,7 +144,6 @@ function TodosWorkspaceContent({ view }: { view: TodoView }) {
   const listFilter = todos.listFilter;
   const filterFocusNonce = todos.filterFocusNonce;
   const completingIds = todos.completingIds;
-  const completeUndo = todos.completeUndo;
   const boardMode = todos.boardMode;
   const hideCompleted = todos.hideCompleted;
   const taskSort = todos.taskSort;
@@ -166,9 +165,13 @@ function TodosWorkspaceContent({ view }: { view: TodoView }) {
   const currentList = lists.find((item) => item.id === listId);
   const canPinList = currentList?.kind === 'user';
   const inbox = inboxList(lists);
-  const showId = completeUndo?.wantUndo ? completeUndo.taskId : null;
-  const rawTasks = applyOptimisticComplete(tasksQuery.data ?? [], new Set(completingIds), showId);
-  const filtered = filterTasks(rawTasks, listFilter);
+  const rawTasks = applyOptimisticComplete(tasksQuery.data ?? [], new Set(completingIds), null);
+  const filtered = filterTasks(rawTasks, listFilter).filter(
+    (task) =>
+      isSmartListId(listId) ||
+      task.listId === listId ||
+      lists.some((list) => list.id === task.listId && list.parentId === listId),
+  );
   const visible = visibleListTasks(filtered, listId, view, listScope, hideCompleted);
   const tasks = useMemo(() => {
     if (!showTodayDone) return visible;
@@ -213,7 +216,7 @@ function TodosWorkspaceContent({ view }: { view: TodoView }) {
     onUndo: () => void actions.undoComplete(),
     onPriority: (task, priority) => void actions.setPriority(task, priority),
     onPin: (task) => {
-      void actions.patch.mutateAsync({ id: task.id, input: { pinned: !task.pinned } });
+      actions.patch.mutate({ id: task.id, input: { pinned: !task.pinned } });
     },
   });
 
@@ -531,7 +534,7 @@ function TodosWorkspaceContent({ view }: { view: TodoView }) {
               doneScope={showScopeTabs && listScope === 'done'}
               onComplete={(task) => void actions.complete(task)}
               onReorder={(input) => actions.reorder.mutate(input)}
-              onPostpone={(overdue) => page.postponeOverdue(overdue)}
+              onPostpone={(overdue) => actions.postponeOverdue(overdue, timeZone)}
               onTaskMenu={(task, x, y) => page.openTaskMenu(task, x, y)}
             />
           ) : view === 'board' ? (

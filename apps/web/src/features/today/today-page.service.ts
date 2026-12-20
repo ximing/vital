@@ -1,12 +1,10 @@
 import { Service } from '@rabjs/react';
-import { llmReady, type Task } from '@vital/dto';
+import { llmReady } from '@vital/dto';
 import { client } from '@/api/client';
 import { markOnboarding } from '@/features/onboarding/mark';
 import {
   applyDraftToCreate,
   createPayload,
-  overdueDueAtForToday,
-  todayYmd,
   todoKeys,
   TodosUiService,
   type ComposeExtras,
@@ -45,16 +43,12 @@ export class TodayPageService extends Service {
     await Promise.all([this.query.invalidate(todayKeys.all), this.query.invalidate(todoKeys.all)]);
   }
 
-  postponeOverdue(overdue: Task[]): void {
-    const today = todayYmd(this.timeZone);
-    for (const task of overdue) {
-      const dueAt = overdueDueAtForToday(task, today, this.timeZone);
-      if (dueAt === null) continue;
-      void client.patchTask(task.id, { dueAt }).then(() => this.refresh());
-    }
-  }
-
-  async create(name: string, draft: ScheduleDraft, extras: ComposeExtras, inboxId: string): Promise<void> {
+  async create(
+    name: string,
+    draft: ScheduleDraft,
+    extras: ComposeExtras,
+    inboxId: string,
+  ): Promise<void> {
     if (inboxId === '') return;
     const timeZone = this.timeZone;
     const intent = llmReady(this.auth.user?.llm, 'task.parse');

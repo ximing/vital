@@ -127,11 +127,22 @@ function TaskListContent({
   const scope = s.scope;
   const showScopeTabs = !isSmart && view === 'list';
   const doneScope = showScopeTabs && scope === 'done';
+  const live = useMemo(
+    () =>
+      items.filter(
+        (row) =>
+          row.deletedAt === null &&
+          (!isDoneList || row.status === 'done') &&
+          (isSmart ||
+            row.listId === listId ||
+            lists.some((list) => list.id === row.listId && list.parentId === listId)),
+      ),
+    [items, isDoneList, isSmart, listId, lists],
+  );
   const nested = useMemo(() => {
-    const live = items.filter((row) => row.deletedAt === null);
     const source = isTodayList ? live.filter((row) => row.status !== 'done') : live;
     return nestTasks(source, s.taskSort);
-  }, [items, isTodayList, s.taskSort]);
+  }, [live, isTodayList, s.taskSort]);
   const doneNested = useMemo(() => {
     if (!isTodayList) return [];
     const done = items.filter(
@@ -192,7 +203,6 @@ function TaskListContent({
       : [];
   const useCategories = categoryGroups.length > 0;
   const resolvedCreateId = createListId ?? inboxCreateId;
-  const live = items.filter((row) => row.deletedAt === null);
   const dayInstances = instances.filter((inst) => {
     const ymd = localDateStamp(tz, new Date(inst.occurrenceAt));
     return ymd === selectedDay;
@@ -228,6 +238,16 @@ function TaskListContent({
     if (next === 'week') void s.loadWeek();
   }
 
+  function toggle(task: Task): void {
+    void toggleComplete(
+      task,
+      (next) => {
+        if (s.listId === listId && !s.items.some((row) => row.id === next.id)) s.prepend(next);
+      },
+      { user: auth.user, refreshUser: auth.refreshUser },
+    );
+  }
+
   function renderRow(task: Task, indent = false) {
     return (
       <TaskRow
@@ -235,12 +255,7 @@ function TaskListContent({
         indent={indent}
         tags={tags}
         listName={listNameOf(task)}
-        onToggle={(row) =>
-          void toggleComplete(row, (next) => s.applyTask(next), {
-            user: auth.user,
-            refreshUser: auth.refreshUser,
-          })
-        }
+        onToggle={toggle}
         onPress={(row) => (onOpenTask ? onOpenTask(row) : openTask(row.id))}
         onLongPress={(row) => s.openContext(row)}
       />
@@ -558,31 +573,13 @@ function TaskListContent({
       >
         {contextTask ? (
           <View>
-            {contextTask.status === 'done' ? (
-              <PickerOption
-                label={copy.todos.markUndone}
-                onPress={() => {
-                  const task = contextTask;
-                  s.closeContext();
-                  void toggleComplete(task, (next) => s.applyMutation(next), {
-                    user: auth.user,
-                    refreshUser: auth.refreshUser,
-                  });
-                }}
-              />
-            ) : (
-              <PickerOption
-                label={copy.todos.markDone}
-                onPress={() => {
-                  const task = contextTask;
-                  s.closeContext();
-                  void toggleComplete(task, (next) => s.applyMutation(next), {
-                    user: auth.user,
-                    refreshUser: auth.refreshUser,
-                  });
-                }}
-              />
-            )}
+            <PickerOption
+              label={contextTask.status === 'done' ? copy.todos.markUndone : copy.todos.markDone}
+              onPress={() => {
+                s.closeContext();
+                toggle(contextTask);
+              }}
+            />
             {contextTask.parentId === null ? (
               <PickerOption
                 label={contextTask.pinned ? copy.todos.unpin : copy.todos.pin}

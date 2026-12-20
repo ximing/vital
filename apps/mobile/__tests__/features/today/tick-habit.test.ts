@@ -89,6 +89,17 @@ describe('TodayService.tickHabit', () => {
     vi.clearAllMocks();
   });
 
+  it('increments a direct check-in immediately and rolls back on failure', async () => {
+    const s = service();
+    s.habits = [{ ...habit }];
+    s.dashboard = { tasks: [] } as unknown as TodayDashboard;
+    vi.mocked(client.tickHabit).mockRejectedValueOnce(new Error('offline'));
+    const tick = s.tickHabit(s.habits[0]!);
+    expect(s.habits[0]?.todayDone).toBe(1);
+    await tick;
+    expect(s.habits[0]?.todayDone).toBe(0);
+  });
+
   it('clears the check-in before the today reload finishes', async () => {
     const s = service();
     s.habits = [{ ...habit }];
@@ -142,6 +153,29 @@ describe('TodayService.tickHabit', () => {
     void stale;
   });
 
+  it('counts a preview once and follows undo and failed undo before a reload', async () => {
+    const s = service();
+    const task = { id: 't1', status: 'todo', habitId: habit.id } as Task;
+    const done = { ...task, status: 'done' } as Task;
+    s.habits = [{ ...habit }];
+    s.dashboard = { tasks: [task] } as unknown as TodayDashboard;
+    let update!: (next: Task) => void;
+    vi.mocked(toggleComplete).mockImplementationOnce(async (_task, onTask) => {
+      update = onTask;
+      update(done);
+      return true;
+    });
+    const pending = s.completeTask(task);
+    expect(s.habits[0]?.todayDone).toBe(1);
+    await pending;
+    update({ ...done, completionId: 'confirmed' });
+    expect(s.habits[0]?.todayDone).toBe(1);
+    update(task);
+    expect(s.habits[0]?.todayDone).toBe(0);
+    update(done);
+    expect(s.habits[0]?.todayDone).toBe(1);
+  });
+
   it('checks in an open instance without waiting on the reload', async () => {
     const task = {
       id: 't1',
@@ -155,6 +189,7 @@ describe('TodayService.tickHabit', () => {
     s.dashboard = { tasks: [task] } as unknown as TodayDashboard;
     vi.mocked(toggleComplete).mockImplementation(async (_task, onTask) => {
       onTask({ ...task, status: 'done' });
+      return true;
     });
     vi.mocked(client.getToday).mockImplementation(hang);
     vi.mocked(client.listHabits).mockImplementation(hang);

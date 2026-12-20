@@ -414,6 +414,64 @@ describe('todos workspace', () => {
     );
   });
 
+  it('rolls back only the failed row and leaves another task’s undo usable', async () => {
+    const first = makeTask({ id: 'first', title: '第一件' });
+    const second = makeTask({ id: 'second', title: '第二件' });
+    vi.mocked(client.listTasks).mockResolvedValue({ items: [first, second], nextCursor: null });
+    let rejectFirst!: (err: Error) => void;
+    let finishSecond!: (value: Awaited<ReturnType<typeof client.completeTask>>) => void;
+    vi.mocked(client.completeTask)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSecond = resolve;
+          }),
+      );
+    vi.mocked(client.uncompleteTask).mockResolvedValueOnce(second);
+    renderAt('/todos/lists/inbox-1');
+    for (const title of ['第一件', '第二件']) {
+      const row = await screen.findByRole('option', { name: new RegExp(title) });
+      fireEvent.click(within(row).getByRole('checkbox'));
+      await waitFor(() => expect(row).not.toBeInTheDocument());
+    }
+    rejectFirst(new Error('未能完成任务'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('未能完成任务');
+    expect(await screen.findByRole('option', { name: /第一件/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /第二件/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t.todos.undo }));
+    expect(await screen.findByRole('option', { name: /第二件/ })).toBeInTheDocument();
+    expect(client.uncompleteTask).not.toHaveBeenCalled();
+    finishSecond({ task: { ...second, status: 'done' }, undo: { completionId: 'second-id' } });
+    await waitFor(() =>
+      expect(client.uncompleteTask).toHaveBeenCalledWith('second', { completionId: 'second-id' }),
+    );
+  });
+
+  it('removes the undo prompt and restores the checkbox if the write fails', async () => {
+    const task = makeTask({ id: 'failed', title: '恢复任务' });
+    vi.mocked(client.listTasks).mockResolvedValue({ items: [task], nextCursor: null });
+    let reject!: (err: Error) => void;
+    vi.mocked(client.completeTask).mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    renderAt('/todos/lists/inbox-1');
+    fireEvent.click(await screen.findByRole('checkbox', { name: t.todos.complete }));
+    expect(await screen.findByRole('button', { name: t.todos.undo })).toBeInTheDocument();
+    reject(new Error('保存失败'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('保存失败');
+    expect(screen.queryByRole('button', { name: t.todos.undo })).toBeNull();
+    expect(await screen.findByRole('checkbox', { name: t.todos.complete })).toBeInTheDocument();
+  });
+
   it('completes optimistically and undoes from the 5s toast', async () => {
     const open = makeTask({
       id: 'task-1',

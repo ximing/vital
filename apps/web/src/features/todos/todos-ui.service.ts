@@ -16,13 +16,9 @@ export type DraftJobStatus = 'idle' | 'queued' | 'failed';
 export type CompleteUndo = {
   taskId: string;
   title: string;
-  completionId: string | null;
-  wantUndo: boolean;
+  sequence: number;
+  undo: () => Promise<void>;
 };
-
-function withoutId(ids: string[], id: string): string[] {
-  return ids.filter((item) => item !== id);
-}
 
 export class TodosUiService extends Service {
   selectedId: string | null = null;
@@ -39,14 +35,19 @@ export class TodosUiService extends Service {
   boardMode: BoardMode = 'status';
   taskSort: TaskSort = DEFAULT_TASK_SORT;
   completeUndo: CompleteUndo | null = null;
-  completingIds: string[] = [];
-  lastCompletionId: Record<string, string> = {};
+  get completingIds(): string[] {
+    return this.completeUndo ? [this.completeUndo.taskId] : [];
+  }
+
+  actionError: string | null = null;
+  private errorTimer: ReturnType<typeof setTimeout> | null = null;
   /** Per-task agent draft job, survives closing the detail pane. */
   draftStatus: Record<string, DraftJobStatus> = {};
   draftPolled: Record<string, AgentAction | null> = {};
   draftError: Record<string, string | null> = {};
   /** Non-blocking duplicate hint after a user-facing create/convert. */
   similarOpen: SimilarTaskHit[] = [];
+  private sequence = 0;
   private undoTimer: ReturnType<typeof setTimeout> | null = null;
 
   setSelected(id: string | null): void {
@@ -124,53 +125,26 @@ export class TodosUiService extends Service {
     this.taskSort = { key, dir };
   }
 
-  startComplete(task: Task): void {
+  startComplete(task: Task, undo: () => Promise<void>): number {
     this.clearTimer();
-    const prev = this.completeUndo;
-    const completingIds = withoutId(this.completingIds, prev?.taskId ?? '');
-    completingIds.push(task.id);
-    this.completingIds = completingIds;
-    this.completeUndo = { taskId: task.id, title: task.title, completionId: null, wantUndo: false };
-    this.undoTimer = setTimeout(() => {
-      const live = this.completeUndo;
-      if (live && live.taskId === task.id && !live.wantUndo) this.dismissUndo();
+    this.sequence += 1;
+    this.completeUndo = { taskId: task.id, title: task.title, sequence: this.sequence, undo };
+    this.undoTimer = setTimeout(() => this.dismissUndo(), UNDO_COMPLETE_MS);
+    return this.sequence;
+  }
+
+  showActionError(message: string): void {
+    if (this.errorTimer) clearTimeout(this.errorTimer);
+    this.actionError = message;
+    this.errorTimer = setTimeout(() => {
+      this.actionError = null;
+      this.errorTimer = null;
     }, UNDO_COMPLETE_MS);
   }
 
-  setCompletionId(taskId: string, completionId: string): void {
-    this.lastCompletionId = { ...this.lastCompletionId, [taskId]: completionId };
-    const live = this.completeUndo;
-    if (live?.taskId === taskId) {
-      this.completeUndo = { ...live, completionId };
-    }
-  }
-
-  markWantUndo(): void {
-    const live = this.completeUndo;
-    if (!live) return;
-    this.completeUndo = { ...live, wantUndo: true };
-    this.completingIds = withoutId(this.completingIds, live.taskId);
-  }
-
-  finishUndo(): void {
-    const live = this.completeUndo;
-    this.clearTimer();
-    this.completeUndo = null;
-    if (live) this.completingIds = withoutId(this.completingIds, live.taskId);
-  }
-
-  failComplete(): void {
-    const live = this.completeUndo;
-    this.clearTimer();
-    this.completeUndo = null;
-    if (live) this.completingIds = withoutId(this.completingIds, live.taskId);
-  }
-
   dismissUndo(): void {
-    const live = this.completeUndo;
     this.clearTimer();
     this.completeUndo = null;
-    if (live) this.completingIds = withoutId(this.completingIds, live.taskId);
   }
 
   draftJobStatus(taskId: string): DraftJobStatus {
@@ -219,8 +193,9 @@ export class TodosUiService extends Service {
     this.boardMode = 'status';
     this.taskSort = DEFAULT_TASK_SORT;
     this.completeUndo = null;
-    this.completingIds = [];
-    this.lastCompletionId = {};
+    if (this.errorTimer) clearTimeout(this.errorTimer);
+    this.errorTimer = null;
+    this.actionError = null;
     this.draftStatus = {};
     this.draftPolled = {};
     this.draftError = {};

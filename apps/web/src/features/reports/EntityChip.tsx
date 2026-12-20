@@ -12,7 +12,7 @@ export const EntityChipView: FC<NodeViewProps> = observer(function EntityChipVie
   const idRaw = node.attrs.id;
   const kind = typeof kindRaw === 'string' && isEntityKind(kindRaw) ? kindRaw : 'task';
   const id = typeof idRaw === 'string' ? idRaw : '';
-  const embeds = useService(ReportUiService).embeds;
+  const embeds = useService(ReportUiService).visibleEmbeds;
   const deleted = chipDeleted(kind, id, embeds);
   const fallback = kind === 'task' ? t.reports.chipTask : t.reports.chipInbox;
   const label = deleted ? t.reports.deleted : chipLabel(kind, id, embeds, fallback);

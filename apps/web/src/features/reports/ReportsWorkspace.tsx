@@ -1,3 +1,4 @@
+import { updateReview } from '@vital/view-model';
 import type { ReportType, SyncHead } from '@vital/dto';
 import { extractNotes, replaceNotes } from '@vital/dto';
 import { bindServices, useService } from '@rabjs/react';
@@ -99,6 +100,8 @@ function ReportsWorkspaceContent() {
 
   const reportQuery = useReportQuery(id, id !== '');
   const reviewQuery = useReportReviewQuery(id, id !== '');
+  const review =
+    reviewQuery.data && page.reportsUi.taskChanges.reduce(updateReview, reviewQuery.data);
   const currentQuery = useCurrentReportQuery(typeParam, id === '');
   const liveType: ReportType = reportQuery.data?.type ?? typeParam;
   page.setRouteId(id);
@@ -418,24 +421,24 @@ function ReportsWorkspaceContent() {
                     {formatPeriodRange(liveType, report.periodStart, report.periodEnd)}
                   </span>
                 ) : null}
-                {reviewQuery.data ? (
+                {review ? (
                   <>
                     <span className="text-tertiary/60" aria-hidden>
                       ·
                     </span>
                     <MetaStat
                       tone="var(--status-done)"
-                      value={reviewQuery.data.completed.length}
+                      value={review.completed.length}
                       label={t.reports.completed}
                     />
                     <MetaStat
                       tone="var(--status-due-soon)"
-                      value={reviewQuery.data.carried.length}
+                      value={review.carried.length}
                       label={t.reports.carried}
                     />
                     <MetaStat
                       tone="var(--status-doing)"
-                      value={reviewQuery.data.captured.length}
+                      value={review.captured.length}
                       label={t.reports.captured}
                     />
                   </>
@@ -443,11 +446,11 @@ function ReportsWorkspaceContent() {
               </div>
 
               <div className="mt-5 shrink-0">
-                {reviewQuery.data ? (
+                {review ? (
                   <ReviewLists
-                    key={reviewQuery.data.reportId}
-                    review={reviewQuery.data}
-                    onToggleTask={(task) => void page.toggleReviewTask(task, liveType)}
+                    key={review.reportId}
+                    review={review}
+                    onToggleTask={(task) => void page.toggleReviewTask(task, liveType, qc)}
                     onOpenTask={(taskId) => navigate(`/todos/lists/smart:today?task=${taskId}`)}
                     onOpenInbox={(inboxId) => navigate(`/inbox/${inboxId}`)}
                     formatCompletedAt={formatCompletedAt}
@@ -484,7 +487,7 @@ function ReportsWorkspaceContent() {
                       }))
                     }
                     onHydrate={(md) => page.hydrateNotes(md, liveType)}
-                    onToggleTask={(taskId) => void page.toggleTask(taskId, liveType)}
+                    onToggleTask={(taskId) => void page.toggleTask(taskId, liveType, qc)}
                   />
                 </Suspense>
               </div>

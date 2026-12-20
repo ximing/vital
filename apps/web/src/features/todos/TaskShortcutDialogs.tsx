@@ -1,9 +1,7 @@
 import type { Task } from '@vital/dto';
 import { observer, useService } from '@rabjs/react';
-import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type FC } from 'react';
+import { useEffect, useMemo, useState, type FC } from 'react';
 import { t } from '@/copy';
-import { todayKeys } from '@/features/today/query-keys';
 import { ConfirmDialog } from '@/ui/confirm-dialog';
 import { Overlay } from '@/ui/overlay';
 import { inboxList, listPickerRows } from './model';
@@ -13,14 +11,9 @@ import { TodosUiService } from './todos-ui.service';
 export const TaskShortcutDialogs: FC = observer(function TaskShortcutDialogs() {
   const todos = useService(TodosUiService);
   const actions = useTodoActions();
-  const queryClient = useQueryClient();
   const lists = useListsQuery().data ?? [];
   const moveTask = useDetailTask(todos.moveTaskId, []);
   const deleteTask = useDetailTask(todos.pendingDeleteId, []);
-
-  async function refreshToday(): Promise<void> {
-    await queryClient.invalidateQueries({ queryKey: todayKeys.all });
-  }
 
   return (
     <>
@@ -31,9 +24,7 @@ export const TaskShortcutDialogs: FC = observer(function TaskShortcutDialogs() {
           onClose={() => todos.closeMove()}
           onPick={(listId) => {
             todos.closeMove();
-            void actions.patch
-              .mutateAsync({ id: moveTask.id, input: { listId } })
-              .then(() => refreshToday());
+            actions.patch.mutate({ id: moveTask.id, input: { listId } });
           }}
         />
       ) : null}
@@ -48,7 +39,7 @@ export const TaskShortcutDialogs: FC = observer(function TaskShortcutDialogs() {
           onConfirm={() => {
             const id = deleteTask.id;
             todos.clearDelete();
-            actions.remove.mutate(id, { onSuccess: () => void refreshToday() });
+            actions.remove.mutate(id);
           }}
         />
       ) : null}
@@ -68,10 +59,13 @@ function MoveDialog({
   onPick: (listId: string) => void;
 }) {
   const inbox = inboxList(lists);
-  const options = [
-    ...(inbox ? [{ id: inbox.id, name: t.lists.inbox, depth: 0 }] : []),
-    ...listPickerRows(lists),
-  ];
+  const options = useMemo(
+    () => [
+      ...(inbox ? [{ id: inbox.id, name: t.lists.inbox, depth: 0 }] : []),
+      ...listPickerRows(lists),
+    ],
+    [inbox, lists],
+  );
   const [active, setActive] = useState(() => {
     const index = options.findIndex((option) => option.id === task.listId);
     return index >= 0 ? index : 0;

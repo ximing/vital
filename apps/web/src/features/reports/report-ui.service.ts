@@ -1,9 +1,15 @@
+import { updateEmbeds, type ReportTaskChange } from '@vital/view-model';
 import { resolve, Service } from '@rabjs/react';
 import type { ReportEmbeds } from '@vital/dto';
 import { EMPTY_EMBEDS, type SlashQuery } from './model';
 
 export class ReportUiService extends Service {
   embeds: ReportEmbeds = EMPTY_EMBEDS;
+  taskChanges: ReportTaskChange[] = [];
+
+  get visibleEmbeds(): ReportEmbeds {
+    return this.taskChanges.reduce(updateEmbeds, this.embeds);
+  }
   lastCompletionId: Record<string, string> = {};
   slash: SlashQuery | null = null;
 
@@ -29,6 +35,7 @@ export class ReportUiService extends Service {
   reset(): void {
     this.embeds = EMPTY_EMBEDS;
     this.lastCompletionId = {};
+    this.taskChanges = [];
     this.slash = null;
   }
 }

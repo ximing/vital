@@ -1,4 +1,6 @@
 import { Service } from '@rabjs/react';
+import { updateEmbeds, updateReview, type ReportTaskChange } from '@vital/view-model';
+import { notifyTaskMutation } from '../../lib/task-mutations';
 import { ApiError } from '@vital/api-client';
 import type { EntityKind } from '@vital/markdown';
 import {
@@ -35,6 +37,8 @@ export class ReportEditorService extends Service {
   draftTitle = '';
   embeds: ReportEmbeds | null = null;
   review: ReportReview | null = null;
+  taskChanges: ReportTaskChange[] = [];
+  private reviewRevision = 0;
   error: string | null = null;
   saveState: 'idle' | 'saving' | 'saved' = 'idle';
   saveError: string | null = null;
@@ -337,30 +341,47 @@ export class ReportEditorService extends Service {
   }
 
   async toggleReviewTask(item: ReportCarriedTask): Promise<void> {
-    try {
-      if (item.completionId) {
-        await client.uncompleteTask(item.taskId, { completionId: item.completionId });
-      } else {
-        await client.completeTask(item.taskId);
-      }
-      this.review = await client.getReportReview(this.reportId);
-    } catch (err) {
-      toast(humanError(err));
-    }
+    if (item.deleted) return;
+    await this.changeTask({ taskId: item.taskId, undoId: item.completionId });
   }
 
-  async toggleEmbedTask(id: string, status: TaskStatus, openTask: (id: string) => void): Promise<void> {
+  async toggleEmbedTask(
+    id: string,
+    status: TaskStatus,
+    openTask: (id: string) => void,
+  ): Promise<void> {
+    if (this.taskChanges.some((change) => change.taskId === id)) return;
     if (status === 'done') {
       openTask(id);
       return;
     }
+    await this.changeTask({ taskId: id, undoId: null });
+  }
+
+  private async changeTask(change: ReportTaskChange): Promise<void> {
+    const { taskId, undoId } = change;
+    if (this.taskChanges.some((row) => row.taskId === taskId)) return;
+    const reportId = this.reportId;
+    this.taskChanges = [...this.taskChanges, change];
     try {
-      await client.completeTask(id);
-      const res = await client.getReportEmbeds(this.reportId);
-      this.embeds = res.embeds;
-      this.review = await client.getReportReview(this.reportId);
+      const saved = undoId
+        ? await client.uncompleteTask(taskId, { completionId: undoId })
+        : (await client.completeTask(taskId)).task;
+      notifyTaskMutation();
+      if (this.reportId !== reportId) return;
+      if (this.review) this.review = updateReview(this.review, { ...change, saved });
+      if (this.embeds) this.embeds = updateEmbeds(this.embeds, { ...change, saved });
+      const revision = ++this.reviewRevision;
+      void client
+        .getReportReview(reportId)
+        .then((review) => {
+          if (this.reportId === reportId && revision === this.reviewRevision) this.review = review;
+        })
+        .catch((err) => toast(humanError(err)));
     } catch (err) {
       toast(humanError(err));
+    } finally {
+      this.taskChanges = this.taskChanges.filter((row) => row.taskId !== taskId);
     }
   }
 

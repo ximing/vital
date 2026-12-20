@@ -61,7 +61,7 @@ export function useAppShortcuts(): void {
   useEffect(() => {
     function undoIfIdle(): boolean {
       const live = todos.completeUndo;
-      if (!live || live.wantUndo) return false;
+      if (!live) return false;
       if (isTypingTarget(document.activeElement)) return false;
       return runUndoComplete();
     }

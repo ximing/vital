@@ -40,7 +40,7 @@ const TodayWorkspaceContent = observer(function TodayWorkspaceContent() {
   const tz = s.auth.user?.timezone ?? 'UTC';
   const dashboard = s.dashboard;
   const outcomes = dashboard?.outcomes ?? [];
-  const tasks = dashboard?.tasks ?? [];
+  const tasks = dashboard?.tasks.filter((task) => !task.deletedAt) ?? [];
   const habits = s.activeHabits;
   const inboxId = s.inboxId;
   const agentReady = llmReady(s.auth.user?.llm, 'agent.headline');

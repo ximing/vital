@@ -4,7 +4,7 @@ import { client } from '@/api/client';
 import { markOnboarding } from '@/features/onboarding/mark';
 import { AuthService } from '@/services/auth.service';
 import { QueryService } from '@/services/query.service';
-import { createPayload, overdueDueAtForToday, todayYmd } from './model';
+import { createPayload, todayYmd } from './model';
 import type { ComposeExtras } from './QuickAdd';
 import { todoKeys } from './queries';
 import { applyDraftToCreate, type ScheduleDraft } from './schedule-draft';
@@ -56,15 +56,6 @@ export class TodosPageService extends Service {
 
   async invalidateTasks(): Promise<void> {
     await this.query.invalidate(todoKeys.all);
-  }
-
-  postponeOverdue(overdue: Task[]): void {
-    const today = todayYmd(this.timeZone);
-    for (const task of overdue) {
-      const dueAt = overdueDueAtForToday(task, today, this.timeZone);
-      if (dueAt === null) continue;
-      void client.patchTask(task.id, { dueAt }).then(() => this.invalidateTasks());
-    }
   }
 
   async create(

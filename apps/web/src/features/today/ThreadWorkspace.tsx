@@ -76,18 +76,16 @@ function ThreadWorkspaceContent() {
     visibleIds: [...openTasks, ...doneTasks].map((task) => task.id),
     selected,
     onComplete: (task) => {
-      void todoActions.complete(task).finally(refresh);
+      void todoActions.complete(task);
     },
     onUndo: () => {
-      void todoActions.undoComplete().finally(refresh);
+      void todoActions.undoComplete();
     },
     onPriority: (task, priority) => {
-      void todoActions.setPriority(task, priority).finally(refresh);
+      void todoActions.setPriority(task, priority);
     },
     onPin: (task) => {
-      void todoActions.patch
-        .mutateAsync({ id: task.id, input: { pinned: !task.pinned } })
-        .finally(refresh);
+      todoActions.patch.mutate({ id: task.id, input: { pinned: !task.pinned } });
     },
   });
 
@@ -157,11 +155,7 @@ function ThreadWorkspaceContent() {
         <ThreadHeader detail={detail} timeZone={timeZone} now={now} />
         <ThreadContinuity outcomeId={detail.outcome.id} timeZone={timeZone} />
         <ThreadMilestones detail={detail} />
-        <ThreadNextStep
-          detail={detail}
-          timeZone={timeZone}
-          onNewTask={() => page.startCreate()}
-        />
+        <ThreadNextStep detail={detail} timeZone={timeZone} onNewTask={() => page.startCreate()} />
         <ThreadHabits habits={detail.habits} />
         <ThreadTasks
           detail={detail}
@@ -186,13 +180,11 @@ function ThreadWorkspaceContent() {
             decomposeAction={decomposeAction}
             draftAction={draftAction}
             timeZone={timeZone}
-            onPatch={(input) =>
-              todoActions.patch.mutateAsync({ id: detailTask.id, input }).then(refresh)
-            }
+            onPatch={(input) => todoActions.patch.mutateAsync({ id: detailTask.id, input })}
             onComplete={(task: Task) => {
-              void todoActions.complete(task).finally(refresh);
+              void todoActions.complete(task);
             }}
-            onDelete={() => todoActions.remove.mutate(detailTask.id, { onSettled: refresh })}
+            onDelete={() => todoActions.remove.mutate(detailTask.id)}
             onAddSubtask={(name) => {
               void todoActions.create
                 .mutateAsync({
@@ -208,7 +200,7 @@ function ThreadWorkspaceContent() {
         </div>
       ) : null}
 
-      <UndoToast onUndo={() => void todoActions.undoComplete().then(refresh)} />
+      <UndoToast onUndo={() => void todoActions.undoComplete()} />
     </div>
   );
 }

@@ -10,6 +10,8 @@ import {
   localDateStamp,
   zonedLocalMidnightIso,
 } from '../../lib/format';
+import { taskWrites, notifyTaskMutation } from '../../lib/task-mutations';
+import { taskPatch } from '@vital/view-model';
 import { scheduleDayPatch } from '../../lib/schedule';
 import { AuthService } from '../../services/auth.service';
 import { toggleComplete } from './complete';
@@ -128,6 +130,13 @@ export class TaskSheetService extends Service {
     if (shouldSave) this.scheduleTextSave();
   }
 
+  private updateTask(row: Task): void {
+    if (this.taskId === row.id) this.task = row;
+    if (row.parentId === this.taskId) {
+      this.subtasks = this.subtasks.map((item) => (item.id === row.id ? row : item));
+    }
+  }
+
   async load(): Promise<void> {
     const id = this.taskId;
     if (id === '') return;
@@ -139,7 +148,7 @@ export class TaskSheetService extends Service {
       ]);
       if (this.taskId !== id) return;
       const stale = this.task !== null && next.updatedAt < this.task.updatedAt;
-      if (!stale) this.applyTask(next);
+      if (!stale) this.applyTask(taskWrites.current(next, (row) => this.updateTask(row)));
       this.lists = listRes.items.filter((row) => row.kind === 'user' || row.kind === 'inbox');
       this.tags = tagRes.items;
       if (next.parentId) {
@@ -186,7 +195,9 @@ export class TaskSheetService extends Service {
     try {
       const res = await client.listTasks({ listId: parent.listId, limit: 100 });
       if (this.task?.id !== parent.id) return;
-      this.subtasks = res.items.filter((item) => item.parentId === parent.id);
+      this.subtasks = res.items
+        .filter((item) => item.parentId === parent.id)
+        .map((row) => taskWrites.current(row, (next) => this.updateTask(next)));
     } catch (err) {
       toast(humanError(err));
     }
@@ -261,7 +272,7 @@ export class TaskSheetService extends Service {
     const id = previous.id;
     void this.enqueue(async () => {
       try {
-        await client.patchTask(id, input);
+        await taskWrites.write(previous, {}, () => client.patchTask(id, input));
       } catch (err) {
         toast(humanError(err));
       }
@@ -278,15 +289,25 @@ export class TaskSheetService extends Service {
   }
 
   async patch(input: PatchTaskInput): Promise<void> {
-    await this.enqueue(() => this.patchNow(input));
+    await this.patchNow(input);
   }
 
   private async patchNow(input: PatchTaskInput): Promise<void> {
     const task = this.task;
     if (task === null) return;
     try {
-      const next = await client.patchTask(task.id, input);
-      if (this.taskId !== task.id) return;
+      // Text has its own editable draft. Keep it dirty until the server acknowledges it.
+      const changes = taskPatch(input);
+      delete changes.title;
+      delete changes.notes;
+      await taskWrites.write(
+        task,
+        changes,
+        () => client.patchTask(task.id, input),
+        (row) => this.updateTask(row),
+      );
+      const next = this.task;
+      if (next === null || this.taskId !== task.id) return;
       const merged = applyServerText(this.draftSnapshot(), next, {
         title: input.title,
         notes: input.notes,
@@ -302,7 +323,8 @@ export class TaskSheetService extends Service {
         }
       }
     } catch (err) {
-      if (input.title !== undefined || input.notes !== undefined) this.saveState = 'error';
+      if (this.taskId === task.id && (input.title !== undefined || input.notes !== undefined))
+        this.saveState = 'error';
       toast(humanError(err));
     }
   }
@@ -341,15 +363,12 @@ export class TaskSheetService extends Service {
   }
 
   async complete(): Promise<void> {
-    await this.flushText();
     const task = this.task;
     if (task === null) return;
-    await this.enqueue(async () => {
-      if (this.task?.id !== task.id) return;
-      await toggleComplete(this.task, (next) => this.applyTask(next), {
-        user: this.auth.user,
-        refreshUser: (next) => this.auth.refreshUser(next),
-      });
+    void this.flushText();
+    await toggleComplete(task, (next) => this.updateTask(next), {
+      user: this.auth.user,
+      refreshUser: (next) => this.auth.refreshUser(next),
     });
   }
 
@@ -366,18 +385,7 @@ export class TaskSheetService extends Service {
   }
 
   async toggleSubtask(row: Task): Promise<void> {
-    if (row.status === 'done') {
-      try {
-        const next = await client.patchTask(row.id, { status: 'todo' });
-        this.subtasks = this.subtasks.map((item) => (item.id === next.id ? next : item));
-      } catch (err) {
-        toast(humanError(err));
-      }
-      return;
-    }
-    await toggleComplete(row, (next) => {
-      this.subtasks = this.subtasks.map((item) => (item.id === next.id ? next : item));
-    });
+    await toggleComplete(row, (next) => this.updateTask(next));
   }
 
   async selectList(listId: string): Promise<void> {
@@ -430,9 +438,15 @@ export class TaskSheetService extends Service {
   async remove(): Promise<boolean> {
     if (this.task === null) return false;
     try {
-      await client.deleteTask(this.task.id);
+      const deletedAt = new Date().toISOString();
+      const id = this.task.id;
       this.moreOpen = false;
-      return true;
+      await taskWrites.write(this.task, { deletedAt }, async (row) => {
+        await client.deleteTask(id);
+        return { ...row, deletedAt };
+      });
+      notifyTaskMutation();
+      return this.taskId === id;
     } catch (err) {
       toast(humanError(err));
       return false;

@@ -39,3 +39,5 @@ export {
   sortOutcomes,
 } from './today-rules.js';
 export type { OutcomeCardDisplay } from './today-rules.js';
+export { TaskWrites, completedTaskPatch, taskPatch } from './task-writes.js';
+export { updateEmbeds, updateReview, type ReportTaskChange } from './report-tasks.js';

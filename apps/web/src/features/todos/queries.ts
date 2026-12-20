@@ -1,5 +1,6 @@
 import type {
   CalendarInstance,
+  Habit,
   CreateListInput,
   CreateTaskFromTextInput,
   CreateTaskInput,
@@ -11,12 +12,16 @@ import type {
   Task,
   TaskPriority,
 } from '@vital/dto';
+import { completedTaskPatch, taskPatch } from '@vital/view-model';
+import { humanError } from '@/lib/errors';
+import { adjustHabit, cachedTask, refreshTasks, rememberLists, taskWrites } from './task-writes';
 import { useService } from '@rabjs/react';
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { client } from '@/api/client';
 import { markOnboarding } from '@/features/onboarding/mark';
 import { TODAY_HOME_STALE_MS } from '@/features/today/query-keys';
 import { fetchAllPages } from '@/lib/fetch-all-pages';
+import { overdueDueAtForToday, todayYmd } from './model';
 import { todoKeys } from './query-keys';
 import { TodosUiService } from './todos-ui.service';
 
@@ -59,30 +64,29 @@ export function useCountsQuery() {
 }
 
 export function useTasksQuery(listId: string, enabled = true) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: todoKeys.tasks(listId),
-    queryFn: () => fetchAllTasks(listId),
+    queryFn: async () => (await fetchAllTasks(listId)).map((task) => taskWrites(qc).current(task)),
+    select: (tasks) =>
+      tasks.filter(
+        (task) => !task.deletedAt && (listId !== 'smart:done' || task.status === 'done'),
+      ),
     enabled: enabled && listId !== '',
   });
 }
 
-export function findTaskInCache(qc: QueryClient, id: string): Task | undefined {
-  for (const [, data] of qc.getQueriesData<Task[]>({ queryKey: todoKeys.tasksRoot })) {
-    if (!Array.isArray(data)) continue;
-    const found = data.find((task) => task.id === id);
-    if (found) return found;
-  }
-  return qc.getQueryData<Task>(todoKeys.item(id));
-}
+export { cachedTask as findTaskInCache, taskWrites };
 
-export function useTaskQuery(id: string | null) {
+export function useTaskQuery(id: string | null, enabled = true) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: todoKeys.item(id ?? ''),
     queryFn: () => {
       if (id === null || id === '') throw new Error('task id required');
-      return client.getTask(id);
+      return client.getTask(id).then((task) => taskWrites(qc).current(task));
     },
-    enabled: id !== null && id !== '',
+    enabled: enabled && id !== null && id !== '',
   });
 }
 
@@ -93,10 +97,10 @@ export function useParentTask(parentId: string | null): Task | undefined {
     queryKey: todoKeys.item(parentId ?? ''),
     queryFn: () => {
       if (parentId === null || parentId === '') throw new Error('parent id required');
-      return client.getTask(parentId);
+      return client.getTask(parentId).then((task) => taskWrites(qc).current(task));
     },
     enabled: parentId !== null && parentId !== '',
-    placeholderData: () => (parentId ? findTaskInCache(qc, parentId) : undefined),
+    placeholderData: () => (parentId ? cachedTask(qc, parentId) : undefined),
   });
   return parentId ? query.data : undefined;
 }
@@ -110,10 +114,9 @@ export function useDetailTask(selectedId: string | null, localTasks: Task[]): Ta
   const qc = useQueryClient();
   const fromLocal = selectedId ? localTasks.find((task) => task.id === selectedId) : undefined;
   const fromCache =
-    selectedId !== null && fromLocal === undefined ? findTaskInCache(qc, selectedId) : undefined;
-  const fetchId =
-    selectedId !== null && fromLocal === undefined && fromCache === undefined ? selectedId : null;
-  const fetched = useTaskQuery(fetchId);
+    selectedId !== null && fromLocal === undefined ? cachedTask(qc, selectedId) : undefined;
+  const fetchId = fromLocal === undefined ? selectedId : null;
+  const fetched = useTaskQuery(fetchId, fromCache === undefined);
   return fromLocal ?? fromCache ?? fetched.data;
 }
 
@@ -158,21 +161,35 @@ export function useTodoActions() {
     },
   });
 
+  const writes = taskWrites(qc);
+  const onError = (error: unknown) => todos.showActionError(humanError(error));
   const patch = useMutation({
-    mutationFn: ({ id, input }: { id: string; input: PatchTaskInput }) =>
-      client.patchTask(id, input),
-    onSuccess: (task) => {
-      qc.setQueryData(todoKeys.item(task.id), task);
-      return invalidate();
+    networkMode: 'always',
+    mutationFn: ({ id, input }: { id: string; input: PatchTaskInput }) => {
+      const task = cachedTask(qc, id);
+      const save = () => client.patchTask(id, input);
+      return task ? writes.write(task, taskPatch(input), save) : save();
     },
+    onError,
+    onSettled: () => refreshTasks(qc),
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => client.deleteTask(id),
-    onSuccess: () => {
-      todos.closeDetail();
-      return invalidate();
+    networkMode: 'always',
+    mutationFn: async (id: string) => {
+      const task = cachedTask(qc, id);
+      if (!task) return client.deleteTask(id);
+      const deletedAt = new Date().toISOString();
+      await writes.write(task, { deletedAt }, async (row) => {
+        await client.deleteTask(id);
+        return { ...row, deletedAt };
+      });
     },
+    onSuccess: (_, id) => {
+      if (todos.selectedId === id) todos.closeDetail();
+    },
+    onError,
+    onSettled: () => refreshTasks(qc),
   });
 
   const reorder = useMutation({
@@ -207,69 +224,101 @@ export function useTodoActions() {
     onSuccess: () => invalidate(),
   });
 
-  async function uncompleteDone(task: Task): Promise<void> {
-    const completionId = todos.lastCompletionId[task.id] ?? task.completionId ?? null;
-    if (completionId === null) return;
-    await client.uncompleteTask(task.id, { completionId });
-    await invalidate();
+  async function checkIn(habit: Habit): Promise<void> {
+    adjustHabit(qc, habit.id, 1);
+    try {
+      await client.tickHabit(habit.id);
+    } catch (err) {
+      adjustHabit(qc, habit.id, -1);
+      onError(err);
+    } finally {
+      refreshTasks(qc);
+    }
+  }
+
+  async function reopen(task: Task, undoId?: () => string | undefined): Promise<void> {
+    if (task.habitId) adjustHabit(qc, task.habitId, -1);
+    try {
+      await writes.write(task, taskPatch({ status: 'todo' }), async (confirmed) => {
+        const completionId = undoId?.() ?? confirmed.completionId;
+        if (completionId) return client.uncompleteTask(task.id, { completionId });
+        if (confirmed.status !== 'done') return confirmed;
+        return client.patchTask(task.id, { status: 'todo' });
+      });
+    } catch (err) {
+      if (task.habitId) adjustHabit(qc, task.habitId, 1);
+      onError(err);
+    } finally {
+      refreshTasks(qc);
+    }
   }
 
   async function complete(task: Task): Promise<void> {
     if (task.status === 'canceled') return;
-    const ui = todos;
-    if (ui.completeUndo && !ui.completeUndo.wantUndo && ui.completeUndo.taskId === task.id) {
-      await undoComplete();
-      return;
-    }
-    if (task.status === 'done') {
-      await uncompleteDone(task);
-      return;
-    }
-    ui.startComplete(task);
+    if (todos.completeUndo?.taskId === task.id) return undoComplete();
+    if (task.status === 'done') return reopen(task);
+    const restore = rememberLists(qc, task.id);
+    let completionId: string | undefined;
+    let saved = task;
+    const undo = () => {
+      const current = qc.getQueryData<Task>(todoKeys.item(task.id)) ?? saved;
+      restore(current);
+      return reopen(current, () => completionId);
+    };
+    const sequence = todos.startComplete(task, undo);
+    if (task.habitId) adjustHabit(qc, task.habitId, 1);
     try {
-      const res = await client.completeTask(task.id);
-      const live = todos.completeUndo;
-      todos.setCompletionId(task.id, res.undo.completionId);
-      if (live?.taskId === task.id && live.wantUndo) {
-        await client.uncompleteTask(task.id, { completionId: res.undo.completionId });
-        todos.finishUndo();
-      }
-      await invalidate();
-      await markOnboarding({ completedTask: true });
+      saved = await writes.write(task, completedTaskPatch(), async () => {
+        const res = await client.completeTask(task.id);
+        completionId = res.undo.completionId;
+        return res.task.status === 'done' ? { ...res.task, completionId } : res.task;
+      });
+      void markOnboarding({ completedTask: true });
     } catch (err) {
-      todos.failComplete();
-      throw err;
+      if (todos.completeUndo?.sequence === sequence) todos.dismissUndo();
+      if (task.habitId) adjustHabit(qc, task.habitId, -1);
+      onError(err);
+    } finally {
+      refreshTasks(qc);
     }
   }
 
   async function undoComplete(): Promise<void> {
     const live = todos.completeUndo;
     if (!live) return;
-    if (live.completionId === null) {
-      todos.markWantUndo();
-      return;
-    }
-    await client.uncompleteTask(live.taskId, { completionId: live.completionId });
-    todos.finishUndo();
-    await invalidate();
+    todos.dismissUndo();
+    await live.undo();
   }
 
-  async function setPriority(task: Task, priority: TaskPriority): Promise<void> {
+  function postponeOverdue(tasks: Task[], timeZone: string): void {
+    const today = todayYmd(timeZone);
+    for (const task of tasks) {
+      const dueAt = overdueDueAtForToday(task, today, timeZone);
+      if (dueAt !== null) patch.mutate({ id: task.id, input: { dueAt } });
+    }
+  }
+
+  function setPriority(task: Task, priority: TaskPriority): void {
     if (task.priority === priority) return;
-    await patch.mutateAsync({ id: task.id, input: { priority } });
+    patch.mutate({ id: task.id, input: { priority } });
   }
 
   async function setStatus(task: Task, status: 'todo' | 'doing'): Promise<void> {
+    if (task.status === status) return;
     if (task.status === 'done') {
-      const completionId = todos.lastCompletionId[task.id] ?? task.completionId ?? undefined;
-      if (completionId === undefined) return;
-      await client.uncompleteTask(task.id, { completionId });
-      if (status === 'doing') await client.patchTask(task.id, { status: 'doing' });
-      await invalidate();
+      const opening = todos.completeUndo?.taskId === task.id ? undoComplete() : reopen(task);
+      if (status === 'todo') return opening;
+      // Show the destination column while uncomplete is obtaining the server row.
+      await writes
+        .write(task, { status }, async (row) => {
+          if (row.status === 'done') return row;
+          return client.patchTask(row.id, { status });
+        })
+        .catch(onError);
+      refreshTasks(qc);
       return;
     }
-    if (task.status === status) return;
-    await patch.mutateAsync({ id: task.id, input: { status } });
+    patch.mutate({ id: task.id, input: { status } });
   }
 
   return {
@@ -284,7 +333,9 @@ export function useTodoActions() {
     reorderLists,
     createTag,
     complete,
+    checkIn,
     undoComplete,
+    postponeOverdue,
     setPriority,
     setStatus,
     invalidate,

@@ -132,17 +132,7 @@ export function ThreadTasks({
 
   async function toggle(task: Task): Promise<void> {
     setError(null);
-    try {
-      if (task.status === 'done') {
-        await actions.setStatus(task, 'todo');
-      } else {
-        await actions.complete(task);
-      }
-    } catch (err) {
-      setError(humanError(err));
-    } finally {
-      onRefresh();
-    }
+    await actions.complete(task);
   }
 
   async function createTask(title: string, estimateMinutes: number | null): Promise<void> {

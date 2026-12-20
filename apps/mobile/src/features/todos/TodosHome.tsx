@@ -87,7 +87,7 @@ const TodosHomeContent = observer(function TodosHomeContent() {
         </Banner>
       ) : null}
       <TaskList
-        key={`${s.listId}:${s.listEpoch}`}
+        key={s.listId}
         listId={s.listId}
         empty={emptyCopy(s.listId)}
         createListId={isSmartList(s.listId) ? undefined : s.listId}
@@ -102,7 +102,7 @@ const TodosHomeContent = observer(function TodosHomeContent() {
         view={s.view}
         onViewChange={(view: TaskListView) => s.setView(view)}
         onOpenTask={(task: Task) => openTask(task.id)}
-        onPostponeOverdue={() => void s.postponeOverdue()}
+        onPostponeOverdue={() => void s.postponeOverdue(list.items)}
         onOverdueCount={(count: number) => s.setOverdueCount(count)}
       />
       <ListDrawer />
@@ -175,7 +175,7 @@ const TodosHomeContent = observer(function TodosHomeContent() {
             label={copy.today.postponeAll}
             onPress={() => {
               s.closeMore();
-              void s.postponeOverdue();
+              void s.postponeOverdue(list.items);
             }}
           />
         ) : null}

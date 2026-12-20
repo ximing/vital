@@ -365,6 +365,23 @@ describe('reports workspace', () => {
     expect(main.textContent).toContain(t.reports.carried);
   });
 
+  it('checks a carried task while saving and restores it after a rejection', async () => {
+    let reject!: (err: Error) => void;
+    vi.mocked(client.completeTask).mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    renderAt('/reports/r-daily');
+    const box = await screen.findByRole('checkbox', { name: t.reports.complete });
+    await userEvent.setup().click(box);
+    expect(box).toHaveAttribute('aria-checked', 'true');
+    reject(new Error('保存失败'));
+    await waitFor(() => expect(box).toHaveAttribute('aria-checked', 'false'));
+    expect(client.patchReport).not.toHaveBeenCalled();
+  });
+
   it('toggles a carried task via complete, not a markdown patch', async () => {
     vi.mocked(client.completeTask).mockResolvedValue({
       task: {

@@ -16,7 +16,12 @@ import { humanError, isNetworkError } from '../../lib/errors';
 import { isOverdue } from '../../lib/format';
 import { createCoalescedRunner } from '../../lib/coalesce';
 import { pullSync, subscribeSnapshot, subscribeSync } from '../../lib/sync';
-import { subscribeTaskMutations } from '../../lib/task-mutations';
+import {
+  patchTask,
+  subscribeTaskChanges,
+  subscribeTaskMutations,
+  taskWrites,
+} from '../../lib/task-mutations';
 import { AuthService } from '../../services/auth.service';
 import { toggleComplete } from '../todos/complete';
 import { habitProgress, habitTodayTask, postponeDueAt } from './model';
@@ -40,7 +45,10 @@ export class TodayService extends Service {
   clock = new Date();
 
   private hasData = false;
-  /** Bumped on a local habit write so an older reload cannot roll the lane back. */
+  /** An older dashboard refresh must not replace a local task edit or habit check-in. */
+  private taskRevision = 0;
+  private pendingTicks = 0;
+  private unsubChanges: (() => void) | null = null;
   private habitsRevision = 0;
   private readonly runLoad = createCoalescedRunner();
   private unsubSync: (() => void) | null = null;
@@ -88,6 +96,9 @@ export class TodayService extends Service {
       });
     }
     if (!this.unsubTasks) {
+      this.unsubChanges = subscribeTaskChanges((next) => {
+        if (this.dashboard?.tasks.some((task) => task.id === next.id)) this.applyTask(next);
+      });
       this.unsubTasks = subscribeTaskMutations(() => {
         void this.load(false);
       });
@@ -99,6 +110,8 @@ export class TodayService extends Service {
     this.unsubSync = null;
     this.unsubSnapshot?.();
     this.unsubSnapshot = null;
+    this.unsubChanges?.();
+    this.unsubChanges = null;
     this.unsubTasks?.();
     this.unsubTasks = null;
     if (this.syncTimer) {
@@ -144,6 +157,7 @@ export class TodayService extends Service {
   async load(isRefresh = false): Promise<void> {
     const refresh = isRefresh;
     await this.runLoad(async () => {
+      const taskRevision = this.taskRevision;
       const habitsRevision = this.habitsRevision;
       if (refresh) this.refreshing = true;
       else if (!this.hasData) this.loading = true;
@@ -156,9 +170,14 @@ export class TodayService extends Service {
           client.listAgentActions({ days: 7 }),
           client.listTasks({ listId: 'smart:upcoming', limit: 100 }).catch(() => null),
         ]);
-        this.dashboard = nextDashboard;
+        if (taskRevision === this.taskRevision || !this.dashboard) {
+          this.dashboard = {
+            ...nextDashboard,
+            tasks: nextDashboard.tasks.map((task) => taskWrites.current(task)),
+          };
+        }
         if (upcoming) this.upcomingTasks = upcoming.items;
-        if (habitsRevision === this.habitsRevision) this.habits = nextHabits;
+        if (!this.pendingTicks && habitsRevision === this.habitsRevision) this.habits = nextHabits;
         this.lists = listRes.items;
         this.tags = tagRes.items;
         this.proposals = actions.filter((item) => item.feedback === 'pending');
@@ -188,6 +207,7 @@ export class TodayService extends Service {
   applyTask(next: Task): void {
     const prev = this.dashboard;
     if (!prev) return;
+    this.taskRevision += 1;
     const idx = prev.tasks.findIndex((row) => row.id === next.id);
     const tasks = idx < 0 ? [next, ...prev.tasks] : prev.tasks.map((row, i) => (i === idx ? next : row));
     this.dashboard = { ...prev, tasks };
@@ -205,39 +225,42 @@ export class TodayService extends Service {
   async tickHabit(habit: Habit): Promise<void> {
     if (habitProgress(habit).complete) return;
     const open = habitTodayTask(this.dashboard?.tasks ?? [], habit.id);
-    if (open !== null) {
-      this.noteHabitTick(habit.id);
-      const ok = await this.completeTask(open, { reload: false });
-      if (!ok) {
-        this.noteHabitTick(habit.id, -1);
-        return;
+    this.pendingTicks += 1;
+    try {
+      if (open) {
+        if (!(await this.completeTask(open))) return;
+      } else {
+        this.noteHabitTick(habit.id);
+        this.replaceHabit(await client.tickHabit(habit.id));
       }
-    } else {
-      try {
-        const next = await client.tickHabit(habit.id);
-        this.replaceHabit(next);
-      } catch (err) {
-        toast(humanError(err));
-        return;
-      }
+    } catch (err) {
+      if (!open) this.noteHabitTick(habit.id, -1);
+      toast(humanError(err));
+      return;
+    } finally {
+      this.pendingTicks -= 1;
+      this.habitsRevision += 1;
     }
-    // The ring spinner awaits this method. A today reload must not keep it spinning
-    // after the check-in has already succeeded, and must not drive the pull-to-refresh indicator.
-    void this.load(false);
+    // Task completion already schedules a background reload through subscribeTaskMutations.
+    if (!open || !this.unsubTasks) void this.load(false);
   }
 
-  async completeTask(task: Task, opts?: { reload?: boolean }): Promise<boolean> {
-    let ok = false;
-    await toggleComplete(
+  completeTask(task: Task): Promise<boolean> {
+    // The callback also receives the toast undo and any rollback. Count only
+    // transitions, so the server acknowledgement cannot tick the ring twice.
+    let counted = task.status === 'done';
+    return toggleComplete(
       task,
       (next) => {
-        this.applyTask(next);
-        ok = true;
+        const done = next.status === 'done';
+        if (task.habitId && done !== counted) this.noteHabitTick(task.habitId, done ? 1 : -1);
+        counted = done;
+        if (!this.unsubChanges || !this.dashboard?.tasks.some((row) => row.id === next.id)) {
+          this.applyTask(next);
+        }
       },
       { user: this.auth.user, refreshUser: (next) => this.auth.refreshUser(next) },
     );
-    if (ok && opts?.reload !== false) await this.refresh();
-    return ok;
   }
 
   /** Move the lane immediately. A later reload replaces this with the server count. */
@@ -262,7 +285,7 @@ export class TodayService extends Service {
         overdue.map((task) => {
           const dueAt = postponeDueAt(task, tz);
           if (dueAt === null) return Promise.resolve();
-          return client.patchTask(task.id, { dueAt }).then((next) => this.applyTask(next));
+          return patchTask(task, { dueAt }, (next) => this.applyTask(next));
         }),
       );
     });

@@ -83,7 +83,7 @@ export function useTodosKeyboard(opts: {
       if (isTypingTarget(event.target)) return;
 
       const undo = todos.completeUndo;
-      const toastLive = undo !== null && !undo.wantUndo;
+      const toastLive = undo !== null;
 
       if (event.key === 'n') {
         event.preventDefault();

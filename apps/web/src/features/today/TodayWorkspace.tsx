@@ -1,8 +1,7 @@
-import { llmReady, type Habit, type Task } from '@vital/dto';
+import { llmReady, type Task } from '@vital/dto';
 import { bindServices, useService } from '@rabjs/react';
 import type { FC } from 'react';
 import { Link } from 'react-router';
-import { client } from '@/api/client';
 import { t } from '@/copy';
 import { humanError } from '@/lib/errors';
 import { AuthService } from '@/services/auth.service';
@@ -81,7 +80,6 @@ function TodayWorkspaceContent() {
   const selectedId = todos.selectedId;
   const detailOpen = todos.detailOpen;
   const completingIds = todos.completingIds;
-  const completeUndo = todos.completeUndo;
   const now = page.now;
 
   const dashboard = todayQuery.data;
@@ -92,11 +90,10 @@ function TodayWorkspaceContent() {
   const inbox = inboxList(lists);
   const inboxId = inbox?.id ?? '';
 
-  const showId = completeUndo?.wantUndo ? completeUndo.taskId : null;
   const tasks = applyOptimisticComplete(
     tasksQuery.data ?? dashboard?.tasks ?? [],
     new Set(completingIds),
-    showId,
+    null,
   );
 
   const selected = tasks.find((task) => task.id === selectedId);
@@ -104,22 +101,6 @@ function TodayWorkspaceContent() {
 
   const intent = llmReady(user?.llm, 'task.parse');
   const agentReady = llmReady(user?.llm, 'agent.headline');
-
-  async function handleComplete(task: Task) {
-    try {
-      await actions.complete(task);
-    } finally {
-      await page.refresh();
-    }
-  }
-
-  async function handleCheckIn(habit: Habit) {
-    try {
-      await client.tickHabit(habit.id);
-    } finally {
-      await page.refresh();
-    }
-  }
 
   const persistedTasksQuery = useTasksQuery(detailTask?.listId ?? '', detailTask !== undefined);
   const subtasks = (persistedTasksQuery.data ?? tasks).filter(
@@ -138,15 +119,13 @@ function TodayWorkspaceContent() {
   useTodosKeyboard({
     visibleIds,
     selected,
-    onComplete: (task) => void handleComplete(task),
-    onUndo: () => void actions.undoComplete().then(() => page.refresh()),
+    onComplete: (task) => void actions.complete(task),
+    onUndo: () => void actions.undoComplete(),
     onPriority: (task, priority) => {
-      void actions.setPriority(task, priority).then(() => page.refresh());
+      void actions.setPriority(task, priority);
     },
     onPin: (task) => {
-      void actions.patch
-        .mutateAsync({ id: task.id, input: { pinned: !task.pinned } })
-        .then(() => page.refresh());
+      actions.patch.mutate({ id: task.id, input: { pinned: !task.pinned } });
     },
   });
 
@@ -235,7 +214,7 @@ function TodayWorkspaceContent() {
                     </p>
                     <button
                       type="button"
-                      onClick={() => page.postponeOverdue(overdueTasks)}
+                      onClick={() => actions.postponeOverdue(overdueTasks, timeZone)}
                       className="inline-flex h-7 shrink-0 items-center rounded-full border border-due px-3 text-[length:var(--text-caption)] font-semibold text-due transition-[color,background-color] duration-[var(--ease-out)] hover:bg-due hover:text-on-accent"
                     >
                       {t.today.postponeAll}
@@ -250,10 +229,10 @@ function TodayWorkspaceContent() {
                     tags={tags}
                     lists={lists}
                     timeZone={timeZone}
-                    onComplete={(task) => handleComplete(task)}
-                    onCheckIn={(habit) => handleCheckIn(habit)}
+                    onComplete={actions.complete}
+                    onCheckIn={actions.checkIn}
                     onReorder={(input) => actions.reorder.mutate(input)}
-                    onPostpone={(overdue) => page.postponeOverdue(overdue)}
+                    onPostpone={(overdue) => actions.postponeOverdue(overdue, timeZone)}
                   />
 
                   <QuickAdd
@@ -290,11 +269,9 @@ function TodayWorkspaceContent() {
             decomposeAction={decomposeAction}
             draftAction={draftAction}
             timeZone={timeZone}
-            onPatch={(input) =>
-              actions.patch.mutateAsync({ id: detailTask.id, input }).then(() => page.refresh())
-            }
-            onComplete={(task: Task) => void handleComplete(task)}
-            onDelete={() => actions.remove.mutate(detailTask.id, { onSettled: () => void page.refresh() })}
+            onPatch={(input) => actions.patch.mutateAsync({ id: detailTask.id, input })}
+            onComplete={(task: Task) => void actions.complete(task)}
+            onDelete={() => actions.remove.mutate(detailTask.id)}
             onAddSubtask={(name) => {
               void actions.create
                 .mutateAsync({
@@ -310,7 +287,7 @@ function TodayWorkspaceContent() {
         </div>
       ) : null}
 
-      <UndoToast onUndo={() => void actions.undoComplete().then(() => page.refresh())} />
+      <UndoToast onUndo={() => void actions.undoComplete()} />
     </div>
   );
 }

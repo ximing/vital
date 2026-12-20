@@ -1,4 +1,6 @@
-import type { Report, ReportEmbeds, ReportType } from '@vital/dto';
+import type { QueryClient } from '@tanstack/react-query';
+import { updateEmbeds, updateReview } from '@vital/view-model';
+import type { Report, ReportEmbeds, ReportReview, ReportType } from '@vital/dto';
 import { extractNotes, replaceNotes } from '@vital/dto';
 import { Service } from '@rabjs/react';
 import { client } from '@/api/client';
@@ -308,26 +310,12 @@ export class ReportsPageService extends Service {
     }
   }
 
-  async toggleTask(taskId: string, liveType: ReportType): Promise<void> {
+  async toggleTask(taskId: string, liveType: ReportType, qc: QueryClient): Promise<void> {
     const embed = this.reportsUi.embeds.tasks[taskId];
     if (!embed || embed.deletedAt !== null) return;
-    try {
-      if (embed.status === 'done') {
-        const completionId = this.reportsUi.lastCompletionId[taskId];
-        if (completionId === undefined) return;
-        await client.uncompleteTask(taskId, { completionId });
-      } else {
-        const res = await client.completeTask(taskId);
-        this.reportsUi.setCompletionId(taskId, res.undo.completionId);
-      }
-      if (this.routeId !== '') {
-        const res = await this.loadEmbeds(this.routeId);
-        this.reportsUi.mergeEmbeds(res.embeds);
-      }
-      this.refreshStats(liveType, this.routeId);
-    } catch (err) {
-      this.patchLive((s) => ({ ...s, saveError: humanError(err) }));
-    }
+    const completionId = embed.status === 'done' ? this.reportsUi.lastCompletionId[taskId] : null;
+    if (completionId === undefined) return;
+    await this.toggleReviewTask({ taskId, completionId }, liveType, qc);
   }
 
   hydrateNotes(md: string, liveType: ReportType): void {
@@ -341,20 +329,33 @@ export class ReportsPageService extends Service {
   async toggleReviewTask(
     task: { taskId: string; completionId: string | null },
     liveType: ReportType,
+    qc: QueryClient,
   ): Promise<void> {
+    const { taskId, completionId: undoId } = task;
+    const ui = this.reportsUi;
+    if (ui.taskChanges.some((row) => row.taskId === taskId)) return;
+    const reportId = this.routeId;
+    const change = { taskId, undoId };
+    ui.taskChanges = [...ui.taskChanges, change];
     try {
-      if (task.completionId) {
-        await client.uncompleteTask(task.taskId, { completionId: task.completionId });
-      } else {
-        await client.completeTask(task.taskId);
-      }
-      if (this.routeId !== '') {
-        const res = await this.loadEmbeds(this.routeId);
-        this.reportsUi.mergeEmbeds(res.embeds);
-      }
-      this.refreshStats(liveType, this.routeId);
+      const saved = undoId
+        ? await client.uncompleteTask(taskId, { completionId: undoId })
+        : await client.completeTask(taskId).then((res) => {
+            ui.setCompletionId(taskId, res.undo.completionId);
+            return res.task.status === 'done'
+              ? { ...res.task, completionId: res.undo.completionId }
+              : res.task;
+          });
+      if (this.routeId === reportId) ui.setEmbeds(updateEmbeds(ui.embeds, { ...change, saved }));
+      qc.setQueryData<ReportReview>(
+        reportKeys.review(reportId),
+        (review) => review && updateReview(review, { ...change, saved }),
+      );
+      this.refreshStats(liveType, reportId);
     } catch (err) {
-      this.patchLive((s) => ({ ...s, saveError: humanError(err) }));
+      if (this.routeId === reportId) this.patchLive((s) => ({ ...s, saveError: humanError(err) }));
+    } finally {
+      ui.taskChanges = ui.taskChanges.filter((row) => row.taskId !== taskId);
     }
   }
 }

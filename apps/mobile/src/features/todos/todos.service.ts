@@ -1,10 +1,11 @@
 import { Service } from '@rabjs/react';
-import type { List, ListId } from '@vital/dto';
+import type { List, ListId, Task } from '@vital/dto';
 import { listIdSchema } from '@vital/dto';
 import { toast } from '../../components/toast';
 import { client } from '../../lib/api';
 import { subscribeSnapshot } from '../../lib/sync';
 import { humanError } from '../../lib/errors';
+import { patchTask } from '../../lib/task-mutations';
 import { isOverdue } from '../../lib/format';
 import { AuthService } from '../../services/auth.service';
 import { postponeDueAt } from '../today/model';
@@ -31,7 +32,6 @@ export class TodosService extends Service {
   listDraftName = '';
   listDraftBusy = false;
   error: string | null = null;
-  listEpoch = 0;
 
   private unsubSnapshot: (() => void) | null = null;
 
@@ -114,10 +114,6 @@ export class TodosService extends Service {
 
   setOverdueCount(count: number): void {
     this.overdueCount = count;
-  }
-
-  bumpList(): void {
-    this.listEpoch += 1;
   }
 
   openManage(list: List): void {
@@ -240,18 +236,16 @@ export class TodosService extends Service {
     }
   }
 
-  async postponeOverdue(): Promise<void> {
+  async postponeOverdue(items: Task[]): Promise<void> {
     try {
-      const page = await client.listTasks({ listId: this.listId });
-      const overdue = page.items.filter((task) => isOverdue(task));
+      const overdue = items.filter((task) => isOverdue(task));
       await Promise.all(
         overdue.map((task) => {
           const dueAt = postponeDueAt(task, this.tz);
           if (dueAt === null) return Promise.resolve();
-          return client.patchTask(task.id, { dueAt });
+          return patchTask(task, { dueAt });
         }),
       );
-      this.bumpList();
       await this.load();
     } catch (err) {
       this.error = humanError(err);

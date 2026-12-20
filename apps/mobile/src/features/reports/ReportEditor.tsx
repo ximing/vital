@@ -1,3 +1,4 @@
+import { updateEmbeds, updateReview } from '@vital/view-model';
 import { useCallback, useEffect, useMemo } from 'react';
 import {
   KeyboardAvoidingView,
@@ -64,8 +65,8 @@ const ReportEditorContent = observer(function ReportEditorContent({
 
   const report = s.report;
   const error = s.error;
-  const review = s.review;
-  const embeds = s.embeds;
+  const review = s.review && s.taskChanges.reduce(updateReview, s.review);
+  const embeds = s.embeds && s.taskChanges.reduce(updateEmbeds, s.embeds);
   const collapsed = s.collapsed;
   const session = useFormatSession();
 

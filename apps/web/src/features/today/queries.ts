@@ -11,25 +11,40 @@ import type {
   TodayDashboard,
 } from '@vital/dto';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { taskWrites } from '@/features/todos/queries';
 import { client } from '@/api/client';
 import { TODAY_HOME_STALE_MS, todayKeys } from './query-keys';
 
 export { todayKeys } from './query-keys';
 
 export function useTodayQuery() {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: todayKeys.dashboard,
     queryFn: (): Promise<TodayDashboard> => client.getToday(),
+    select: (data) => ({
+      ...data,
+      tasks: data.tasks
+        .map((task) => taskWrites(qc).current(task))
+        .filter((task) => !task.deletedAt),
+    }),
     staleTime: TODAY_HOME_STALE_MS,
   });
 }
 
 /** Aggregated drill-down for one thread (/today/threads/:id). */
 export function useOutcomeDetailQuery(id: string) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: todayKeys.detail(id),
     enabled: id !== '',
     queryFn: (): Promise<OutcomeDetail> => client.getOutcomeDetail(id),
+    select: (data) => ({
+      ...data,
+      tasks: data.tasks
+        .map((task) => taskWrites(qc).current(task))
+        .filter((task) => !task.deletedAt),
+    }),
   });
 }
 

@@ -4,6 +4,7 @@ import { toast } from '../../components/toast';
 import { client } from '../../lib/api';
 import { humanError } from '../../lib/errors';
 import { pullSync, subscribeSync } from '../../lib/sync';
+import { taskWrites } from '../../lib/task-mutations';
 import { toggleComplete } from '../todos/complete';
 
 const SYNC_DEBOUNCE_MS = 500;
@@ -254,7 +255,11 @@ export class ThreadDetailService extends Service {
     const run = (async () => {
       if (initial && !this.hasData) this.loading = true;
       try {
-        this.detail = await client.getOutcomeDetail(this.outcomeId);
+        const detail = await client.getOutcomeDetail(this.outcomeId);
+        this.detail = {
+          ...detail,
+          tasks: detail.tasks.map((row) => taskWrites.current(row, (next) => this.applyTask(next))),
+        };
         this.hasData = true;
         this.error = null;
       } catch (err) {
@@ -296,10 +301,6 @@ export class ThreadDetailService extends Service {
   }
 
   toggleTask(task: Task): void {
-    if (task.status === 'done') {
-      void this.runAction(() => client.patchTask(task.id, { status: 'todo' }).then(() => undefined));
-      return;
-    }
     void toggleComplete(task, (next) => this.applyTask(next)).then(() => this.load(false));
   }
 
