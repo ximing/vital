@@ -106,7 +106,7 @@ jobs:
         run: pnpm --filter @vital/mobile exec expo prebuild --platform android --clean
 
       - name: Build release APK
-        run: ./gradlew assembleRelease
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
         working-directory: apps/mobile/android
 
       - name: Upload APK artifact

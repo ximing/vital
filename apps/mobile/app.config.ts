@@ -3,6 +3,7 @@ import {
   type ConfigPlugin,
   withAppBuildGradle,
   withDangerousMod,
+  withGradleProperties,
   withProjectBuildGradle,
 } from '@expo/config-plugins';
 import fs from 'node:fs';
@@ -56,6 +57,17 @@ const withHuaweiPush: ConfigPlugin = (config) => {
     },
   ]);
 };
+
+// Release and local prebuilds ship arm64-v8a only. React Native applies this
+// as ndk.abiFilters, so x86 and armeabi-v7a native libs stay out of the APK.
+const withArm64Only: ConfigPlugin = (config) =>
+  withGradleProperties(config, (mod) => {
+    const key = 'reactNativeArchitectures';
+    const existing = mod.modResults.find((item) => item.type === 'property' && item.key === key);
+    if (existing && existing.type === 'property') existing.value = 'arm64-v8a';
+    else mod.modResults.push({ type: 'property', key, value: 'arm64-v8a' });
+    return mod;
+  });
 
 const withEnvReleaseSigning: ConfigPlugin = (config) => {
   return withAppBuildGradle(config, (mod) => {
@@ -118,6 +130,7 @@ const config: ExpoConfig = {
       },
     ],
     'expo-notifications',
+    withArm64Only as unknown as string,
     withEnvReleaseSigning as unknown as string,
     withHuaweiPush as unknown as string,
   ],
