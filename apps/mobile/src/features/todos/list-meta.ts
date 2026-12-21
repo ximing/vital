@@ -1,5 +1,12 @@
-import type { List, ListId } from '@vital/dto';
+import type { List, ListId, Task } from '@vital/dto';
 import { copy } from '../../lib/copy';
+import {
+  completedOnLocalDay,
+  isOverdue,
+  nestTasks,
+  type NestedTask,
+  type TaskSort,
+} from '../../lib/format';
 
 export type TaskListView = 'list' | 'board' | 'week';
 
@@ -65,4 +72,40 @@ export function emptyCopy(listId: string): string {
 
 export function isSmartList(listId: ListId | string): boolean {
   return String(listId).startsWith('smart:');
+}
+
+/** Split before nesting so a child can leave its parent's section independently. */
+export function taskListGroups(
+  rows: Task[],
+  listId: ListId,
+  scope: 'open' | 'done',
+  sort: TaskSort,
+  tz: string,
+  grouped: boolean,
+) {
+  const showDone = listId === 'smart:done' || scope === 'done';
+  const source = grouped ? rows.filter((task) => (task.status === 'done') === showDone) : rows;
+  const pinnedRoots: NestedTask[] = [];
+  const overdueRoots: NestedTask[] = [];
+  const restNested: NestedTask[] = [];
+  for (const node of nestTasks(source, sort)) {
+    if (grouped && node.task.pinned) pinnedRoots.push(node);
+    else if (grouped && isOverdue(node.task)) overdueRoots.push(node);
+    else restNested.push(node);
+  }
+  const done =
+    grouped && !showDone && isSmartList(listId)
+      ? rows.filter(
+          (task) =>
+            task.status === 'done' &&
+            (listId !== 'smart:today' || completedOnLocalDay(task.completedAt, tz)),
+        )
+      : [];
+  return {
+    pinnedRoots,
+    overdueRoots,
+    restNested,
+    doneRoots: nestTasks(done, sort),
+    doneCount: done.length,
+  };
 }

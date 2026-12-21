@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Check } from 'lucide-react-native';
 import type { Tag, Task } from '@vital/dto';
 import type { Theme } from '@vital/tokens';
 import { copy } from '../lib/copy';
@@ -7,29 +8,44 @@ import { isOverdue, localDateStamp } from '../lib/format';
 import { decodeEntities } from '../lib/html';
 import { dueMeta, recurrenceMeta, reminderMeta } from '../lib/schedule';
 import { useTheme } from '../theme/use-theme';
+import { Icon } from '../ui/icon';
 import { PriorityMark } from '../features/todos/priority';
 
 export function TaskCheckbox({
   task,
+  finishing = false,
   onToggle,
 }: {
   task: Task;
+  finishing?: boolean;
   onToggle: (task: Task) => void;
 }) {
   const t = useTheme();
   const styles = useMemo(() => createStyles(t), [t]);
-  const done = task.status === 'done';
+  const done = finishing || task.status === 'done';
+  const disabled = finishing || task.status === 'canceled';
   const overdue = isOverdue(task);
   return (
     <Pressable
       accessibilityRole="checkbox"
-      accessibilityState={{ checked: done }}
+      accessibilityState={{ checked: done, disabled }}
       accessibilityLabel={task.title}
-      hitSlop={t.space[2]}
+      accessibilityHint={done ? copy.todos.markUndone : copy.todos.markDone}
+      disabled={disabled}
+      hitSlop={(t.hit - t.space[6]) / 2}
       onPress={() => onToggle(task)}
-      style={[styles.check, done && styles.checkDone, overdue && !done && styles.checkOverdue]}
+      style={({ pressed }) => [
+        styles.check,
+        overdue && styles.checkOverdue,
+        (done || pressed) && styles.checkDone,
+        pressed && styles.checkPressed,
+      ]}
     >
-      {done ? <Text style={styles.checkMark}>✓</Text> : null}
+      {({ pressed }) =>
+        done || pressed ? (
+          <Icon icon={Check} size={16} strokeWidth={3} color={t.fgOnAccent} />
+        ) : null
+      }
     </Pressable>
   );
 }
@@ -42,6 +58,7 @@ export function TaskCheckbox({
 export function TaskRow({
   task,
   indent = false,
+  finishing = false,
   tags = [],
   listName,
   onToggle,
@@ -50,6 +67,7 @@ export function TaskRow({
 }: {
   task: Task;
   indent?: boolean;
+  finishing?: boolean;
   tags?: Tag[];
   listName?: string;
   onToggle: (task: Task) => void;
@@ -58,7 +76,7 @@ export function TaskRow({
 }) {
   const t = useTheme();
   const styles = useMemo(() => createStyles(t), [t]);
-  const done = task.status === 'done';
+  const done = finishing || task.status === 'done';
   const overdue = isOverdue(task);
   const due = dueMeta(task, task.timezone);
   const reminder = reminderMeta(task, task.timezone);
@@ -89,16 +107,18 @@ export function TaskRow({
   })();
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={task.title}
-      onPress={() => onPress(task)}
-      onLongPress={onLongPress ? () => onLongPress(task) : undefined}
-      delayLongPress={320}
-      style={({ pressed }) => [styles.row, indent && styles.indent, pressed && styles.pressed]}
-    >
-      <TaskCheckbox task={task} onToggle={onToggle} />
-      <View style={styles.body}>
+    <View style={[styles.row, indent && styles.indent, finishing && styles.finishing]}>
+      <TaskCheckbox task={task} finishing={finishing} onToggle={onToggle} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={task.title}
+        disabled={finishing}
+        hitSlop={{ top: t.space[3], bottom: t.space[3] }}
+        onPress={() => onPress(task)}
+        onLongPress={onLongPress ? () => onLongPress(task) : undefined}
+        delayLongPress={320}
+        style={({ pressed }) => [styles.body, pressed && styles.pressed]}
+      >
         <View style={styles.titleRow}>
           <PriorityMark priority={task.priority} theme={t} size={14} />
           <Text style={[styles.title, done && styles.titleDone]} numberOfLines={2}>
@@ -110,9 +130,17 @@ export function TaskRow({
             {note}
           </Text>
         ) : null}
-        {due || reminder || repeat || listName || task.calendarKey || task.agentScheduled || namedTags.length > 0 ? (
+        {due ||
+        reminder ||
+        repeat ||
+        listName ||
+        task.calendarKey ||
+        task.agentScheduled ||
+        namedTags.length > 0 ? (
           <View style={styles.meta}>
-            {task.calendarKey ? <Text style={styles.metaText}>{copy.todos.fromCalendar}</Text> : null}
+            {task.calendarKey ? (
+              <Text style={styles.metaText}>{copy.todos.fromCalendar}</Text>
+            ) : null}
             {!task.calendarKey && task.agentScheduled ? (
               <Text style={styles.metaText}>{copy.todos.agentScheduled}</Text>
             ) : null}
@@ -128,8 +156,8 @@ export function TaskRow({
             {extraTags > 0 ? <Text style={styles.metaText}>+{extraTags}</Text> : null}
           </View>
         ) : null}
-      </View>
-    </Pressable>
+      </Pressable>
+    </View>
   );
 }
 
@@ -139,10 +167,11 @@ const createStyles = (t: Theme) =>
       flexDirection: 'row',
       alignItems: 'flex-start',
       gap: t.space[3],
-      paddingHorizontal: t.space[4],
+      paddingLeft: t.space[4],
       paddingVertical: t.space[3],
     },
     indent: { paddingLeft: t.space[10] },
+    finishing: { backgroundColor: t.bgAccentSubtle },
     pressed: { opacity: 0.7 },
     check: {
       width: t.space[6],
@@ -159,8 +188,13 @@ const createStyles = (t: Theme) =>
       borderColor: t.statusDone,
     },
     checkOverdue: { borderColor: t.statusOverdue },
-    checkMark: { color: t.fgOnAccent, fontSize: t.type.meta.fontSize, fontWeight: '700' },
-    body: { flex: 1, minWidth: 0, gap: t.space[1] },
+    checkPressed: { transform: [{ scale: 0.86 }] },
+    body: {
+      flex: 1,
+      minWidth: 0,
+      gap: t.space[1],
+      paddingRight: t.space[4],
+    },
     titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     title: {
       flex: 1,

@@ -110,6 +110,15 @@ export function completedOnLocalDay(
   return localDateStamp(timeZone, new Date(completedAt)) === localDateStamp(timeZone, now);
 }
 
+/** Mirror smart:today after a local edit, including a repeating task rolling forward. */
+export function isOpenToday(task: Task, timeZone: string, today: string): boolean {
+  if (task.deletedAt !== null || (task.status !== 'todo' && task.status !== 'doing')) return false;
+  return (
+    (task.dueAt !== null && localDateStamp(timeZone, new Date(task.dueAt)) <= today) ||
+    (task.startAt !== null && localDateStamp(timeZone, new Date(task.startAt)) === today)
+  );
+}
+
 function zoneOffsetMs(at: Date, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,

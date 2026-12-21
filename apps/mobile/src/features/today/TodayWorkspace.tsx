@@ -10,8 +10,9 @@ import { SearchIconButton } from '../../components/SearchIconButton';
 import { SectionHead } from '../../components/SectionHead';
 import { SkeletonBox, SkeletonRows } from '../../components/Skeleton';
 import { useFocusReload } from '../../hooks/use-focus-reload';
+import { useTaskCompletionFeedback } from '../../hooks/use-task-completion-feedback';
 import { copy } from '../../lib/copy';
-import { isOverdue, startOfLocalDayIso } from '../../lib/format';
+import { isOpenToday, isOverdue, localDateStamp, startOfLocalDayIso } from '../../lib/format';
 import { useTheme } from '../../theme/use-theme';
 import { rnShadow } from '../../ui/card';
 import { NewTaskBar } from '../todos/NewTaskBar';
@@ -40,11 +41,13 @@ const TodayWorkspaceContent = observer(function TodayWorkspaceContent() {
   const tz = s.auth.user?.timezone ?? 'UTC';
   const dashboard = s.dashboard;
   const outcomes = dashboard?.outcomes ?? [];
-  const tasks = dashboard?.tasks.filter((task) => !task.deletedAt) ?? [];
+  const today = localDateStamp(tz);
+  const tasks = dashboard?.tasks.filter((task) => isOpenToday(task, tz, today)) ?? [];
+  const regularTasks = tasks.filter((task) => task.habitId === null);
+  const feedback = useTaskCompletionFeedback(regularTasks, (task) => void s.completeTask(task));
   const habits = s.activeHabits;
   const inboxId = s.inboxId;
   const agentReady = llmReady(s.auth.user?.llm, 'agent.headline');
-  const openCount = tasks.filter((task) => task.status !== 'done' && task.status !== 'canceled').length;
   const overdueTasks = tasks.filter((task) => isOverdue(task));
   const dateLabel = new Intl.DateTimeFormat('zh-CN', {
     month: 'long',
@@ -66,7 +69,9 @@ const TodayWorkspaceContent = observer(function TodayWorkspaceContent() {
     layout: dashboard?.layout ?? null,
   });
   usePublishTodayContext(briefing.weather, briefing.meetings);
-  const regularTasks = tasks.filter((task) => task.deletedAt === null && task.habitId === null);
+  const recommendations = dashboard?.now.recommendations.filter((item) =>
+    regularTasks.some((task) => task.id === item.taskId),
+  );
 
   if (s.loading && dashboard === null) {
     return (
@@ -120,8 +125,13 @@ const TodayWorkspaceContent = observer(function TodayWorkspaceContent() {
         />
         <EnergyLogPad timeZone={tz} />
         {dashboard ? <PulseStrip pulse={dashboard.pulse} /> : null}
-        {dashboard ? (
-          <NowCard now={dashboard.now} outcomes={outcomes} timeZone={tz} briefing={briefing} />
+        {dashboard && recommendations ? (
+          <NowCard
+            now={{ ...dashboard.now, recommendations }}
+            outcomes={outcomes}
+            timeZone={tz}
+            briefing={briefing}
+          />
         ) : null}
         {!agentReady ? <LlmSetupBanner /> : null}
         {s.offline || s.error ? (
@@ -147,14 +157,15 @@ const TodayWorkspaceContent = observer(function TodayWorkspaceContent() {
         />
 
         <View style={styles.block}>
-          <SectionHead title={copy.today.tasksSection} count={openCount} />
-          {regularTasks.length > 0 ? (
+          <SectionHead title={copy.today.tasksSection} count={regularTasks.length} />
+          {feedback.rows.length > 0 ? (
             <View style={[styles.taskCard, rnShadow(t)]}>
               <TodayTaskList
-                tasks={tasks}
+                tasks={feedback.rows}
+                finishing={feedback.finishing}
                 tags={s.tags}
                 lists={s.lists}
-                onComplete={(task) => void s.completeTask(task)}
+                onComplete={feedback.toggle}
               />
             </View>
           ) : (

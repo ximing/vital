@@ -13,19 +13,20 @@ import { TaskListService } from '../todos/task-list.service';
  */
 export const TodayTaskList = observer(function TodayTaskList({
   tasks,
+  finishing,
   tags,
   lists,
   onComplete,
 }: {
   tasks: Task[];
+  finishing: ReadonlySet<string>;
   tags: Tag[];
   lists: List[];
   onComplete: (task: Task) => void;
 }) {
   const openTask = useOpenTask();
   const sort = useService(TaskListService).taskSort;
-  const live = tasks.filter((task) => task.deletedAt === null && task.habitId === null);
-  const nested = nestTasks(live, sort);
+  const nested = nestTasks(tasks, sort);
 
   function listNameOf(task: Task): string | undefined {
     const found = lists.find((row) => row.id === task.listId);
@@ -39,6 +40,7 @@ export const TodayTaskList = observer(function TodayTaskList({
         <View key={node.task.id}>
           <TaskRow
             task={node.task}
+            finishing={finishing.has(node.task.id)}
             tags={tags}
             listName={listNameOf(node.task)}
             onToggle={onComplete}
@@ -48,6 +50,7 @@ export const TodayTaskList = observer(function TodayTaskList({
             <TaskRow
               key={child.id}
               task={child}
+              finishing={finishing.has(child.id)}
               indent
               tags={tags}
               listName={listNameOf(child)}

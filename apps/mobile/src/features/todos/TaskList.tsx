@@ -23,16 +23,11 @@ import type { ListId, Task, TaskPriority } from '@vital/dto';
 import type { Theme } from '@vital/tokens';
 import { Icon } from '../../ui/icon';
 import { copy } from '../../lib/copy';
-import {
-  completedOnLocalDay,
-  isOverdue,
-  localDateStamp,
-  nestTasks,
-  zonedLocalMidnightIso,
-} from '../../lib/format';
+import { isOpenToday, localDateStamp, zonedLocalMidnightIso } from '../../lib/format';
 import { addDaysYmd, weekDays, weekdayOfYmd } from '../../lib/calendar-grid';
 import { scheduleDayPatch } from '../../lib/schedule';
 import { useFocusReload } from '../../hooks/use-focus-reload';
+import { useTaskCompletionFeedback } from '../../hooks/use-task-completion-feedback';
 import { useTheme } from '../../theme/use-theme';
 import { Banner } from '../../components/Banner';
 import { EmptyState } from '../../components/EmptyState';
@@ -41,13 +36,12 @@ import { PickerOption, PickerSheet } from '../../components/PickerSheet';
 import { SectionHead } from '../../components/SectionHead';
 import { TaskRow } from '../../components/TaskRow';
 import { useOpenTask } from '../../components/TaskSheetHost';
-import { toggleComplete } from './complete';
 import { smartListIdOf } from './compose-task';
+import { taskListGroups, type TaskListView } from './list-meta';
 import { NewTaskBar } from './NewTaskBar';
 import { TaskListService } from './task-list.service';
 
 export type { TaskListView } from './list-meta';
-import type { TaskListView } from './list-meta';
 
 const PRIORITIES: TaskPriority[] = [0, 1, 2, 3];
 
@@ -104,7 +98,6 @@ function TaskListContent({
   const weekAnchor = s.weekAnchor || localDateStamp(tz);
   const selectedDay = s.selectedDay || localDateStamp(tz);
   const instances = s.instances;
-  const auth = s.auth;
 
   useEffect(() => {
     s.attach(listId, createFromInbox);
@@ -127,58 +120,28 @@ function TaskListContent({
   const scope = s.scope;
   const showScopeTabs = !isSmart && view === 'list';
   const doneScope = showScopeTabs && scope === 'done';
-  const live = useMemo(
+  const visible = useMemo(
     () =>
       items.filter(
         (row) =>
           row.deletedAt === null &&
+          row.status !== 'canceled' &&
           (!isDoneList || row.status === 'done') &&
+          (!isTodayList || row.status === 'done' || isOpenToday(row, tz, today)) &&
           (isSmart ||
             row.listId === listId ||
             lists.some((list) => list.id === row.listId && list.parentId === listId)),
       ),
-    [items, isDoneList, isSmart, listId, lists],
+    [items, isDoneList, isTodayList, tz, today, isSmart, listId, lists],
   );
-  const nested = useMemo(() => {
-    const source = isTodayList ? live.filter((row) => row.status !== 'done') : live;
-    return nestTasks(source, s.taskSort);
-  }, [live, isTodayList, s.taskSort]);
-  const doneNested = useMemo(() => {
-    if (!isTodayList) return [];
-    const done = items.filter(
-      (row) =>
-        row.deletedAt === null &&
-        row.status === 'done' &&
-        completedOnLocalDay(row.completedAt, tz),
-    );
-    return nestTasks(done, s.taskSort);
-  }, [items, isTodayList, s.taskSort, tz]);
-  const pinnedRoots = grouped
-    ? nested.filter((row) => {
-        if (!row.task.pinned) return false;
-        return doneScope ? row.task.status === 'done' : row.task.status !== 'done';
-      })
-    : [];
-  const overdueRoots =
-    grouped && !doneScope
-      ? nested.filter(
-          (row) => !row.task.pinned && row.task.status !== 'done' && isOverdue(row.task),
-        )
-      : [];
-  const doneRoots = isTodayList
-    ? doneNested
-    : grouped && !isDoneList && !showScopeTabs
-      ? nested.filter((row) => row.task.status === 'done')
-      : [];
-  const restNested = grouped
-    ? nested.filter((row) => {
-        if (doneScope) return row.task.status === 'done' && !row.task.pinned;
-        if (row.task.status === 'done') return isDoneList;
-        if (row.task.pinned) return false;
-        if (isOverdue(row.task)) return false;
-        return true;
-      })
-    : nested;
+  const { rows: live, finishing, toggle } = useTaskCompletionFeedback(
+    visible,
+    (task) => void s.toggleTask(task),
+  );
+  const { pinnedRoots, overdueRoots, restNested, doneRoots, doneCount } = useMemo(
+    () => taskListGroups(live, listId, scope, s.taskSort, tz, grouped),
+    [live, listId, scope, s.taskSort, tz, grouped],
+  );
   const childLists = useMemo(
     () =>
       lists
@@ -238,21 +201,12 @@ function TaskListContent({
     if (next === 'week') void s.loadWeek();
   }
 
-  function toggle(task: Task): void {
-    void toggleComplete(
-      task,
-      (next) => {
-        if (s.listId === listId && !s.items.some((row) => row.id === next.id)) s.prepend(next);
-      },
-      { user: auth.user, refreshUser: auth.refreshUser },
-    );
-  }
-
   function renderRow(task: Task, indent = false) {
     return (
       <TaskRow
         task={task}
         indent={indent}
+        finishing={finishing.has(task.id)}
         tags={tags}
         listName={listNameOf(task)}
         onToggle={toggle}
@@ -262,7 +216,7 @@ function TaskListContent({
     );
   }
 
-  function renderNode(node: (typeof nested)[number]) {
+  function renderNode(node: (typeof restNested)[number]) {
     return (
       <View key={node.task.id}>
         {renderRow(node.task)}
@@ -533,7 +487,7 @@ function TaskListContent({
                 <View>
                   <SectionHead
                     title={copy.todos.doneGroup}
-                    count={doneRoots.length}
+                    count={doneCount}
                     collapsible
                     collapsed={!doneOpen}
                     onToggle={() => s.toggleDoneOpen()}

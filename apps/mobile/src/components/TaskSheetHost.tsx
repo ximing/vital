@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Keyboard, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
 import { BottomSheet } from './BottomSheet';
+import { ToastHost } from './ToastHost';
 import { parseVitalPushUrl } from '../lib/push-link';
 import { TaskSheet } from '../features/todos/TaskSheet';
 
@@ -68,14 +69,17 @@ export function TaskSheetHost({ children }: { children: ReactNode }) {
       <BottomSheet visible={openTaskId !== null} onClose={closeSheet}>
         {({ full, onClose }) =>
           openTaskId ? (
-            <TaskSheet
-              key={openTaskId}
-              taskId={openTaskId}
-              full={full}
-              onClose={onClose}
-              onOpenTask={openTask}
-              registerFlush={registerFlush}
-            />
+            <>
+              <TaskSheet
+                key={openTaskId}
+                taskId={openTaskId}
+                full={full}
+                onClose={onClose}
+                onOpenTask={openTask}
+                registerFlush={registerFlush}
+              />
+              <ToastHost inSheet />
+            </>
           ) : null
         }
       </BottomSheet>

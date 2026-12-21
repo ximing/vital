@@ -1,4 +1,4 @@
-import { Service } from '@rabjs/react';
+import { raw, Service } from '@rabjs/react';
 import { mergeTasksIntoList } from '@vital/api-client';
 import type { CalendarInstance, List, ListId, Tag, Task } from '@vital/dto';
 import { client } from '../../lib/api';
@@ -19,6 +19,7 @@ import { addDaysYmd, weekDays } from '../../lib/calendar-grid';
 import { pullSync, subscribeSnapshot, subscribeSync } from '../../lib/sync';
 import { patchTask, subscribeTaskChanges, taskWrites } from '../../lib/task-mutations';
 import { AuthService } from '../../services/auth.service';
+import { toggleComplete } from './complete';
 import { type TaskListView } from './list-meta';
 
 export class TaskListService extends Service {
@@ -38,7 +39,7 @@ export class TaskListService extends Service {
   selectedDay = '';
   instances: CalendarInstance[] = [];
   primed = false;
-  doneOpen = true;
+  doneOpen = false;
   scope: 'open' | 'done' = 'open';
   taskSort: TaskSort = DEFAULT_TASK_SORT;
   contextTask: Task | null = null;
@@ -67,7 +68,7 @@ export class TaskListService extends Service {
     this.createFromInbox = createFromInbox;
     if (listChanged) {
       this.scope = 'open';
-      this.doneOpen = listId === 'smart:today';
+      this.doneOpen = false;
     }
     if (this.weekAnchor === '') {
       const today = localDateStamp(this.tz);
@@ -112,11 +113,27 @@ export class TaskListService extends Service {
     this.unsubSnapshot = null;
   }
 
-  applyTask(next: Task): void {
+  applyTask(next: Task, restoreMissing = false): void {
     const idx = this.items.findIndex((row) => row.id === next.id);
-    if (idx < 0 || this.items[idx] === next) return;
+    const current = this.items[idx];
+    // The shared subscription and the originating view can receive the same write.
+    if (current ? raw(current) === raw(next) : !restoreMissing) return;
     this.revision += 1;
-    this.items = this.items.map((row, i) => (i === idx ? next : row));
+    this.items = current
+      ? this.items.map((row, i) => (i === idx ? next : row))
+      : [next, ...this.items];
+  }
+
+  toggleTask(task: Task): Promise<boolean> {
+    const listId = this.listId;
+    return toggleComplete(
+      task,
+      (next) => {
+        // A refresh can drop a completed task before the user presses undo.
+        if (this.listId === listId) this.applyTask(next, true);
+      },
+      { user: this.auth.user, refreshUser: (next) => this.auth.refreshUser(next) },
+    );
   }
 
   async load(refresh: boolean): Promise<void> {

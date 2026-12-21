@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Task } from '@vital/dto';
 import {
   completedOnLocalDay,
+  isOpenToday,
   isOverdue,
   localDateStamp,
   nestTasks,
@@ -82,6 +83,27 @@ describe('nestTasks', () => {
     expect(completedOnLocalDay('2026-09-05T10:00:00.000Z', 'Asia/Shanghai', new Date('2026-09-06T00:00:00.000Z'))).toBe(
       false,
     );
+  });
+});
+
+describe('isOpenToday', () => {
+  const timezone = 'Asia/Shanghai';
+  const task = sample({ timezone, dueAt: '2026-09-05T16:00:00.000Z', status: 'doing' });
+  const visible = (row: Task) => isOpenToday(row, timezone, '2026-09-06');
+
+  it('drops a preview immediately and shows the original row on rollback', () => {
+    expect(visible(task)).toBe(true);
+    expect(visible({ ...task, status: 'done' })).toBe(false);
+    expect(visible({ ...task, status: 'canceled' })).toBe(false);
+    expect(visible({ ...task, deletedAt: task.updatedAt })).toBe(false);
+    expect(visible(task)).toBe(true);
+  });
+
+  it('keeps overdue and starting-today tasks but excludes the next occurrence', () => {
+    const tomorrow = { ...task, dueAt: '2026-09-06T16:00:00.000Z' };
+    expect(visible({ ...task, dueAt: '2026-09-05T01:00:00.000Z' })).toBe(true);
+    expect(visible({ ...tomorrow, startAt: task.dueAt })).toBe(true);
+    expect(visible({ ...tomorrow, recurrenceKind: 'daily', status: 'todo' })).toBe(false);
   });
 });
 
