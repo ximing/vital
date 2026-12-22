@@ -57,6 +57,8 @@ export async function toggleComplete(
 ): Promise<boolean> {
   if (task.status === 'canceled') return false;
   if (task.status === 'done') return reopen(task, onTask);
+  // A second press can reach the old open row before React removes it.
+  if (taskWrites.current(task).status === 'done') return false;
   let undoId: string | undefined;
   let saved = task;
   try {

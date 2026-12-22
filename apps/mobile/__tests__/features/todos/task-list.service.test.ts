@@ -1,11 +1,18 @@
 import { has, register, resolve } from '@rabjs/react';
-import type { Task } from '@vital/dto';
+import { ApiError } from '@vital/api-client';
+import type { Task, TodayDashboard } from '@vital/dto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bindToastHost, type ToastItem } from '../../../src/components/toast';
+import { TodayService } from '../../../src/features/today/today.service';
+import { taskListGroups } from '../../../src/features/todos/list-meta';
 import { TaskListService } from '../../../src/features/todos/task-list.service';
 import { client } from '../../../src/lib/api';
+import { isOpenToday, localDateStamp } from '../../../src/lib/format';
 import { AuthService } from '../../../src/services/auth.service';
 
+vi.mock('react-native', () => ({
+  AppState: { addEventListener: () => ({ remove: () => undefined }) },
+}));
 vi.mock('../../../src/lib/api', () => ({
   client: { completeTask: vi.fn(), uncompleteTask: vi.fn() },
 }));
@@ -58,6 +65,48 @@ describe('task list completion', () => {
     expect(list.items).toEqual([task]);
     expect(feedback?.tone).toBe('error');
   });
+
+  it.each(['today', 'todos'])(
+    'hides a task in both open lists on a %s tap and restores it on server error',
+    async (source) => {
+      if (!has(TodayService)) register(TodayService);
+      const today = resolve(TodayService);
+      const row = {
+        ...task,
+        dueAt: new Date().toISOString(),
+        timezone: 'UTC',
+        deletedAt: null,
+        habitId: null,
+      };
+      list.items = [row];
+      today.dashboard = { tasks: [row] } as TodayDashboard;
+      list.start();
+      today.start();
+      const openToday = () =>
+        today.dashboard?.tasks.filter((item) =>
+          isOpenToday(item, list.tz, localDateStamp(list.tz)),
+        );
+      const groups = () =>
+        taskListGroups(list.items, list.listId, list.scope, list.taskSort, list.tz, true);
+      try {
+        vi.mocked(client.completeTask).mockRejectedValueOnce(
+          new ApiError(500, 'INTERNAL', 'error'),
+        );
+        const result = source === 'today' ? today.completeTask(row) : list.toggleTask(row);
+        expect(openToday()).toEqual([]);
+        expect(groups().restNested).toEqual([]);
+        expect(groups().doneCount).toBe(1);
+
+        expect(await result).toBe(false);
+        expect(openToday()).toEqual([row]);
+        expect(groups().restNested).toEqual([{ task: row, children: [] }]);
+        expect(groups().doneCount).toBe(0);
+        expect(feedback?.tone).toBe('error');
+      } finally {
+        today.stop();
+      }
+    },
+  );
 
   it('restores a row omitted by a refresh on undo, without duplicating it on confirmation', async () => {
     list.start();

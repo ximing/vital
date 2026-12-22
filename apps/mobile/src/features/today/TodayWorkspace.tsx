@@ -10,7 +10,6 @@ import { SearchIconButton } from '../../components/SearchIconButton';
 import { SectionHead } from '../../components/SectionHead';
 import { SkeletonBox, SkeletonRows } from '../../components/Skeleton';
 import { useFocusReload } from '../../hooks/use-focus-reload';
-import { useTaskCompletionFeedback } from '../../hooks/use-task-completion-feedback';
 import { copy } from '../../lib/copy';
 import { isOpenToday, isOverdue, localDateStamp, startOfLocalDayIso } from '../../lib/format';
 import { useTheme } from '../../theme/use-theme';
@@ -44,7 +43,6 @@ const TodayWorkspaceContent = observer(function TodayWorkspaceContent() {
   const today = localDateStamp(tz);
   const tasks = dashboard?.tasks.filter((task) => isOpenToday(task, tz, today)) ?? [];
   const regularTasks = tasks.filter((task) => task.habitId === null);
-  const feedback = useTaskCompletionFeedback(regularTasks, (task) => void s.completeTask(task));
   const habits = s.activeHabits;
   const inboxId = s.inboxId;
   const agentReady = llmReady(s.auth.user?.llm, 'agent.headline');
@@ -158,14 +156,13 @@ const TodayWorkspaceContent = observer(function TodayWorkspaceContent() {
 
         <View style={styles.block}>
           <SectionHead title={copy.today.tasksSection} count={regularTasks.length} />
-          {feedback.rows.length > 0 ? (
+          {regularTasks.length > 0 ? (
             <View style={[styles.taskCard, rnShadow(t)]}>
               <TodayTaskList
-                tasks={feedback.rows}
-                finishing={feedback.finishing}
+                tasks={regularTasks}
                 tags={s.tags}
                 lists={s.lists}
-                onComplete={feedback.toggle}
+                onComplete={s.completeTask}
               />
             </View>
           ) : (

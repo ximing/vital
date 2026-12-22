@@ -76,6 +76,19 @@ describe('mobile task writes', () => {
     unsubscribe();
   });
 
+  it('ignores a repeat press on the same open row while its completion is pending', async () => {
+    vi.mocked(client.completeTask).mockResolvedValueOnce({
+      task: done,
+      undo: { completionId: 'c1' },
+    });
+    const first = toggleComplete(task, vi.fn());
+    const duplicate = toggleComplete(task, vi.fn());
+    expect(await first).toBe(true);
+    expect(await duplicate).toBe(false);
+    expect(client.completeTask).toHaveBeenCalledTimes(1);
+    expect(messages.map((msg) => msg.tone)).toEqual(['pending', 'success']);
+  });
+
   it('confirms the latest tap and keeps its undo available when requests finish out of order', async () => {
     const other = { ...task, id: 'b', title: '预约会议' };
     let finishFirst!: (res: CompleteTaskResponse) => void;

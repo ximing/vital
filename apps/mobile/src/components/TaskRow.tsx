@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Check } from 'lucide-react-native';
 import type { Tag, Task } from '@vital/dto';
@@ -13,17 +13,15 @@ import { PriorityMark } from '../features/todos/priority';
 
 export function TaskCheckbox({
   task,
-  finishing = false,
   onToggle,
 }: {
   task: Task;
-  finishing?: boolean;
   onToggle: (task: Task) => void;
 }) {
   const t = useTheme();
   const styles = useMemo(() => createStyles(t), [t]);
-  const done = finishing || task.status === 'done';
-  const disabled = finishing || task.status === 'canceled';
+  const done = task.status === 'done';
+  const disabled = task.status === 'canceled';
   const overdue = isOverdue(task);
   return (
     <Pressable
@@ -55,10 +53,9 @@ export function TaskCheckbox({
  * + 备注预览 13/18 一行 tertiary + meta 12/16（日期语义色 / 清单名 / #标签最多 2 个 +N）。
  * 日期着色：逾期 statusOverdue；今天全天 statusDoing；今天带时间（临近）statusDueSoon；未来 textSecondary。
  */
-export function TaskRow({
+export const TaskRow = memo(function TaskRow({
   task,
   indent = false,
-  finishing = false,
   tags = [],
   listName,
   onToggle,
@@ -67,7 +64,6 @@ export function TaskRow({
 }: {
   task: Task;
   indent?: boolean;
-  finishing?: boolean;
   tags?: Tag[];
   listName?: string;
   onToggle: (task: Task) => void;
@@ -76,7 +72,7 @@ export function TaskRow({
 }) {
   const t = useTheme();
   const styles = useMemo(() => createStyles(t), [t]);
-  const done = finishing || task.status === 'done';
+  const done = task.status === 'done';
   const overdue = isOverdue(task);
   const due = dueMeta(task, task.timezone);
   const reminder = reminderMeta(task, task.timezone);
@@ -107,12 +103,11 @@ export function TaskRow({
   })();
 
   return (
-    <View style={[styles.row, indent && styles.indent, finishing && styles.finishing]}>
-      <TaskCheckbox task={task} finishing={finishing} onToggle={onToggle} />
+    <View style={[styles.row, indent && styles.indent]}>
+      <TaskCheckbox task={task} onToggle={onToggle} />
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={task.title}
-        disabled={finishing}
         hitSlop={{ top: t.space[3], bottom: t.space[3] }}
         onPress={() => onPress(task)}
         onLongPress={onLongPress ? () => onLongPress(task) : undefined}
@@ -159,7 +154,7 @@ export function TaskRow({
       </Pressable>
     </View>
   );
-}
+});
 
 const createStyles = (t: Theme) =>
   StyleSheet.create({
@@ -171,7 +166,6 @@ const createStyles = (t: Theme) =>
       paddingVertical: t.space[3],
     },
     indent: { paddingLeft: t.space[10] },
-    finishing: { backgroundColor: t.bgAccentSubtle },
     pressed: { opacity: 0.7 },
     check: {
       width: t.space[6],

@@ -27,7 +27,6 @@ import { isOpenToday, localDateStamp, zonedLocalMidnightIso } from '../../lib/fo
 import { addDaysYmd, weekDays, weekdayOfYmd } from '../../lib/calendar-grid';
 import { scheduleDayPatch } from '../../lib/schedule';
 import { useFocusReload } from '../../hooks/use-focus-reload';
-import { useTaskCompletionFeedback } from '../../hooks/use-task-completion-feedback';
 import { useTheme } from '../../theme/use-theme';
 import { Banner } from '../../components/Banner';
 import { EmptyState } from '../../components/EmptyState';
@@ -80,6 +79,7 @@ function TaskListContent({
   const insets = useSafeAreaInsets();
   const s = useService(TaskListService);
   const openTask = useOpenTask();
+  const openRow = useCallback((task: Task) => openTask(task.id), [openTask]);
   const doneOpen = s.doneOpen;
   const contextTask = s.contextTask;
   const movingTask = s.movingTask;
@@ -134,13 +134,9 @@ function TaskListContent({
       ),
     [items, isDoneList, isTodayList, tz, today, isSmart, listId, lists],
   );
-  const { rows: live, finishing, toggle } = useTaskCompletionFeedback(
-    visible,
-    (task) => void s.toggleTask(task),
-  );
   const { pinnedRoots, overdueRoots, restNested, doneRoots, doneCount } = useMemo(
-    () => taskListGroups(live, listId, scope, s.taskSort, tz, grouped),
-    [live, listId, scope, s.taskSort, tz, grouped],
+    () => taskListGroups(visible, listId, scope, s.taskSort, tz, grouped),
+    [visible, listId, scope, s.taskSort, tz, grouped],
   );
   const childLists = useMemo(
     () =>
@@ -171,12 +167,12 @@ function TaskListContent({
     return ymd === selectedDay;
   });
   const mappedDayTasks = dayInstances
-    .map((inst) => live.find((row) => row.id === inst.taskId))
+    .map((inst) => visible.find((row) => row.id === inst.taskId))
     .filter((row): row is Task => row !== undefined);
   const dayTasks =
     mappedDayTasks.length > 0
       ? mappedDayTasks
-      : live.filter(
+      : visible.filter(
           (row) => row.dueAt !== null && localDateStamp(tz, new Date(row.dueAt)) === selectedDay,
         );
   const start = days[0] ?? weekAnchor;
@@ -206,12 +202,11 @@ function TaskListContent({
       <TaskRow
         task={task}
         indent={indent}
-        finishing={finishing.has(task.id)}
         tags={tags}
         listName={listNameOf(task)}
-        onToggle={toggle}
-        onPress={(row) => (onOpenTask ? onOpenTask(row) : openTask(row.id))}
-        onLongPress={(row) => s.openContext(row)}
+        onToggle={s.toggleTask}
+        onPress={onOpenTask ?? openRow}
+        onLongPress={s.openContext}
       />
     );
   }
@@ -313,7 +308,7 @@ function TaskListContent({
                     ? copy.todos.status.doing
                     : copy.empty.done}
               </Text>
-              {live
+              {visible
                 .filter((row) =>
                   status === 'done' ? row.status === 'done' : row.status === status,
                 )
@@ -531,7 +526,7 @@ function TaskListContent({
               label={contextTask.status === 'done' ? copy.todos.markUndone : copy.todos.markDone}
               onPress={() => {
                 s.closeContext();
-                toggle(contextTask);
+                void s.toggleTask(contextTask);
               }}
             />
             {contextTask.parentId === null ? (
