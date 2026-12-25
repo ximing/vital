@@ -135,3 +135,41 @@ describe('embedding client', () => {
     await expect(client.embedTexts(['x'])).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
   });
 });
+
+describe('embedding client via New API', () => {
+  const gateway = createEmbeddingClient({
+    apiKey: 'gw-test',
+    baseUrl: 'https://llm-api.aimo.plus/v1/',
+    model: 'qwen3-vl-embedding',
+    dimensions: 2560,
+  });
+
+  beforeEach(() => {
+    requestMock.mockReset();
+  });
+
+  it('posts OpenAI embeddings and reads data[]', async () => {
+    requestMock.mockResolvedValue(
+      jsonResponse(200, {
+        data: [
+          { index: 1, embedding: [9, 9] },
+          { index: 0, embedding: [1, 1] },
+        ],
+        usage: { prompt_tokens: 21, total_tokens: 21 },
+      }),
+    );
+    const vectors = await gateway.embedTexts(['你好', 'world']);
+    expect(vectors).toEqual([
+      [1, 1],
+      [9, 9],
+    ]);
+    const call = requestMock.mock.calls[0] as [string, Record<string, unknown>];
+    expect(call[0]).toBe('https://llm-api.aimo.plus/v1/embeddings');
+    const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
+    expect(body).toEqual({
+      model: 'qwen3-vl-embedding',
+      input: ['你好', 'world'],
+      dimensions: 2560,
+    });
+  });
+});

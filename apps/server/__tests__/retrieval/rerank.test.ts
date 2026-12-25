@@ -89,3 +89,41 @@ describe('rerank client', () => {
     await expect(client.rerankTexts('q', ['d'], 1)).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
   });
 });
+
+describe('rerank client via New API', () => {
+  const gateway = createRerankClient({
+    apiKey: 'gw-test',
+    baseUrl: 'https://llm-api.aimo.plus/v1',
+    model: 'qwen3.7-text-rerank',
+  });
+
+  beforeEach(() => {
+    requestMock.mockReset();
+  });
+
+  it('posts OpenAI rerank and reads top-level results', async () => {
+    requestMock.mockResolvedValue(
+      jsonResponse(200, {
+        results: [
+          { index: 0, relevance_score: 0.44, document: { text: 'pong' } },
+          { index: 1, relevance_score: 0.26 },
+        ],
+        usage: { prompt_tokens: 30, total_tokens: 30 },
+      }),
+    );
+    const results = await gateway.rerankTexts('ping', ['pong', 'other'], 2);
+    expect(results).toEqual([
+      { index: 0, score: 0.44 },
+      { index: 1, score: 0.26 },
+    ]);
+    const call = requestMock.mock.calls[0] as [string, Record<string, unknown>];
+    expect(call[0]).toBe('https://llm-api.aimo.plus/v1/rerank');
+    const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
+    expect(body).toEqual({
+      model: 'qwen3.7-text-rerank',
+      query: 'ping',
+      documents: ['pong', 'other'],
+      top_n: 2,
+    });
+  });
+});

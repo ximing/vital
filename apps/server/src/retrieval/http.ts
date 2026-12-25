@@ -33,6 +33,15 @@ export interface RequestJsonOptions {
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
+/** New API 网关走 OpenAI `/embeddings` 与 `/rerank`。其它地址仍走百炼原生路径。 */
+export function isLlmGatewayBase(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname === 'llm-api.aimo.plus';
+  } catch {
+    return false;
+  }
+}
+
 function isAbortLike(err: unknown): boolean {
   return err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
 }

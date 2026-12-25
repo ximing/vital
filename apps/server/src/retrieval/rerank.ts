@@ -1,4 +1,4 @@
-import { ensure2xx, requestJson, RetrievalError } from './http.js';
+import { ensure2xx, isLlmGatewayBase, requestJson, RetrievalError } from './http.js';
 import { withRetrievalTelemetry } from './telemetry.js';
 
 export interface RerankClientOptions {
@@ -27,13 +27,12 @@ interface ParsedRerankResponse {
   promptTokens: number;
 }
 
-// Verified against a live call (2026-09): output.results[] carries
-// {index, relevance_score}, usage carries prompt_tokens/total_tokens.
+// Native DashScope: output.results[]. Gateway: top-level results[].
 function parseRerankResponse(json: unknown): ParsedRerankResponse {
-  const root = json as { output?: { results?: unknown }; usage?: unknown };
-  const results = root.output?.results;
+  const root = json as { results?: unknown; output?: { results?: unknown }; usage?: unknown };
+  const results = Array.isArray(root.results) ? root.results : root.output?.results;
   if (!Array.isArray(results)) {
-    throw new RetrievalError('BAD_RESPONSE', 'rerank response missing output.results');
+    throw new RetrievalError('BAD_RESPONSE', 'rerank response missing results');
   }
   const parsed = (results as unknown[]).map((item) => {
     const record = item as { index?: unknown; relevance_score?: unknown };
@@ -42,14 +41,23 @@ function parseRerankResponse(json: unknown): ParsedRerankResponse {
     }
     return { index: record.index, score: record.relevance_score };
   });
-  const usage = root.usage as { total_tokens?: unknown } | undefined;
-  const promptTokens = typeof usage?.total_tokens === 'number' ? usage.total_tokens : 0;
+  const usage = root.usage as { total_tokens?: unknown; prompt_tokens?: unknown } | undefined;
+  const promptTokens =
+    typeof usage?.total_tokens === 'number'
+      ? usage.total_tokens
+      : typeof usage?.prompt_tokens === 'number'
+        ? usage.prompt_tokens
+        : 0;
   return { results: parsed, promptTokens };
 }
 
 /** 百炼 text-rerank：对候选文档按 query 相关性精排。 */
 export function createRerankClient(options: RerankClientOptions): RerankClient {
-  const url = `${options.baseUrl.replace(/\/$/, '')}/services/rerank/text-rerank/text-rerank`;
+  const baseUrl = options.baseUrl.replace(/\/$/, '');
+  const gateway = isLlmGatewayBase(baseUrl);
+  const url = gateway
+    ? `${baseUrl}/rerank`
+    : `${baseUrl}/services/rerank/text-rerank/text-rerank`;
 
   return {
     async rerankTexts(query, documents, topN, opts) {
@@ -63,11 +71,13 @@ export function createRerankClient(options: RerankClientOptions): RerankClient {
               'content-type': 'application/json',
               authorization: `Bearer ${options.apiKey}`,
             },
-            body: {
-              model: options.model,
-              input: { query, documents },
-              parameters: { top_n: topN, return_documents: false },
-            },
+            body: gateway
+              ? { model: options.model, query, documents, top_n: topN }
+              : {
+                  model: options.model,
+                  input: { query, documents },
+                  parameters: { top_n: topN, return_documents: false },
+                },
           });
           ensure2xx(res, 'dashscope rerank');
           const parsed = parseRerankResponse(res.json);
