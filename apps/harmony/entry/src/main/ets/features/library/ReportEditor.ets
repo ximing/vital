@@ -1,0 +1,483 @@
+import { common } from '@kit.AbilityKit'
+import { ReadingBlock, reportBlock } from './Reader'
+import { pasteboard } from '@kit.BasicServicesKit'
+import { api, ApiError } from '../../core/Api'
+import { guard } from '../../core/Guard'
+import { Obj, obj, str, num } from '../../core/Json'
+import { notice, Chip, Issue, markChecklist } from './Controls'
+import { appendToken, notesOf, previewLines, ReportLine, reportPatch, writeNotes } from './Model'
+import { EditedText, formats, formatSelection, insertPicture, webUrl, weeklyExcerpt } from './Model'
+import { ReportImage } from './ReportImage'
+import { SearchPanel } from './Search'
+import { Review } from './Review'
+
+@Component
+export struct ReportEditor {
+  @Prop reportId: string
+  @Prop @Watch('refresh') revision: number
+  @Prop paneWidth: number
+  go: (route: string, id: string) => void = () => {}
+  @State private report: Obj = {}
+  @State private title: string = ''
+  @State private body: string = ''
+  @State private notes: string = ''
+  @State private mode: number = 0
+  @State private insert: string = ''
+  @State private error: string = ''
+  @State private saveError: string = ''
+  @State private saved: boolean = false
+  @State private saving: boolean = false
+  @State private conflict: boolean = false
+  @State private action: string = ''
+  @State private href: string = ''
+  @State private showLink: boolean = false
+  private selectionStart: number = 0
+  private selectionEnd: number = 0
+  private notesBase: string = ''
+  private notesController: TextAreaController = new TextAreaController()
+  private bodyController: TextAreaController = new TextAreaController()
+  private autosave: number = -1
+  private sequence: number = 0
+  private mounted: boolean = false
+  private writing: Promise<boolean> | null = null
+
+  aboutToAppear(): void {
+    this.mounted = true
+    guard.set('report', this.reportId, () => this.canLeave())
+    this.refresh()
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false
+    this.sequence++
+    guard.clear('report', this.reportId)
+    clearTimeout(this.autosave)
+  }
+
+  private path(): string {
+    return '/reports/' + encodeURIComponent(this.reportId)
+  }
+
+  private daily(): boolean {
+    return str(this.report, 'type') === 'daily'
+  }
+
+  private toast(message: string): void {
+    notice(this.getUIContext(), message)
+  }
+
+  private dirty(): boolean {
+    return !!str(this.report, 'id') && reportPatch(this.report, this.title, this.body) !== null
+  }
+
+  private adopt(report: Obj): void {
+    this.report = report
+    this.title = str(report, 'title')
+    this.body = str(report, 'bodyMd')
+    this.notes = notesOf(this.body, str(report, 'type'))
+    this.notesBase = this.body
+    this.conflict = false
+    this.saveError = ''
+    this.error = ''
+  }
+
+  private async refresh(): Promise<void> {
+    if (this.action || this.saving || this.conflict) return
+    const serial = ++this.sequence
+    try {
+      const result = await api.get(this.path())
+      if (serial !== this.sequence || this.saving || this.action) return
+      this.error = ''
+      // Recheck after the await. A user can begin editing while a foreground refresh is in flight.
+      if (!this.dirty()) this.adopt(result)
+      else if (num(this.report, 'revision') !== num(result, 'revision')) this.conflict = true
+    } catch (err) {
+      if (serial === this.sequence) this.error = (err as Error).message
+    }
+  }
+
+  private changed(): void {
+    clearTimeout(this.autosave)
+    this.saved = false
+    this.saveError = ''
+    if (!this.conflict && this.dirty()) {
+      this.autosave = setTimeout(() => { this.flush() }, 2500)
+    }
+  }
+
+  private failed(error: Error): void {
+    if (error instanceof ApiError && error.code === 'REPORT_REVISION_CONFLICT') this.conflict = true
+    else this.saveError = error.message
+  }
+
+  // A single writer handles timer, manual save and navigation. Edits made during PATCH stay in the draft.
+  private async savePending(): Promise<boolean> {
+    this.saving = true
+    this.sequence++
+    this.saveError = ''
+    try {
+      while (this.mounted && this.dirty() && !this.conflict) {
+        const patch = reportPatch(this.report, this.title, this.body)
+        if (patch === null) break
+        const submittedBody = this.body
+        const submittedTitle = this.title
+        const saved = await api.patch(this.path(), patch)
+        if (!this.mounted) return false
+        this.report = saved
+        if (this.body === submittedBody && this.title === submittedTitle) {
+          this.body = str(saved, 'bodyMd')
+          this.title = str(saved, 'title')
+        }
+        this.saved = true
+        if (this.daily()) markChecklist('wroteDaily')
+        if (str(saved, 'type') === 'weekly') markChecklist('openedWeekly')
+      }
+      return !this.conflict && !this.dirty()
+    } catch (err) {
+      this.failed(err as Error)
+      return false
+    } finally {
+      this.saving = false
+    }
+  }
+
+  private async flush(): Promise<boolean> {
+    clearTimeout(this.autosave)
+    if (this.writing) return this.writing
+    if (!this.dirty()) return true
+    if (this.conflict || this.action) return false
+    this.writing = this.savePending()
+    try {
+      return await this.writing
+    } finally {
+      this.writing = null
+    }
+  }
+
+  private async confirmDiscard(message: string): Promise<boolean> {
+    try {
+      const answer = await this.getUIContext().getPromptAction().showDialog({
+        title: '放弃未保存的修改？', message: message,
+        buttons: [{ text: '继续编辑', color: $r('app.color.accent') }, { text: '放弃修改', color: $r('app.color.danger') }]
+      })
+      return answer.index === 1
+    } catch {
+      return false
+    }
+  }
+
+  private async canLeave(): Promise<boolean> {
+    if (this.action === '上传图片中…') return false
+    if (await this.flush()) return true
+    return this.confirmDiscard('当前回顾尚未保存。你可以返回编辑器，复制草稿后再离开。')
+  }
+
+  private async copyDraft(): Promise<void> {
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.title + '\n\n' + this.body)
+      await pasteboard.getSystemPasteboard().setData(data)
+      this.toast('已复制当前草稿')
+    } catch {
+      this.toast('复制失败，请在全文中手动选择')
+    }
+  }
+
+  private async reload(): Promise<void> {
+    if (!await this.confirmDiscard('将载入远端版本。建议先复制当前草稿。')) return
+    this.action = '重新载入中…'
+    try {
+      this.adopt(await api.get(this.path()))
+      this.saved = true
+    } catch (err) {
+      this.toast((err as Error).message)
+    } finally {
+      this.action = ''
+    }
+  }
+
+  private async generate(): Promise<void> {
+    const before = notesOf(this.body, 'daily')
+    const queued = await api.post(this.path() + '/generate', {})
+    if (str(queued, 'status') === 'disabled') {
+      this.toast('生成服务尚未启用')
+      return
+    }
+    for (let i = 0; i < 20; i++) {
+      await new Promise<void>((resolve) => { setTimeout(() => resolve(), 3000) })
+      if (!this.mounted) return
+      const remote = await api.get(this.path())
+      if (notesOf(str(remote, 'bodyMd'), 'daily') !== before) {
+        this.adopt(remote)
+        this.saved = true
+        markChecklist('wroteDaily')
+        return
+      }
+    }
+    this.toast('仍在生成，请稍后再查看')
+  }
+
+  private async run(generate: boolean): Promise<void> {
+    if (this.action || this.saving || this.conflict) return
+    if (!await this.flush() || !this.mounted || this.action) return
+    this.sequence++
+    this.action = generate ? '正在生成记录…' : '正在填充…'
+    this.insert = ''
+    try {
+      if (generate) {
+        await this.generate()
+      } else {
+        this.adopt(await api.post(this.path() + '/fill', { revision: num(this.report, 'revision') }))
+        this.saved = true
+      }
+    } catch (err) {
+      this.failed(err as Error)
+    } finally {
+      this.action = ''
+    }
+  }
+
+  private choose(kind: string, id: string): void {
+    this.body = appendToken(this.body, kind, id)
+    this.notes = notesOf(this.body, str(this.report, 'type'))
+    this.insert = ''
+    this.switchMode(1)
+    this.changed()
+    if (kind === 'task') markChecklist('pinnedTask')
+  }
+
+  private switchMode(next: number): void {
+    this.mode = next
+    this.showLink = false
+    this.notesBase = this.body
+    this.selectionStart = this.selectionEnd = this.textValue().length
+  }
+
+  private textValue(): string {
+    return this.mode === 0 ? this.notes : this.body
+  }
+
+  private onSelection(start: number, end: number): void {
+    this.selectionStart = start
+    this.selectionEnd = end
+  }
+
+  private onText(value: string): void {
+    if (this.mode === 0) {
+      this.notes = value
+      this.body = writeNotes(this.notesBase, str(this.report, 'type'), value)
+    } else {
+      this.body = value
+      this.notes = notesOf(value, str(this.report, 'type'))
+    }
+    this.changed()
+  }
+
+  private replaceSelection(next: EditedText): void {
+    const mode = this.mode
+    this.onText(next.value)
+    this.onSelection(next.start, next.end)
+    setTimeout(() => {
+      if (!this.mounted || mode !== this.mode) return
+      const controller = this.mode === 0 ? this.notesController : this.bodyController
+      controller.setTextSelection(next.start, next.end)
+    }, 30)
+  }
+
+  private formatText(index: number): void {
+    if (index === 9 && !this.showLink) {
+      this.showLink = true
+      return
+    }
+    this.replaceSelection(formatSelection(this.textValue(), this.selectionStart, this.selectionEnd, index, this.href))
+    this.showLink = false
+    this.href = ''
+  }
+
+  private async addImage(): Promise<void> {
+    if (this.action || this.saving || this.conflict) return
+    const start = this.selectionStart
+    const end = this.selectionEnd
+    if (!await this.flush() || !this.mounted || this.action) return
+    this.sequence++
+    this.action = '上传图片中…'
+    try {
+      const uploaded = await api.pickImage()
+      const id = str(uploaded, 'id')
+      if (!id || !this.mounted) return
+      await api.post('/uploads/' + encodeURIComponent(id) + '/bind', { ownerType: 'report', ownerId: this.reportId })
+      if (this.mounted) this.replaceSelection(insertPicture(this.textValue(), start, end, id))
+    } catch (err) {
+      this.toast((err as Error).message)
+    } finally {
+      this.action = ''
+    }
+  }
+
+  private async openMarkdown(url: string): Promise<void> {
+    if (!webUrl(url)) return
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+      await context.openLink(url)
+    } catch {
+      this.toast('无法打开该链接')
+    }
+  }
+
+  private async openReference(line: ReportLine): Promise<void> {
+    if (!line.id || line.gone) return
+    if (line.kind === 'task' && !line.done) {
+      try {
+        const result = await this.getUIContext().getPromptAction().showDialog({
+          title: line.text,
+          buttons: [{ text: '打开待办', color: $r('app.color.muted') }, { text: '标为完成', color: $r('app.color.accent') }]
+        })
+        if (result.index === 1) {
+          await api.post('/tasks/' + encodeURIComponent(line.id) + '/complete', {})
+          return
+        }
+      } catch (err) {
+        if (err instanceof ApiError) this.toast(err.message)
+        return
+      }
+    }
+    this.go(line.kind === 'inbox' ? 'article' : 'task', line.id)
+  }
+
+  @Builder
+  private status() {
+    if (this.conflict) {
+      Column({ space: 8 }) {
+        Text('其他设备已更新此回顾。自动保存已暂停，当前草稿仍在。')
+          .fontSize(14).fontColor($r('app.color.danger'))
+        Row({ space: 8 }) {
+          Chip({ label: '复制草稿', action: () => this.copyDraft() })
+          Chip({ label: '载入远端', action: () => this.reload() })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
+    } else if (this.saveError) {
+      Issue({ message: this.saveError, retry: () => this.flush() })
+    } else {
+      Text(this.action || (this.saving ? '保存中…' : this.dirty() ? '待保存' : this.saved ? '已保存' : '修改后自动保存'))
+        .fontSize(13).fontColor($r('app.color.muted'))
+    }
+  }
+
+  @Builder
+  private preview() {
+    Column({ space: 12 }) {
+      ForEach(previewLines(this.body, obj(this.report, 'embeds')), (line: ReportLine) => {
+        if (line.kind === 'image') {
+          ReportImage({ imageId: line.id, label: line.text })
+        } else if (line.id) {
+          Text((line.kind === 'task' ? (line.done ? '✓  ' : '○  ') : '↗  ') + line.text + (line.gone ? '（已删除）' : ''))
+            .fontSize(15).lineHeight(22).fontColor($r('app.color.deep')).padding(10)
+            .backgroundColor($r('app.color.accentSoft')).borderRadius(12).onClick(() => this.openReference(line))
+        } else {
+          ReadingBlock({ block: reportBlock(line), fontPx: line.level > 1 ? 14 : 16,
+            follow: (url: string) => this.openMarkdown(url) })
+        }
+      }, (line: ReportLine, i: number) => i.toString() + line.kind + line.level.toString() + line.text + line.id + String(line.done) + String(line.gone))
+    }.width('100%').padding(16).backgroundColor($r('app.color.elevated')).borderRadius(16).alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private formatBar() {
+    Scroll() {
+      Row({ space: 6 }) {
+        Chip({ label: '＋ 图片', action: () => this.addImage(), disabled: this.saving || this.conflict })
+        ForEach(formats, (label: string, i: number) => {
+          Chip({ label: label, action: () => this.formatText(i) })
+        }, (label: string) => label)
+      }
+    }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Off)
+    if (this.showLink) {
+      Row({ space: 6 }) {
+        TextInput({ text: this.href, placeholder: 'https://…' }).layoutWeight(1)
+          .fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated')).fontSize(15)
+          .onChange((v: string) => { this.href = v })
+        Chip({ label: '插入', active: true, disabled: !webUrl(this.href), action: () => this.formatText(9) })
+        Chip({ label: '取消', action: () => { this.showLink = false } })
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  private editor() {
+    Column({ space: 12 }) {
+      TextInput({ text: this.title, placeholder: '回顾标题' }).maxLength(200)
+        .fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold).fontSize(18).height(50)
+        .backgroundColor($r('app.color.elevated')).onChange((v: string) => {
+          this.title = v
+          this.changed()
+        })
+      Row() {
+        ForEach([this.daily() ? '记录' : '复盘', '全文', '预览'], (label: string, index: number) => {
+          Text(label).fontSize(15).textAlign(TextAlign.Center).layoutWeight(1).height(36)
+            .fontColor(this.mode === index ? $r('app.color.deep') : $r('app.color.muted'))
+            .backgroundColor(this.mode === index ? $r('app.color.accentSoft') : $r('app.color.surface'))
+            .borderRadius(12).onClick(() => this.switchMode(index))
+        }, (label: string) => label)
+      }.width('100%').padding(4).backgroundColor($r('app.color.surface')).borderRadius(15)
+      if (this.mode === 0 && str(this.report, 'type') === 'weekly') {
+        ForEach(['洞察', '按目标'], (heading: string) => {
+          if (weeklyExcerpt(this.body, heading)) {
+            Text(heading).fontSize(14).fontColor($r('app.color.muted'))
+            Text(weeklyExcerpt(this.body, heading)).fontSize(16).lineHeight(24).fontColor($r('app.color.ink'))
+          }
+        }, (heading: string) => heading)
+      }
+      if (this.mode === 2) {
+        this.preview()
+      } else if (this.mode === 0) {
+        TextArea({ text: this.notes, controller: this.notesController, placeholder: this.daily() ? '今天，想记下什么？' : '这段时间，有哪些收获和调整？' })
+          .height(this.paneWidth > 600 ? 220 : 180).fontSize(16).fontColor($r('app.color.ink'))
+          .backgroundColor($r('app.color.elevated')).onChange((v: string) => this.onText(v))
+          .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
+        this.formatBar()
+      } else {
+        TextArea({ text: this.body, controller: this.bodyController, placeholder: '编辑 Markdown 全文' }).height(this.paneWidth > 600 ? 420 : 330)
+          .fontSize(16).fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated'))
+          .maxLength(500000).onChange((v: string) => this.onText(v))
+          .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
+        this.formatBar()
+      }
+      Row({ space: 8 }) {
+        Chip({ label: '插入待办', active: this.insert === 'task',
+          action: () => { this.insert = this.insert === 'task' ? '' : 'task' } })
+        Chip({ label: '插入收集', active: this.insert === 'inbox',
+          action: () => { this.insert = this.insert === 'inbox' ? '' : 'inbox' } })
+      }
+      if (this.insert === 'task') {
+        SearchPanel({ kind: 'task', choose: (kind: string, id: string) => this.choose(kind, id) })
+      } else if (this.insert === 'inbox') {
+        SearchPanel({ kind: 'inbox', choose: (kind: string, id: string) => this.choose(kind, id) })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.action)
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.error) {
+        Issue({ message: this.error, retry: () => this.refresh() })
+      }
+      if (str(this.report, 'id')) {
+        Scroll() {
+          Column({ space: 14 }) {
+            this.editor()
+            Review({ reportId: this.reportId, revision: this.revision, go: this.go })
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }.width('100%').layoutWeight(1).align(Alignment.Top)
+        this.status()
+        Row({ space: 8 }) {
+          Chip({ label: '填充', action: () => this.run(false) })
+          if (this.daily()) {
+            Chip({ label: '生成记录', action: () => this.run(true) })
+          }
+          Chip({ label: '保存', active: true, action: () => this.flush() })
+        }.width('100%').justifyContent(FlexAlign.End).enabled(!this.action && !this.saving && !this.conflict)
+      } else if (!this.error) {
+        LoadingProgress().height(34).width(34).color($r('app.color.accent'))
+      }
+    }.width('100%').height('100%').padding({ left: 14, right: 14, top: 6, bottom: 10 })
+  }
+}

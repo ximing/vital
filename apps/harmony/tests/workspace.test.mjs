@@ -1,0 +1,68 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { navigate, Page, PaneLayout, pushTarget, qrTicket, tabs } from '../entry/src/main/ets/core/Workspace.ts'
+import { guard } from '../entry/src/main/ets/core/Guard.ts'
+
+test('phone, inner display, split window and tablet allocate every vp and preserve readable detail width', () => {
+  for (let width = 280; width <= 2048; width++) {
+    for (const detail of [true, false]) {
+      const layout = new PaneLayout(width, detail)
+      assert.equal(layout.rail + layout.main + layout.side, width)
+      assert.equal(layout.side > 0, width >= 600)
+      assert.ok(layout.main >= 280)
+      if (detail && layout.side) assert.ok(layout.side >= 320)
+      if (width >= 712) assert.ok(layout.rail > 0)
+    }
+  }
+  assert.equal(new PaneLayout(0, true).main, 360)
+  assert.equal(new PaneLayout(NaN, false).side, 0)
+})
+
+test('fold, rotate and resize keep the top two page identities and their registered draft guard', async () => {
+  for (const [root, route] of [['inbox', 'article'], ['reports', 'report'], ['todos', 'task'], ['me', 'thread']]) {
+    const list = new Page(root, '', 1)
+    const stack = navigate([list], list, route, 'picked', 2)
+    const editor = stack[1]
+    const draft = { text: '正在编辑', offset: 382 }
+    guard.set(route, editor.id, async () => !draft.text)
+    for (const width of [360, 600, 680, 712, 840, 1024, 1280, 780, 584, 360]) {
+      const layout = new PaneLayout(width, true)
+      assert.equal(layout.widthFor(stack, list) > 0, width >= 600)
+      assert.equal(layout.widthFor(stack, editor), layout.side || layout.main)
+      assert.equal(stack[1], editor)
+      assert.equal(stack[0], list)
+      assert.equal(await guard.allow(route, editor.id), false)
+    }
+    draft.text = ''
+    assert.equal(await guard.allow(route, editor.id), true)
+    guard.clear(route, editor.id)
+  }
+})
+
+test('selecting a sibling replaces the detail, nested links retain their back path', () => {
+  const root = new Page('inbox')
+  const article = navigate([root], root, 'article', '1', 1)
+  const nested = navigate(article, article[1], 'task', '2', 2)
+  assert.deepEqual(nested.map(p => p.route), ['inbox', 'article', 'task'])
+  assert.equal(new PaneLayout(825, true).widthFor(nested, root), 0)
+  assert.deepEqual(navigate(nested, article[1], 'task', '3', 3).map(p => p.id), ['', '1', '3'])
+  assert.deepEqual(navigate(article, root, 'article', '4', 4).map(p => p.id), ['', '4'])
+  assert.deepEqual(navigate(nested, nested[2], 'article', '1', 4), article)
+  for (const tab of tabs) assert.equal(navigate(nested, root, tab, '', 5).length, 1)
+  assert.equal(navigate(nested, new Page('stale', '', 34), 'task', '', 6), nested)
+  assert.equal(navigate(nested, root, '__proto__', '', 7), nested)
+})
+
+test('only a well-formed Vital push or QR can initiate navigation or login confirmation', () => {
+  const id = '8960013b-9046-4b83-9f61-cdc986386e2c'
+  assert.equal(pushTarget('vital://task/' + id).id, id)
+  assert.equal(pushTarget('vital://day/' + id).route, 'days')
+  assert.equal(pushTarget('vital://today').route, 'today')
+  for (const bad of ['vital://task/evil', 'vital://task/' + id + '?url=x', 'https://task/' + id, 'vital://settings']) {
+    assert.equal(pushTarget(bad), null)
+  }
+  const secret = 'a'.repeat(24)
+  assert.deepEqual(qrTicket('vital-login:1:' + id + ':' + secret), { id, secret })
+  assert.equal(qrTicket('vital-login:1:' + id + ':bad'), null)
+  assert.equal(qrTicket('vital-login:2:' + id + ':' + secret), null)
+})

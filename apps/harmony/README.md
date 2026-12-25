@@ -1,0 +1,85 @@
+# Vital · HarmonyOS
+
+原生 ArkTS / ArkUI 客户端，使用 Stage 模型。手机、折叠屏和平板共用一个 entry 模块。首版包名为 `plus.aimo.vital`，版本为 `0.1.0`，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。[开发计划](PLAN.md)以同仓安卓客户端 `apps/mobile` 为基线。
+
+## 在不同屏幕上使用
+
+| 可用窗口宽度 | 导航与内容 |
+| --- | --- |
+| 小于 600 vp | 主页面用底部导航，打开详情后单栏编辑，返回原列表 |
+| 600 至 711 vp | 列表和详情并排，保留更多内容宽度，主页面使用底部导航 |
+| 712 至 1199 vp | 紧凑侧栏，右侧显示详情或当日日程与快捷操作 |
+| 1200 vp 起 | 展开带文字的侧栏，限制列表宽度，为编辑和阅读留出空间 |
+
+[工作区](entry/src/main/ets/pages/Index.ets)监听实际可用区域。切换横竖屏、展开或分屏时，[布局计算](entry/src/main/ets/core/Workspace.ts)仅改变栏宽和显隐。页面栈用稳定的标识保留当前页。打开嵌套详情时宽屏显示最后两页，返回仍按原顺序。未保存草稿在同一会话内跟随编辑页，进程被终止后的恢复需要单独验证。
+
+以下是 DevEco 在示例账号上的 ArkUI 预览。左图为手机，右图为内屏正在编辑的未保存任务。
+
+| 360 vp | 840 vp |
+| --- | --- |
+| ![手机今天](../../docs/screenshots/harmony-today.jpg) | ![展开后继续编辑](../../docs/screenshots/harmony-unfolded.jpg) |
+
+[平板查看今天和日程](../../docs/screenshots/harmony-tablet.jpg) · [平板深色阅读](../../docs/screenshots/harmony-reader-dark.jpg)
+
+## 功能范围
+
+| 入口 | 已接入的功能 |
+| --- | --- |
+| 账号 | 注册、登录、引导、安全存储、会话刷新、扫码确认网页登录、头像和退出 |
+| 今天 | 时间速览、天气、习惯、线程、逾期任务、精力记录、智能建议 |
+| 待办 | 快速新建与自然语言解析、列表与看板、周视图、清单、排序、标签、子任务、重复和提醒、完成与撤销 |
+| 日程 | 日、周、月视图，拖动安排时间，用户授权后导入系统日历 |
+| 收集 | 文本或链接采集、正文阅读、标签、收藏、归档、转任务、分享和图片上传 |
+| 复盘 | 日报、周报、月报、年报、历史统计、Markdown 编辑与预览、插入内容、自动保存、版本冲突处理 |
+| 我的与搜索 | 全局搜索、线程、习惯、日子、精力、记忆、Agent 活动、模型与计价、Inwit、通知、外观和应用更新 |
+
+复盘预览使用原生组件呈现常用 Markdown 格式。复杂嵌套和表格的排版可能与安卓有差异，全文编辑保留 Markdown 源文。账号依赖、外部服务开通情况与服务器配置也会影响对应功能。
+
+## 构建与签名
+
+在 DevEco Studio 打开本目录。命令行脚本面向 macOS，使用 DevEco 自带的 SDK、JBR、Node 和 Hvigor。安装位置不同时，将 `DEVECO_HOME` 指向 IDE 的 `Contents` 目录。以下命令在 `apps/harmony` 运行，测试与预览脚本使用系统 Node 22.18 或更新版本。
+
+```bash
+bash scripts/build.sh
+node scripts/check-hap.mjs
+BUILD_MODE=release bash scripts/build.sh
+node scripts/check-hap.mjs
+```
+
+产物在 `entry/build/default/outputs/default/`。仓库默认不带签名，未签名 HAP 无法直接装机。在 DevEco 的 Project Structure → Signing Configs 为包名及测试设备配置[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，再选中设备运行。签名信息只在本地维护，提交前检查 `build-profile.json5`，排除证书、口令、描述文件和机器路径。正式分发需要独立发布签名，应用内更新使用应用市场。
+
+## 后端与设备能力
+
+- [API 入口](entry/src/main/ets/core/Api.ets)默认连接 `https://vital.aimo.plus/api/v1`。前台同步通过 WebSocket 和增量请求刷新，退出时清理本机会话。图片用系统选择器和分片上传，预签名 URL 不带 Vital 授权头。
+- 日历同步默认关闭。开启后每 30 秒检查未来八天的标题和时间，镜像为待办。关闭后保留现有任务。新协议要求 `source=harmony` 携带 `installationId`，以设备安装为单位识别缺失事件。发布前核对 [READ_WHOLE_CALENDAR 的授权范围](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)。天气支持输入城市，用户主动选择定位后才申请大致位置权限，经纬度按 0.1 度取整后查询 Open-Meteo。
+- 鸿蒙与安卓推送独立注册。更新 DTO、执行数据库迁移 `0068_harmony_push.sql`，再更新 API 和 worker。按[部署说明](../../docs/deploy.md#鸿蒙原生推送)配置 `HARMONY_PUSH_ACCOUNT_FILE`。服务端未开通时会明确返回不可用。通知点击遵循[华为 Push Kit 的应用内跳转规则](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/push-send-alert/)，客户端只解析今天、任务和日子三种 Vital 链接。
+
+## 验证
+
+```bash
+node --experimental-strip-types --test tests/*.test.mjs
+bash scripts/build.sh
+node scripts/preview.mjs app /tmp/vital-login.jpg 360x780
+node scripts/preview.mjs today /tmp/vital-today.jpg 360x780 1280x800
+node scripts/preview.mjs resize /tmp/vital-resize.jpg
+DARK=1 node scripts/preview.mjs article /tmp/vital-reader.jpg 1024x768
+```
+
+`app` 使用已编译的原入口。其他预览在临时工程副本注入示例数据，屏蔽实际业务请求。用 `resize` 在同一会话模拟 360 → 840 → 600 → 360 vp。预览只给第一个编辑器实例写入「未保存 · 改走山脊线」，检查四帧应始终看到该标题。窄窗右侧的空白是预览器保留的画布。此项覆盖窗口重排，物理铰链和系统进程重建须在真机单独测试。
+
+集成测试需要同仓服务端依赖和 PostgreSQL 的 `initdb`、`pg_ctl`。在仓库根目录执行以下命令。若 PostgreSQL 工具不在 PATH 内，可通过 `PG_BIN` 指定目录。
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --filter '@vital/server^...' build
+bash apps/harmony/scripts/test-server.sh
+```
+
+脚本在空白临时目录初始化仅监听 Unix 套接字的 PostgreSQL，执行迁移，再用鸿蒙会话及业务代码向真实 Fastify 应用发起 41 次进程内请求，退出时清理临时数据库。覆盖注册、刷新、任务完成与撤销、跨设备日历隔离、采集转待办、复盘冲突、个人记录、同步、推送注册和退出。推送投递测试使用模拟的外部服务。
+
+### 本次验收记录
+
+- Debug 和 Release 构建、HAP 清单、字节码、主入口、权限、通知跳转与手机/平板声明均通过检查。
+- 客户端 36 项、共享 DTO 119 项、安卓客户端 157 项、服务端相关 126 项测试通过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
+- DevEco 原生预览检查了登录、今天、任务、日程、阅读、复盘和账号页。连续调整宽度后保留了未保存标题和任务选择。
+- 待真机验收包括物理折叠和旋转、权限拒绝与恢复、系统日历、扫码、相册与上传、联网推送及点击跳转、角标和应用市场更新。还需用已配置的账号核对外部模型、天气和 Inwit 服务。

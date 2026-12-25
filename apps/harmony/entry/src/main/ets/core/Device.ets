@@ -1,0 +1,220 @@
+import { abilityAccessCtrl, common, ConfigurationConstant } from '@kit.AbilityKit'
+import { preferences } from '@kit.ArkData'
+import { calendarManager } from '@kit.CalendarKit'
+import { notificationManager } from '@kit.NotificationKit'
+import { pushService } from '@kit.PushKit'
+import { util } from '@kit.ArkTS'
+import { api } from './Api'
+import { sync } from './Sync'
+import { Obj, str, num } from './Json'
+import { atZone, localStamp, shiftDay, todayIn } from '../features/tasks/Model'
+
+class Device {
+  private timer: number = -1
+  private active: boolean = false
+  private context?: common.UIAbilityContext
+  private store?: preferences.Preferences
+  private syncing: boolean = false
+  private token: string = ''
+  private lastSnapshot: string = ''
+  private lastUpload: number = 0
+  onCalendar: (message: string) => void = () => {}
+
+  init(context: common.UIAbilityContext): void {
+    this.context = context
+    try {
+      this.store = preferences.getPreferencesSync(context, { name: 'vital_device' })
+    } catch {
+      // Start in system mode without opting into device services when preferences are unavailable.
+      this.store = undefined
+      return
+    }
+    const preferred = this.mode()
+    if (preferred !== 'system') {
+      try { this.applyMode(preferred) } catch { /* Retain other preferences if the OS rejects the theme. */ }
+    }
+  }
+
+  private remember(key: string, value: string): void {
+    try {
+      if (!this.store) throw new Error('偏好不可用')
+      this.store.putSync(key, value)
+      this.store.flushSync()
+    } catch {
+      throw new Error('未能保存本机设置，请稍后重试')
+    }
+  }
+
+  mode(): string {
+    try {
+      return this.store?.getSync('mode', 'system') as string || 'system'
+    } catch {
+      return 'system'
+    }
+  }
+
+  setMode(mode: string): void {
+    this.applyMode(mode)
+    this.remember('mode', mode)
+  }
+
+  private applyMode(mode: string): void {
+    const color = mode === 'dark' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
+      mode === 'light' ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
+    try {
+      this.context?.getApplicationContext().setColorMode(color)
+    } catch {
+      throw new Error('切换外观失败')
+    }
+  }
+
+  private key(scope: string): string {
+    return scope + '.' + str(api.user, 'id')
+  }
+
+  enabled(scope: string): boolean {
+    try {
+      return this.store?.getSync(this.key(scope), '') === 'yes'
+    } catch {
+      return false
+    }
+  }
+
+  start(): void {
+    if (this.active || !api.hello()) return
+    this.active = true
+    this.timer = setInterval(() => { this.calendar() }, 30000)
+    this.calendar()
+    if (this.enabled('notifications')) this.notifications(true, false).catch(() => {})
+  }
+
+  stop(): void {
+    this.active = false
+    clearInterval(this.timer)
+    this.timer = -1
+    this.lastSnapshot = ''
+  }
+
+  async disconnect(): Promise<void> {
+    this.stop()
+    this.token = ''
+    // A previous launch may still have a valid device registration after a cold start.
+    try { await pushService.deleteToken() } catch {}
+    try { await notificationManager.setBadgeNumber(0) } catch {}
+  }
+
+  async notifications(on: boolean, ask: boolean = true): Promise<void> {
+    if (!this.context) return
+    const owner = str(api.user, 'id')
+    let token = ''
+    try {
+      if (!on) {
+        await pushService.deleteToken()
+        this.token = ''
+        this.remember(this.key('notifications'), '')
+        return
+      }
+      if (!(await notificationManager.isNotificationEnabled())) {
+        if (!ask) return
+        await notificationManager.requestEnableNotification(this.context)
+      }
+      if (!(await notificationManager.isNotificationEnabled())) {
+        throw new Error('未授权通知')
+      }
+      sync.badge()
+      token = await pushService.getToken()
+      if (!token) throw new Error('推送服务没有返回令牌')
+    } catch {
+      throw new Error('推送服务不可用，请检查通知权限和应用签名')
+    }
+    if (owner !== str(api.user, 'id') || token === this.token) return
+    await api.post('/push-devices', { provider: 'harmony', token: token })
+    if (owner !== str(api.user, 'id')) return
+    this.token = token
+    try {
+      this.remember(this.key('notifications'), 'yes')
+    } catch {
+      this.token = ''
+      try { await pushService.deleteToken() } catch {}
+      throw new Error('未能保存推送偏好，请稍后重试')
+    }
+  }
+
+  async useCalendar(enabled: boolean): Promise<void> {
+    if (!this.context) return
+    const key = this.key('calendar')
+    if (enabled) {
+      const manager = abilityAccessCtrl.createAtManager()
+      try {
+        const request = await manager.requestPermissionsFromUser(this.context, ['ohos.permission.READ_WHOLE_CALENDAR'])
+        if (request.authResults[0] !== 0) throw new Error('未授权日历')
+      } catch {
+        throw new Error('未获日历权限，可在系统设置中允许 Vital 读取日历')
+      }
+    }
+    this.remember(key, enabled ? 'yes' : '')
+    this.lastSnapshot = ''
+    if (enabled) await this.calendar()
+    else this.onCalendar('已停止同步，现有任务保留')
+  }
+
+  private async calendar(): Promise<void> {
+    if (!this.context || !this.active || !this.enabled('calendar') || this.syncing) return
+    this.syncing = true
+    const owner = str(api.user, 'id')
+    try {
+      const tokenId = this.context.applicationInfo.accessTokenId
+      if (abilityAccessCtrl.createAtManager().checkAccessTokenSync(tokenId, 'ohos.permission.READ_WHOLE_CALENDAR') !== 0) {
+        this.onCalendar('没有日历权限，已暂停同步')
+        return
+      }
+      const zone = str(api.user, 'timezone', 'UTC')
+      const day = todayIn(zone)
+      const start = atZone(day, zone)
+      const end = atZone(shiftDay(day, 8), zone)
+      const calendars = await calendarManager.getCalendarManager(this.context).getAllCalendars()
+      if (!calendars.length) throw new Error('未找到可读日历，保留原有任务')
+      let installation = this.store?.getSync('calendar.id', '') as string
+      if (!installation) {
+        installation = util.generateRandomUUID(true)
+        this.remember('calendar.id', installation)
+      }
+      const items: Obj[] = []
+      const keys: Set<string> = new Set()
+      for (const calendar of calendars) {
+        const events = await calendar.queryEventInstances(Date.parse(start), Date.parse(end))
+        for (const event of events) {
+          if (event.id === undefined || !Number.isFinite(event.startTime)) throw new Error('日历数据不完整，已跳过本次同步')
+          if (event.startTime < Date.parse(start) || event.startTime >= Date.parse(end)) continue
+          const title = (event.title || '').trim()
+          if (!title) continue
+          const instant = new Date(event.startTime).toISOString()
+          const dayKey = event.recurrenceRule ? ':' + localStamp(instant, zone).slice(0, 10) : ''
+          const key = 'harmony:' + installation + ':' + calendar.id + ':' + event.id + dayKey
+          if (keys.has(key) || items.length >= 200) throw new Error('日历条目重复或超过 200 条，已跳过本次同步')
+          keys.add(key)
+          items.push({ key: key, title: title.slice(0, 500), start: instant,
+            end: event.endTime > event.startTime ? new Date(event.endTime).toISOString() : null,
+            allDay: event.isAllDay === true })
+        }
+      }
+      // Permission can be revoked while the calendar provider is still enumerating.
+      if (!this.active || !this.enabled('calendar') || owner !== str(api.user, 'id') ||
+        abilityAccessCtrl.createAtManager().checkAccessTokenSync(tokenId, 'ohos.permission.READ_WHOLE_CALENDAR') !== 0) return
+      const input: Obj = { source: 'harmony', installationId: installation, windowStart: start, windowEnd: end, events: items }
+      const snapshot = JSON.stringify(input)
+      if (this.lastSnapshot === snapshot && Date.now() - this.lastUpload < 300000) return
+      const result = await api.post('/tasks/device-calendar', input)
+      this.lastSnapshot = snapshot
+      this.lastUpload = Date.now()
+      this.onCalendar('未来八天已同步，共 ' + items.length + ' 项日程')
+      if (num(result, 'created') + num(result, 'updated') + num(result, 'removed') > 0) api.onChange()
+    } catch (e) {
+      if (owner === str(api.user, 'id')) this.onCalendar('日历同步暂停 · ' + (e as Error).message)
+    } finally {
+      this.syncing = false
+    }
+  }
+}
+
+export const device = new Device()

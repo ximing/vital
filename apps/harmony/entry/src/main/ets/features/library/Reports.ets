@@ -1,0 +1,224 @@
+import { api } from '../../core/Api'
+import { Obj, str, num, flag, rows, obj, ymd } from '../../core/Json'
+import { heatmapCells, periodNames, periods, shiftPeriod } from './Model'
+import { notice, Chip, Issue, markChecklist } from './Controls'
+
+@Component
+export struct Reports {
+  @Prop selectedId: string = ''
+  @State private openedId: string = ''
+  @Prop @Watch('refresh') revision: number
+  go: (route: string, id: string) => void = () => {}
+  @State private selected: number = 0
+  @State private data: Obj = {}
+  @State private heat: Obj[] = []
+  @State private error: string = ''
+  @State private loading: boolean = false
+  @State private opening: boolean = false
+  private at: string = ''
+  private sequence: number = 0
+
+  aboutToAppear(): void {
+    this.refresh()
+  }
+
+  aboutToDisappear(): void {
+    this.sequence++
+  }
+
+  private refresh(): void {
+    this.load(this.selected, this.at)
+  }
+
+  private today(): string {
+    const stamp = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: str(api.user, 'timezone', 'UTC'), year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date())
+    return /^\d{4}-\d{2}-\d{2}$/.test(stamp) ? stamp : ymd()
+  }
+
+  private query(): string {
+    return '?type=' + periods[this.selected] + (this.at ? '&at=' + this.at : '')
+  }
+
+  private async load(index: number, at: string): Promise<void> {
+    if (at && at > this.today()) return
+    const serial = ++this.sequence
+    if (this.selected !== index || this.at !== at) {
+      this.data = {}
+      this.openedId = ''
+    }
+    this.selected = index
+    this.at = at
+    this.loading = true
+    this.error = ''
+    try {
+      const result = await api.get('/reports/overview' + this.query())
+      if (serial !== this.sequence) return
+      this.heat = heatmapCells(rows(result, 'heatmap'), str(result, 'heatmapGrain'))
+      this.data = result
+      if (index === 1) markChecklist('openedWeekly')
+    } catch (err) {
+      if (serial === this.sequence) this.error = (err as Error).message
+    } finally {
+      if (serial === this.sequence) this.loading = false
+    }
+  }
+
+  // The server creates an empty report if the period is new. Do this only on explicit open.
+  private async openReport(): Promise<void> {
+    if (this.opening || this.loading) return
+    this.opening = true
+    const query = this.query()
+    try {
+      const report = await api.get('/reports/current' + query)
+      if (query === this.query()) {
+        this.openedId = str(report, 'id')
+        this.go('report', this.openedId)
+      }
+    } catch (err) {
+      notice(this.getUIContext(), (err as Error).message)
+    } finally {
+      this.opening = false
+    }
+  }
+
+  private start(): string {
+    return str(obj(this.data, 'period'), 'start')
+  }
+
+  private shift(by: number): string {
+    return shiftPeriod(this.start(), periods[this.selected], by)
+  }
+
+  private pick(): void {
+    this.getUIContext().showDatePickerDialog({
+      selected: new Date(this.start() + 'T12:00:00'), start: new Date(1900, 0, 1),
+      end: new Date(this.today() + 'T23:59:59'), onDateAccept: (date: Date) => this.load(this.selected, ymd(date))
+    })
+  }
+
+  private heatText(cell: Obj): string {
+    const date = str(cell, 'date')
+    const grain = str(this.data, 'heatmapGrain')
+    if (grain === 'year') return date.slice(0, 4)
+    if (grain === 'month') return Number(date.slice(5, 7)).toString() + '月'
+    return Number(date.slice(8)).toString()
+  }
+
+  @Builder
+  private stat(label: string, key: string) {
+    Column({ space: 3 }) {
+      Text(num(obj(this.data, 'totals'), key).toString()).fontSize(26).fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.deep'))
+      Text(label).fontWeight(FontWeight.Medium).fontSize(13).fontColor($r('app.color.muted'))
+    }.layoutWeight(1)
+  }
+
+  @Builder
+  private period() {
+    Column({ space: 14 }) {
+      Row({ space: 6 }) {
+        Button('‹').padding(0).width(38).height(38).fontSize(22).fontColor($r('app.color.deep'))
+          .accessibilityText('上一期').backgroundColor($r('app.color.mutedSurface'))
+          .onClick(() => this.load(this.selected, this.shift(-1)))
+        Text(str(obj(this.data, 'period'), 'label', this.start()) + '  ▾').layoutWeight(1)
+          .fontWeight(FontWeight.Medium).fontSize(17).fontColor($r('app.color.ink')).textAlign(TextAlign.Center)
+          .onClick(() => this.pick())
+        Button('›').padding(0).width(38).height(38).fontSize(22).fontColor($r('app.color.deep'))
+          .accessibilityText('下一期').backgroundColor($r('app.color.mutedSurface'))
+          .enabled(this.shift(1) <= this.today()).onClick(() => this.load(this.selected, this.shift(1)))
+      }.width('100%')
+      Row() {
+        this.stat('完成', 'completed')
+        this.stat('结转', 'carried')
+        this.stat('收集', 'captured')
+      }.width('100%')
+      Row({ space: 8 }) {
+        Chip({ label: '回到当期', action: () => this.load(this.selected, '') })
+        Button(this.opening ? '打开中…' : this.openedId && this.openedId === this.selectedId ?
+          '正在阅读' + periodNames[this.selected] : '打开' + periodNames[this.selected] + '  →')
+          .fontSize(14).padding({ left: 4, right: 4 }).height(42).layoutWeight(1).fontColor($r('app.color.onAccent'))
+          .backgroundColor($r('app.color.accent')).enabled(!this.opening && !this.loading)
+          .onClick(() => this.openReport())
+      }.width('100%')
+    }.width('100%').padding(16).borderRadius(18)
+    .backgroundColor(this.openedId && this.openedId === this.selectedId ? $r('app.color.accentSoft') : $r('app.color.surface'))
+  }
+
+  @Builder
+  private calendar() {
+    Column({ space: 10 }) {
+      if (str(this.data, 'heatmapGrain') === 'day') {
+        Row() {
+          ForEach(['一', '二', '三', '四', '五', '六', '日'], (d: string) => {
+            Text(d).fontSize(12).fontColor($r('app.color.muted')).layoutWeight(1).textAlign(TextAlign.Center)
+          }, (d: string) => d)
+        }.width('100%')
+      }
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.heat, (cell: Obj) => {
+          Column() {
+            if (str(cell, 'date')) {
+              Column({ space: 2 }) {
+                Text(this.heatText(cell)).fontSize(13).fontWeight(FontWeight.Medium)
+                  .fontColor(str(cell, 'date') === this.start() ? $r('app.color.onAccent') : $r('app.color.ink'))
+                if (flag(cell, 'wrote')) {
+                  Circle().width(4).height(4)
+                    .fill(str(cell, 'date') === this.start() ? $r('app.color.onAccent') : $r('app.color.accent'))
+                }
+              }.width('94%').height(36).borderRadius(13).justifyContent(FlexAlign.Center)
+              .backgroundColor(str(cell, 'date') === this.start() ? $r('app.color.accent') :
+                (num(cell, 'completed') > 0 ? $r('app.color.accentSoft') : $r('app.color.canvas')))
+              .opacity(str(cell, 'date') > this.today() ? 0.42 : 1)
+              .accessibilityText(str(cell, 'date') + ' 完成 ' + num(cell, 'completed').toString() + ' 件')
+              .onClick(() => this.load(this.selected, str(cell, 'date')))
+            }
+          }.width(str(this.data, 'heatmapGrain') === 'day' ? '14.28%' : '25%').height(40)
+        }, (cell: Obj, index: number) => index.toString() + str(cell, 'date') +
+          num(cell, 'completed').toString() + flag(cell, 'wrote').toString() + this.start())
+      }.width('100%')
+      Text('浅绿表示完成待办，圆点表示写过回顾。').fontSize(12).fontColor($r('app.color.muted'))
+      Text('连续完成 ' + num(obj(this.data, 'streaks'), 'completedDays') + ' 天  ·  连续记录 ' +
+        num(obj(this.data, 'streaks'), 'wroteDays') + ' 天').fontSize(13).fontColor($r('app.color.deep'))
+    }.width('100%').padding(14).alignItems(HorizontalAlign.Start).borderRadius(18).backgroundColor($r('app.color.surface'))
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 14 }) {
+        Row() {
+          ForEach(periodNames, (name: string, index: number) => {
+            Text(name).layoutWeight(1).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
+              .fontColor(this.selected === index ? $r('app.color.deep') : $r('app.color.muted'))
+              .backgroundColor(this.selected === index ? $r('app.color.accentSoft') : $r('app.color.surface'))
+              .height(36).fontSize(14).borderRadius(12).onClick(() => this.load(index, ''))
+          }, (name: string) => name)
+        }.width('100%').padding(4).borderRadius(15).backgroundColor($r('app.color.surface'))
+        if (this.error) {
+          Issue({ message: this.error, retry: () => this.refresh() })
+        }
+        if (this.start()) {
+          this.period()
+          Text('历史回顾').fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium)
+          this.calendar()
+          Text('最近完成').fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium)
+          if (!rows(this.data, 'recentDone').length) {
+            Text('本期还没有完成记录').fontColor($r('app.color.muted')).fontSize(14)
+          }
+          ForEach(rows(this.data, 'recentDone'), (item: Obj) => {
+            Row({ space: 10 }) {
+              Text('✓').fontColor($r('app.color.accent')).fontSize(16)
+              Text(str(item, 'title')).layoutWeight(1).fontSize(15).fontColor($r('app.color.ink')).maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(str(item, 'completedAt').slice(5, 10)).fontSize(12).fontColor($r('app.color.muted'))
+            }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
+            .onClick(() => this.go('task', str(item, 'taskId')))
+          }, (item: Obj) => str(item, 'taskId') + str(item, 'completedAt') + str(item, 'title'))
+        } else if (this.loading) {
+          LoadingProgress().height(34).width(34).color($r('app.color.accent'))
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 6, bottom: 24 })
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+}

@@ -32,6 +32,23 @@ function task(overrides: Partial<CalendarSyncTask> = {}): CalendarSyncTask {
 }
 
 describe('device calendar sync plan', () => {
+  it('isolates HarmonyOS snapshots by installation and leaves Android tasks alone', () => {
+    const installationId = '5a4e6203-67fb-49b1-a4e4-13e11d672634';
+    const key = `harmony:${installationId}:work:12`;
+    const event = { key, title: '周会', start: START, allDay: false };
+    const snapshot = { ...input([event], 'harmony'), installationId };
+    expect(deviceCalendarSyncSchema.parse(snapshot)).toEqual(snapshot);
+    expect(deviceCalendarSyncSchema.safeParse(input([event], 'android')).success).toBe(false);
+    expect(deviceCalendarSyncSchema.safeParse(input([], 'harmony')).success).toBe(false);
+    const existing = [
+      task({ id: 'android', calendarKey: 'android:work:12' }),
+      task({ id: 'tablet', calendarKey: key }),
+      task({ id: 'phone', calendarKey: 'harmony:1120e0c6-14d3-4283-acd1-3e1decd945e7:work:12' }),
+    ];
+    expect(planDeviceCalendarSync({ ...snapshot, events: [] }, existing).remove).toEqual(['tablet']);
+    expect(planDeviceCalendarSync(snapshot, existing.slice(0, 1)).create).toEqual([]);
+  });
+
   it('adds an event, then updates the same task when the clock or title changes', () => {
     const created = planDeviceCalendarSync(input([{ key: 'mac:week', title: '周会', start: START, allDay: false }]), []);
     expect(created.create.map((event) => event.key)).toEqual(['mac:week']);

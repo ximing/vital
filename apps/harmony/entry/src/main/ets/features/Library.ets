@@ -1,0 +1,34 @@
+import { Inbox, Capture } from './library/Inbox'
+import { Article } from './library/Article'
+import { Reports } from './library/Reports'
+import { ReportEditor } from './library/ReportEditor'
+import { SearchPanel } from './library/Search'
+
+@Component
+export struct Library {
+  @Prop route: string
+  @Prop entityId: string
+  @Prop revision: number
+  @Prop selectedId: string = ''
+  @Prop paneWidth: number
+  go: (route: string, id: string) => void = () => {}
+  back: () => void = () => {}
+
+  build() {
+    Column() {
+      if (this.route === 'inbox') {
+        Inbox({ revision: this.revision, go: this.go, selectedId: this.selectedId })
+      } else if (this.route === 'article') {
+        Article({ itemId: this.entityId, go: this.go, back: this.back, revision: this.revision })
+      } else if (this.route === 'capture') {
+        Capture({ initial: this.entityId, back: this.back })
+      } else if (this.route === 'reports') {
+        Reports({ revision: this.revision, go: this.go, selectedId: this.selectedId })
+      } else if (this.route === 'report') {
+        ReportEditor({ reportId: this.entityId, revision: this.revision, go: this.go, paneWidth: this.paneWidth })
+      } else {
+        SearchPanel({ selectedId: this.selectedId, choose: (kind: string, id: string) => this.go(kind === 'inbox' ? 'article' : kind, id) })
+      }
+    }.width('100%').height('100%')
+  }
+}

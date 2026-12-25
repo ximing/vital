@@ -243,18 +243,23 @@ Chrome 扩展（MV3 / WXT）可以把当前页、选区或图片存进稍后读�
 
 ## Web · 桌面 · 移动
 
-三端共用同步协议和同一份后端。桌面是套了壳的 Web；移动端是为手机重排过的原生界面。
+各端共用同步协议和后端。桌面端打开 Web 界面，安卓和鸿蒙各有移动客户端。
 
 | 端 | 技术 | 鉴权 |
 | --- | --- | --- |
 | **Web** | Vite / React，`localhost:5180` | Cookie（刷新令牌 httpOnly） |
 | **桌面** | Tauri 2，打开线上同一套 Web | 与浏览器相同的 cookie |
-| **移动** | Expo / React Native（Android） | Bearer；启动时可检查 GitHub Release 自更新 APK |
+| **Android** | Expo / React Native | Bearer，启动时可检查 GitHub Release 自更新 APK |
+| **[HarmonyOS](apps/harmony/README.md)** | ArkTS / ArkUI，支持手机、折叠屏和平板 | Bearer，刷新令牌使用 Asset Store 安全存储 |
 | **扩展** | Chrome MV3 / WXT | Bearer，用于一键收集 |
 
 ![移动端今天](docs/screenshots/mobile-today.png)
 
 ![移动端收集](docs/screenshots/mobile-inbox.png)
+
+[鸿蒙版](apps/harmony/README.md)会按窗口宽度切换布局。展开折叠屏后，可以在左侧选任务、在右侧继续编辑。下图为 DevEco 原生预览，使用示例数据。
+
+![鸿蒙折叠屏任务编辑](docs/screenshots/harmony-unfolded.jpg)
 
 Android 发布：打 `vMAJOR.MINOR.PATCH` tag，`.github/workflows/android-release.yml` 会把 `app-release.apk` 挂到该 Release。应用启动时读 `GET /api/v1/app/android`，有新 `versionCode` 时用系统下载器后台拉取，下完后在「我的」里安装。
 
@@ -281,6 +286,7 @@ pnpm workspace + Turbo，Node ≥ 22，包名 `@vital/*`。
 apps/web          Vite / React（cookie auth）
 apps/desktop      Tauri 2（打开线上 Web，登录与浏览器相同）
 apps/mobile       Expo（bearer）
+apps/harmony      HarmonyOS ArkTS / ArkUI（bearer）
 apps/extension    Chrome MV3 / WXT（bearer）
 apps/server       Fastify 5 + Drizzle + PostgreSQL
 packages/tokens   设计 tokens（Pulse / Sora）

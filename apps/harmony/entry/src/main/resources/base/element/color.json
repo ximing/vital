@@ -1,0 +1,19 @@
+{
+  "color": [
+    { "name": "canvas", "value": "#F3F5F2" },
+    { "name": "surface", "value": "#FAFBF9" },
+    { "name": "mutedSurface", "value": "#EBEEE9" },
+    { "name": "elevated", "value": "#FFFFFF" },
+    { "name": "accentSoft", "value": "#DFEDE4" },
+    { "name": "ink", "value": "#1B211D" },
+    { "name": "muted", "value": "#555E56" },
+    { "name": "subtle", "value": "#717B73" },
+    { "name": "onAccent", "value": "#FFFFFF" },
+    { "name": "accent", "value": "#1C7A4F" },
+    { "name": "deep", "value": "#155E3D" },
+    { "name": "danger", "value": "#CE4A45" },
+    { "name": "amber", "value": "#B4761E" },
+    { "name": "blue", "value": "#3D6FD1" },
+    { "name": "line", "value": "#E2E6E0" }
+  ]
+}

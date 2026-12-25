@@ -477,6 +477,13 @@
       "when": 1792425600000,
       "tag": "0067_oidc_identities",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1792512000000,
+      "tag": "0068_harmony_push",
+      "breakpoints": true
     }
   ]
 }

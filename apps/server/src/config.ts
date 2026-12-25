@@ -80,6 +80,8 @@ export const envSchema = z.object({
   // AppGallery Connect app OAuth client. Empty disables Huawei push.
   HUAWEI_PUSH_CLIENT_ID: optionalNonEmpty(z.string().min(1)),
   HUAWEI_PUSH_CLIENT_SECRET: optionalNonEmpty(z.string().min(1)),
+  // HarmonyOS Push Kit v3 service account JSON, mounted outside the repository.
+  HARMONY_PUSH_ACCOUNT_FILE: optionalNonEmpty(z.string().min(1)),
   NOTIFY_ICON_URL: z.string().url().optional(),
   WORKER_POLL_MS: z.coerce.number().int().min(1_000).default(15_000),
   WORKER_CLAIM_LIMIT: z.coerce.number().int().min(1).max(100).default(20),

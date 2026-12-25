@@ -1,0 +1,313 @@
+import { LengthMetrics } from '@kit.ArkUI'
+import { common } from '@kit.AbilityKit'
+import { preferences, uniformTypeDescriptor } from '@kit.ArkData'
+import { pasteboard } from '@kit.BasicServicesKit'
+import { systemShare } from '@kit.ShareKit'
+import { api } from '../../core/Api'
+import { Obj, obj, rows, str } from '../../core/Json'
+import { webUrl } from './Model'
+import { notice, Chip, Issue } from './Controls'
+import { Block, ReaderSource, ReadingBlock } from './Reader'
+
+@Component
+export struct Article {
+  @Prop itemId: string
+  @Prop @Watch('refresh') revision: number
+  go: (route: string, id: string) => void = () => {}
+  back: () => void = () => {}
+  @State private item: Obj = {}
+  @State private fontPx: number = 17
+  @State private tags: Obj[] = []
+  @State private threads: Obj[] = []
+  @State private similar: Obj[] = []
+  @State private newTag: string = ''
+  @State private expanded: boolean = false
+  @State private busy: boolean = false
+  @State private error: string = ''
+  private scroller: Scroller = new Scroller()
+  private reader: ReaderSource = new ReaderSource()
+  private marked: boolean = false
+  private sequence: number = 0
+  private pref?: preferences.Preferences
+
+  aboutToAppear(): void {
+    try {
+      this.pref = preferences.getPreferencesSync(this.contextOfPage(), { name: 'article' })
+      this.fontPx = this.pref.getSync('readerSize', 17) as number
+    } catch {
+      this.fontPx = 17
+    }
+    this.refresh()
+  }
+
+  aboutToDisappear(): void {
+    this.sequence++
+  }
+
+  private contextOfPage(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext
+  }
+
+  private path(): string {
+    return '/inbox/' + encodeURIComponent(this.itemId)
+  }
+
+  private toast(message: string): void {
+    notice(this.getUIContext(), message)
+  }
+
+  private async changeSize(): Promise<void> {
+    this.fontPx = this.fontPx >= 21 ? 15 : this.fontPx + 2
+    try {
+      this.pref?.putSync('readerSize', this.fontPx)
+      await this.pref?.flush()
+    } catch {
+      this.toast('本次字号已调整，未能保存偏好')
+    }
+  }
+
+  private async follow(url: string): Promise<void> {
+    if (!webUrl(url)) return
+    try {
+      await this.contextOfPage().openLink(webUrl(url))
+    } catch {
+      this.toast('无法打开该链接')
+    }
+  }
+
+  private async linkAction(share: boolean): Promise<void> {
+    const link = webUrl(str(this.item, 'originalUrl'))
+    if (!link) return
+    try {
+      if (share) {
+        const record = new systemShare.SharedData({
+          utd: uniformTypeDescriptor.UniformDataType.HYPERLINK, content: link, title: str(this.item, 'title')
+        })
+        const controller = new systemShare.ShareController(record)
+        await controller.show(this.contextOfPage(), {})
+      } else {
+        await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, link))
+        this.toast('已复制原文链接')
+      }
+    } catch {
+      this.toast(share ? '无法分享此链接' : '复制失败')
+    }
+  }
+
+  private async refresh(): Promise<void> {
+    if (this.busy) return
+    const serial = ++this.sequence
+    try {
+      const next = await api.get(this.path())
+      if (serial !== this.sequence) return
+      this.error = ''
+      if (str(next, 'updatedAt') !== str(this.item, 'updatedAt') || !str(this.item, 'id')) {
+        this.reader.update(next)
+        this.item = next
+      }
+      if (!this.marked && !str(next, 'readAt')) {
+        this.marked = true
+        await this.change('patch', { readAt: new Date().toISOString() })
+      }
+    } catch (err) {
+      if (serial === this.sequence) this.error = (err as Error).message
+    }
+  }
+
+  private async toggleMore(): Promise<void> {
+    this.expanded = !this.expanded
+    if (!this.expanded) return
+    try {
+      this.scroller.scrollToIndex(0, false, ScrollAlign.START)
+      const data = await Promise.all([api.get('/tags'), api.get('/outcomes?status=open')])
+      this.tags = rows(data[0])
+      this.threads = rows(data[1])
+    } catch (err) {
+      this.toast((err as Error).message)
+    }
+  }
+
+  private tagIds(): string[] {
+    const ids = this.item['tagIds']
+    return Array.isArray(ids) ? (ids as string[]) : []
+  }
+
+  private async updateTag(id: string): Promise<void> {
+    if (this.busy) return
+    const name = this.newTag.trim()
+    const creating = !id
+    if (creating && !name) return
+    const ids = this.tagIds().slice()
+    if (creating) {
+      this.busy = true
+      try {
+        const old = this.tags.find((tag: Obj) => str(tag, 'name').toLowerCase() === name.toLowerCase())
+        const tag = old || await api.post('/tags', { name: name })
+        if (!old) this.tags = this.tags.concat([tag])
+        id = str(tag, 'id')
+        this.newTag = ''
+        if (ids.includes(id)) return
+      } catch (err) {
+        this.toast((err as Error).message)
+        return
+      } finally {
+        this.busy = false
+      }
+    }
+    if (!ids.includes(id)) ids.push(id)
+    else ids.splice(ids.indexOf(id), 1)
+    await this.change('patch', { tagIds: ids })
+  }
+
+  private async remove(): Promise<void> {
+    try {
+      const answer = await this.getUIContext().getPromptAction().showDialog({
+        title: '从收集箱删除？', message: str(this.item, 'title'),
+        buttons: [{ text: '取消', color: $r('app.color.muted') }, { text: '删除', color: $r('app.color.danger') }]
+      })
+      if (answer.index === 1) await this.change('delete')
+    } catch {
+      // Dismissing the prompt leaves the article untouched.
+    }
+  }
+
+  private async change(mode: string, data: Obj = {}): Promise<void> {
+    if (this.busy) return
+    this.busy = true
+    this.sequence++
+    try {
+      if (mode === 'delete') {
+        await api.del(this.path())
+        this.back()
+      } else if (mode === 'patch') {
+        if (data['readAt'] !== undefined) this.marked = true
+        this.item = await api.patch(this.path(), data)
+      } else if (mode === 'errand') {
+        await api.post(this.path() + '/errand', {})
+        this.toast('已请助手阅读')
+      } else {
+        const result = await api.post(this.path() + '/' + mode, {})
+        this.item = obj(result, 'inbox')
+        if (mode === 'convert') {
+          this.similar = rows(result, 'similarOpenTasks')
+          if (!this.similar.length) this.similar = rows(obj(result, 'task'), 'similarOpenTasks')
+          if (this.similar.length) this.scroller.scrollToIndex(0, false, ScrollAlign.START)
+          this.toast('已转为待办')
+        } else this.toast('已转存至 Inwit')
+      }
+    } catch (err) {
+      this.toast((err as Error).message)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  @Builder
+  private organize() {
+    Column({ space: 10 }) {
+      Text('标签').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+        ForEach(this.tags, (tag: Obj) => {
+          Chip({ label: '#' + str(tag, 'name'), active: this.tagIds().includes(str(tag, 'id')),
+            action: () => this.updateTag(str(tag, 'id')) })
+        }, (tag: Obj) => str(tag, 'id'))
+      }
+      Row({ space: 8 }) {
+        TextInput({ text: this.newTag, placeholder: '新标签' }).layoutWeight(1).fontSize(15)
+          .backgroundColor($r('app.color.surface')).fontColor($r('app.color.ink'))
+          .onChange((v: string) => { this.newTag = v }).onSubmit(() => this.updateTag(''))
+        Chip({ label: '添加', disabled: !this.newTag.trim(), action: () => this.updateTag('') })
+      }.width('100%')
+      Text('所属线程').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+        Chip({ label: '未关联', active: !str(this.item, 'outcomeId'), action: () => this.change('patch', { outcomeId: null }) })
+        ForEach(this.threads, (thread: Obj) => {
+          Chip({ label: str(thread, 'name'), active: str(this.item, 'outcomeId') === str(thread, 'id'),
+            action: () => this.change('patch', { outcomeId: str(thread, 'id') }) })
+        }, (thread: Obj) => str(thread, 'id'))
+      }
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+        if (webUrl(str(this.item, 'originalUrl'))) {
+          Chip({ label: '复制链接', action: () => this.linkAction(false) })
+          Chip({ label: '分享', action: () => this.linkAction(true) })
+        }
+        Chip({ label: str(this.item, 'readAt') ? '标为未读' : '标为已读',
+          action: () => this.change('patch', { readAt: str(this.item, 'readAt') ? null : new Date().toISOString() }) })
+        Chip({ label: '请助手阅读', action: () => this.change('errand') })
+        Chip({ label: str(this.item, 'inwitDocumentId') ? '已转存' : '转存 Inwit',
+          disabled: str(this.item, 'inwitDocumentId') !== '', action: () => this.change('export-inwit') })
+        Chip({ label: '删除', danger: true, action: () => this.remove() })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14)
+    .backgroundColor($r('app.color.elevated')).enabled(!this.busy)
+  }
+
+  @Builder
+  private header() {
+    Column({ space: 12 }) {
+      Text(str(this.item, 'title')).fontSize(25).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        .lineHeight(34).copyOption(CopyOptions.LocalDevice)
+      Text([str(this.item, 'siteName'), str(this.item, 'byline'), str(this.item, 'capturedAt').slice(0, 10)]
+        .filter((v: string) => v.length > 0).join(' · ')).fontSize(13).fontColor($r('app.color.muted'))
+      if (webUrl(str(this.item, 'originalUrl'))) {
+        Text('原文 ↗  ' + str(this.item, 'originalUrl')).fontColor($r('app.color.accent')).fontSize(14)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).onClick(() => this.follow(str(this.item, 'originalUrl')))
+      }
+      if (this.expanded) {
+        this.organize()
+      }
+      if (this.similar.length) {
+        Text('可能相关的待办').fontColor($r('app.color.muted')).fontSize(14)
+        ForEach(this.similar, (task: Obj) => {
+          Text(str(task, 'title')).fontColor($r('app.color.accent')).fontSize(15)
+            .onClick(() => this.go('task', str(task, 'id')))
+        }, (task: Obj) => str(task, 'id'))
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 14, bottom: 12 })
+  }
+
+  build() {
+    Column({ space: 6 }) {
+      if (this.error) {
+        Issue({ message: this.error, retry: () => this.refresh() })
+      }
+      if (str(this.item, 'id')) {
+        Scroll() {
+          Row({ space: 6 }) {
+            Chip({ label: 'Aa ' + this.fontPx.toString(), action: () => this.changeSize() })
+            if (str(this.item, 'status') !== 'converted') {
+              Chip({ label: str(this.item, 'status') === 'later' ? '已收藏' : '收藏',
+                active: str(this.item, 'status') === 'later', disabled: this.busy,
+                action: () => this.change('patch', { status: str(this.item, 'status') === 'later' ? 'unread' : 'later' }) })
+              Chip({ label: str(this.item, 'status') === 'archived' ? '取消归档' : '归档', disabled: this.busy,
+                action: () => this.change('patch', { status: str(this.item, 'status') === 'archived' ? 'unread' : 'archived' }) })
+            }
+            Chip({ label: this.expanded ? '收起' : '更多', active: this.expanded, action: () => this.toggleMore() })
+          }
+        }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
+        List({ space: 6, scroller: this.scroller }) {
+          ListItem() {
+            this.header()
+          }
+          LazyForEach(this.reader, (block: Block) => {
+            ListItem() {
+              ReadingBlock({ block: block, fontPx: this.fontPx, follow: (url: string) => this.follow(url) })
+            }
+          }, (_block: Block, index: number) => this.reader.key(index))
+        }.layoutWeight(1).width('100%')
+        Row({ space: 8 }) {
+          if (str(this.item, 'outcomeId')) {
+            Chip({ label: '打开线程', action: () => this.go('thread', str(this.item, 'outcomeId')) })
+          }
+          if (str(this.item, 'convertedTaskId')) {
+            Chip({ label: '查看待办', active: true, action: () => this.go('task', str(this.item, 'convertedTaskId')) })
+          } else if (str(this.item, 'status') !== 'converted') {
+            Chip({ label: '转为待办', active: true, disabled: this.busy, action: () => this.change('convert') })
+          }
+        }.width('100%').justifyContent(FlexAlign.End)
+      } else if (!this.error) {
+        LoadingProgress().width(38).height(38).color($r('app.color.accent'))
+      }
+    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 6, bottom: 10 }).backgroundColor($r('app.color.surface'))
+  }
+}

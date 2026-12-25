@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "weather_location", "value": "查询当前位置天气时获取大致位置。" },
+    { "name": "read_calendar", "value": "将未来八天的日历标题和时间同步为 Vital 待办。" }
+  ]
+}

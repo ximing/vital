@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { PushProvider } from '@vital/dto';
 import { getDb } from '../db/index.js';
 import { pushDeliveries, pushDevices, type NotificationOutboxRow } from '../db/schema.js';
+import { harmonyPushConfigured, sendHarmonyPush } from './harmony-push.js';
 import { huaweiPushConfigured, pushTargetOf, sendHuaweiPush } from './huawei-push.js';
 
 export async function upsertPushDevice(
@@ -11,29 +12,17 @@ export async function upsertPushDevice(
   token: string,
 ): Promise<{ id: string; provider: PushProvider }> {
   const now = new Date();
-  const existing = await getDb()
-    .select()
-    .from(pushDevices)
-    .where(and(eq(pushDevices.provider, provider), eq(pushDevices.token, token)))
-    .limit(1);
-  const found = existing[0];
-  if (found) {
-    await getDb()
-      .update(pushDevices)
-      .set({ userId, updatedAt: now })
-      .where(eq(pushDevices.id, found.id));
-    return { id: found.id, provider };
-  }
-  const id = randomUUID();
-  await getDb().insert(pushDevices).values({
-    id,
-    userId,
-    provider,
-    token,
-    createdAt: now,
-    updatedAt: now,
-  });
-  return { id, provider };
+  // Foreground resume and the user enabling notifications can overlap.
+  const [saved] = await getDb()
+    .insert(pushDevices)
+    .values({ id: randomUUID(), userId, provider, token, createdAt: now, updatedAt: now })
+    .onConflictDoUpdate({
+      target: [pushDevices.provider, pushDevices.token],
+      set: { userId, updatedAt: now },
+    })
+    .returning({ id: pushDevices.id });
+  if (!saved) throw new Error('Failed to register push device');
+  return { id: saved.id, provider };
 }
 
 export type HuaweiDeliverySummary = {
@@ -49,13 +38,16 @@ export async function deliverHuaweiForJob(
   now: Date,
   copy: { title: string; msg: string },
 ): Promise<HuaweiDeliverySummary> {
-  if (!huaweiPushConfigured()) {
+  const enabled: PushProvider[] = [];
+  if (huaweiPushConfigured()) enabled.push('huawei');
+  if (harmonyPushConfigured()) enabled.push('harmony');
+  if (enabled.length === 0) {
     return { skipped: true, allSent: true, allDone: true, retryable: false, lastError: null };
   }
   const devices = await getDb()
     .select()
     .from(pushDevices)
-    .where(and(eq(pushDevices.userId, job.userId), eq(pushDevices.provider, 'huawei')));
+    .where(and(eq(pushDevices.userId, job.userId), inArray(pushDevices.provider, enabled)));
   if (devices.length === 0) {
     return { skipped: true, allSent: true, allDone: true, retryable: false, lastError: null };
   }
@@ -72,7 +64,8 @@ export async function deliverHuaweiForJob(
   for (const device of devices) {
     const done = prior.get(device.id);
     if (done?.status === 'sent' || (done?.status === 'failed' && done.permanent)) continue;
-    const result = await sendHuaweiPush({
+    const send = device.provider === 'harmony' ? sendHarmonyPush : sendHuaweiPush;
+    const result = await send({
       token: device.token,
       title: copy.title,
       body: copy.msg,
@@ -83,34 +76,36 @@ export async function deliverHuaweiForJob(
     if (!result.ok) {
       lastError = result.error;
       if (!result.permanent) retryable = true;
-      if (result.invalidToken) {
-        await getDb().delete(pushDevices).where(eq(pushDevices.id, device.id));
-      }
     }
-    if (done) {
-      await getDb()
-        .update(pushDeliveries)
-        .set({
+    await getDb().transaction(async (tx) => {
+      if (!result.ok && result.invalidToken) {
+        await tx.delete(pushDevices).where(and(eq(pushDevices.id, device.id), eq(pushDevices.userId, job.userId)));
+      }
+      if (done) {
+        await tx
+          .update(pushDeliveries)
+          .set({
+            status,
+            permanent,
+            lastError: result.ok ? null : result.error.slice(0, 500),
+            sentAt: result.ok ? now : null,
+            updatedAt: now,
+          })
+          .where(eq(pushDeliveries.id, done.id));
+      } else {
+        await tx.insert(pushDeliveries).values({
+          id: randomUUID(),
+          outboxId: job.id,
+          deviceId: device.id,
           status,
           permanent,
           lastError: result.ok ? null : result.error.slice(0, 500),
           sentAt: result.ok ? now : null,
+          createdAt: now,
           updatedAt: now,
-        })
-        .where(eq(pushDeliveries.id, done.id));
-    } else {
-      await getDb().insert(pushDeliveries).values({
-        id: randomUUID(),
-        outboxId: job.id,
-        deviceId: device.id,
-        status,
-        permanent,
-        lastError: result.ok ? null : result.error.slice(0, 500),
-        sentAt: result.ok ? now : null,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
+        });
+      }
+    });
   }
 
   const after = await getDb()

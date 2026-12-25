@@ -152,7 +152,7 @@ export const pushDevices = pgTable(
   (t) => [
     unique('push_devices_provider_token_uidx').on(t.provider, t.token),
     index('idx_push_devices_user').on(t.userId),
-    check('push_devices_provider_check', sql`${t.provider} IN ('huawei')`),
+    check('push_devices_provider_check', sql`${t.provider} IN ('huawei', 'harmony')`),
   ],
 );
 

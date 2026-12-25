@@ -134,7 +134,7 @@ export type PatchNotificationChannelInput = z.infer<typeof patchNotificationChan
 
 export const notificationChannelIdParamsSchema = z.object({ id: uuidSchema });
 
-export const pushProviderSchema = z.enum(['huawei']);
+export const pushProviderSchema = z.enum(['huawei', 'harmony']);
 export type PushProvider = z.infer<typeof pushProviderSchema>;
 
 export const registerPushDeviceInputSchema = z.object({

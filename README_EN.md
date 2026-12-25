@@ -239,18 +239,23 @@ Light, dark, or follow the system. Web, desktop, and mobile share the same Emera
 
 ## Web · desktop · mobile
 
-Three clients, one sync protocol, one backend. Desktop wraps the web UI; mobile is a native layout for the phone.
+All clients share a sync protocol and backend. Desktop wraps the web UI. Android and HarmonyOS each have a mobile app.
 
 | Client | Stack | Auth |
 | --- | --- | --- |
 | **Web** | Vite / React at `:5180` | Cookie (httpOnly refresh) |
 | **Desktop** | Tauri 2 opening the hosted web app | Same cookie as the browser |
-| **Mobile** | Expo / React Native (Android) | Bearer; can self-update the APK from GitHub Releases |
+| **Android** | Expo / React Native | Bearer, with APK updates from GitHub Releases |
+| **[HarmonyOS](apps/harmony/README.md)** | ArkTS / ArkUI for phones, foldables and tablets | Bearer, with the refresh token stored in Asset Store |
 | **Extension** | Chrome MV3 / WXT | Bearer, for one-click capture |
 
 ![Mobile today](docs/screenshots/mobile-today.png)
 
 ![Mobile inbox](docs/screenshots/mobile-inbox.png)
+
+The [HarmonyOS app](apps/harmony/README.md) keeps the current edit open as the window expands. This native DevEco preview shows a task on an unfolded screen using sample data.
+
+![HarmonyOS task editor on an unfolded screen](docs/screenshots/harmony-unfolded.jpg)
 
 Android release: push a `vMAJOR.MINOR.PATCH` tag; `.github/workflows/android-release.yml` attaches `app-release.apk`. The app reads `GET /api/v1/app/android` on launch; a newer `versionCode` downloads in the background and installs from Me.
 
@@ -277,6 +282,7 @@ pnpm workspace + Turbo. Node ≥ 22. Packages are named `@vital/*`.
 apps/web          Vite / React (cookie auth)
 apps/desktop      Tauri 2 (opens the hosted web app; same login as the browser)
 apps/mobile       Expo (bearer)
+apps/harmony      HarmonyOS ArkTS / ArkUI (bearer)
 apps/extension    Chrome MV3 / WXT (bearer)
 apps/server       Fastify 5 + Drizzle + PostgreSQL
 packages/tokens   Design tokens (Pulse / Sora)

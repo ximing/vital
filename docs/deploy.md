@@ -99,6 +99,12 @@ rm /tmp/obscura.tar.gz
 
 验收：`docker exec vital-server obscura --version` 打印 `0.2.3`，`vital-worker` 里同一条命令结果相同。用一篇公网微信文章走粘贴预览，正文应写入预览而不是只留下链接。登录才能看的站点，以及藏在 Shadow DOM 里的内容，仍然拿不到。
 
+## 鸿蒙原生推送
+
+鸿蒙客户端使用独立的 `harmony` 渠道，安卓华为推送继续使用 `huawei`。先部署共享 DTO 和数据库迁移 `0068_harmony_push.sql`，再更新 API 和 worker。日历同步也需要新版 DTO。
+
+为 `plus.aimo.vital` 开通 Push Kit，把 [Push Kit v3 服务账号](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/push-jwt-token/) JSON 以只读文件挂载到服务进程可访问的仓库外路径，在 API 和 worker 的环境变量 `HARMONY_PUSH_ACCOUNT_FILE` 中指定此路径并重启两者。未配置时 API 明确拒绝鸿蒙设备注册，worker 跳过鸿蒙渠道。两种渠道的凭据独立，私钥和签名配置均不得提交。详见[鸿蒙工程](../apps/harmony/README.md)。
+
 ## 华为推送
 
 推送由 **worker** 发给华为，再由华为投到手机通知栏。服务器用的是应用的 OAuth 客户端，不是用户的华为账号。手机登录 Vital 之后，把华为发给这台安装的 token 登记到 `push_devices`，一行 token 只属于最后登录的那个账号。

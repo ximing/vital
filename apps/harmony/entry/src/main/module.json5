@@ -1,0 +1,46 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [{
+      "name": "EntryAbility",
+      "srcEntry": "./ets/entryability/EntryAbility.ets",
+      "icon": "$media:logo",
+      "label": "$string:app_name",
+      "startWindowIcon": "$media:logo",
+      "startWindowBackground": "$color:canvas",
+      "exported": true,
+      "launchType": "singleton",
+      "skills": [
+        { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
+        {
+          "actions": [""],
+          "uris": [{ "scheme": "vital", "host": "task" }, { "scheme": "vital", "host": "day" }, { "scheme": "vital", "host": "today" }]
+        },
+        {
+          "actions": ["ohos.want.action.viewData"],
+          "entities": ["entity.system.browsable"],
+          "uris": [{ "scheme": "vital", "host": "task" }, { "scheme": "vital", "host": "day" }, { "scheme": "vital", "host": "today" }]
+        }
+      ]
+    }],
+    "requestPermissions": [
+      { "name": "ohos.permission.INTERNET" },
+      {
+        "name": "ohos.permission.APPROXIMATELY_LOCATION",
+        "reason": "$string:weather_location",
+        "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+      },
+      {
+        "name": "ohos.permission.READ_WHOLE_CALENDAR",
+        "reason": "$string:read_calendar",
+        "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+      }
+    ]
+  }
+}
