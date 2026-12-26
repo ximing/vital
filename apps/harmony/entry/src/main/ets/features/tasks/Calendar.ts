@@ -25,6 +25,62 @@ export function dragSpan(anchor: number, distance: number): number[] {
   return [Math.min(anchor, target), Math.max(anchor, target) + 15]
 }
 
+// Use complete columns while keeping date buttons usable on a narrow split pane.
+export function visibleDays(width: number): number {
+  if (width >= 484) return 7
+  if (width >= 394) return 5
+  return width >= 340 ? 4 : 3
+}
+
+export function firstColumn(selected: number, count: number): number {
+  return Math.max(0, Math.min(7 - count, selected - Math.floor(count / 2)))
+}
+
+// Translate a long press into a cell in the same visible week or month. Clamp each
+// axis separately so dragging past Sunday never jumps into the following row.
+export function dragDay(index: number, width: number, dx: number, dy: number,
+  rows: number[] = [], origin: number = 22): number {
+  const col = Math.max(0, Math.min(6, index % 7 + Math.round(dx / width)))
+  if (!rows.length) return col
+  let row = Math.floor(index / 7)
+  let y = origin + dy
+  while (row > 0 && y < 0) y += rows[--row]
+  while (row < rows.length - 1 && y >= rows[row]) y -= rows[row++]
+  return row * 7 + col
+}
+
+export const WEEK_GAP = 6
+export const PREVIEW_HEIGHT = 28
+export const PREVIEW_GAP = 3
+
+// A week with no events needs only its date buttons. The hit test and the rendered
+// rows use exactly the same pitches, including the space between adjacent weeks.
+export function monthRows(days: string[], blocks: Block[]): number[] {
+  const sizes = [0, 0, 0, 0, 0, 0]
+  const counts = new Map<string, number>()
+  for (const block of blocks) {
+    const week = Math.floor(days.indexOf(block.day) / 7)
+    if (week < 0 || week > 5) continue
+    const count = (counts.get(block.day) ?? 0) + 1
+    counts.set(block.day, count)
+    sizes[week] = Math.max(sizes[week], Math.min(3, count))
+  }
+  return sizes.map((count: number) => 48 + WEEK_GAP + count * (PREVIEW_HEIGHT + PREVIEW_GAP))
+}
+
+export function monthPreview(blocks: Block[]): Block[] {
+  // Sort a copy, leaving the chronological order used for collision lanes intact.
+  return blocks.slice().sort((a: Block, b: Block) =>
+    Number(Boolean(a.row.habitId)) - Number(Boolean(b.row.habitId)) ||
+    Number(Boolean(b.row.isAllDay)) - Number(Boolean(a.row.isAllDay)) ||
+    a.start - b.start || String(a.row.title).localeCompare(String(b.row.title), 'zh')
+  ).slice(0, blocks.length > 3 ? 2 : 3)
+}
+
+export function quarterAt(hour: number, y: number, height: number): number {
+  return hour * 60 + Math.min(3, Math.max(0, Math.floor(y * 4 / height))) * 15
+}
+
 export function place(rows: Obj[], days: string[], stamp: (iso: string) => string): Block[] {
   const blocks: Block[] = []
   for (const row of rows) {

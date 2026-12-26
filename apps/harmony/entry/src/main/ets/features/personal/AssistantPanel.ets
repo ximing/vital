@@ -1,8 +1,8 @@
 import { api } from '../../core/Api'
 import { Obj, rows, flag, str, num } from '../../core/Json'
 import { guard } from '../../core/Guard'
-import { allowLeave, Action, Caption, Heading, Feedback, RequestState, strings, stamp, confirmChange } from './Controls'
-import { toggleScope } from './Models'
+import { allowLeave, Segment, ProposalText, Action, Caption, Heading, Feedback, RequestState, strings, stamp, confirmChange } from './Controls'
+import { RhythmProfile, proposalBody, toggleScope } from './Models'
 
 import { KINDS, SCOPES, LABELS } from './Copy'
 
@@ -17,6 +17,7 @@ function memoryInfo(item: Obj): string {
 
 @Component
 export struct AssistantPanel {
+  @Prop paneWidth: number
   @Prop entityId: string
   @Prop @Watch('load') revision: number
   @Prop @Watch('load') memory: boolean
@@ -31,6 +32,7 @@ export struct AssistantPanel {
   @State kind: string = ''
   @State scopes: string[] = []
   @State content: string = ''
+  @State refreshing: boolean = false
   private scroll: Scroller = new Scroller()
 
   private original: string = ''
@@ -40,6 +42,7 @@ export struct AssistantPanel {
   }
 
   aboutToAppear(): void {
+    if (!this.memory && this.entityId === 'runs') this.area = '执行记录'
     if (this.memory) {
       guard.set('memory', this.entityId, () =>
         allowLeave(this.getUIContext(), this.editing && this.original !== this.draftState(), this.phase.saving))
@@ -67,6 +70,17 @@ export struct AssistantPanel {
         this.executions = rows(result[1])
         this.schedule = rows(result[2])
       }
+    }).finally(() => { this.refreshing = false })
+  }
+
+  private memories(profile: boolean): Obj[] {
+    return this.items.filter((item: Obj) => strings(item, 'scope').includes('profile') === profile)
+  }
+
+  private remove(item: Obj, profile: boolean): void {
+    const subject = profile ? '这条节奏画像' : '这条记忆'
+    confirmChange(this.getUIContext(), '确定删除' + subject + '？', '删除', () => {
+      this.phase.save(async () => { await api.del('/agent/memory/' + str(item, 'id')) }, '已删除')
     })
   }
 
@@ -74,7 +88,7 @@ export struct AssistantPanel {
     this.phase.clear()
     this.keyId = str(item, 'id')
     this.kind = str(item, 'kind', 'preference')
-    this.scopes = this.keyId ? strings(item, 'scope') : ['all']
+    this.scopes = strings(item, 'scope').length ? strings(item, 'scope') : ['all']
     this.content = str(item, 'content')
     this.original = this.draftState()
     this.editing = true
@@ -139,33 +153,46 @@ export struct AssistantPanel {
 
   @Builder
   Memories() {
-    Row() {
+    Heading({ label: '它眼中的你' })
+    if (!this.memories(true).length && !this.phase.loading) {
+      Caption({ label: '助手会从近期活动中总结你的工作节奏。持续记录约两周后再来看看。' })
+    }
+    ForEach(this.memories(true), (item: Obj) => {
+      this.ProfileCard(item, new RhythmProfile(str(item, 'content')))
+    })
+    Heading({ label: '记忆' })
+    Flex({ wrap: FlexWrap.Wrap }) {
       Action({ label: '新建记忆', tap: () => this.edit({}), active: true })
       Action({ label: '提炼记忆', tap: () => this.run('memory.distill') })
     }
-    if (this.items.length === 0 && !this.phase.loading) {
+    if (this.memories(false).length === 0 && !this.phase.loading) {
       Caption({ label: '添加一条偏好或纠正，让助手了解你的习惯。' })
     }
-    ForEach(this.items, (item: Obj) => {
+    ForEach(this.memories(false), (item: Obj) => {
       Column({ space: 9 }) {
         Caption({ label: KINDS[str(item, 'kind')] + ' · ' + memoryInfo(item) })
         Text(str(item, 'content')).fontColor($r('app.color.ink')).fontSize(16).lineHeight(24)
         Row() {
           Action({ label: '编辑', tap: () => this.edit(item) })
-          Action({
-            label: '删除',
-            tap: () => {
-              confirmChange(this.getUIContext(), '确定删除这条记忆？', '删除', () => {
-                this.phase.save(async () => { await api.del('/agent/memory/' + str(item, 'id')) }, '已删除')
-              })
-            },
-            active: false,
-            danger: true
-          })
+          Action({ label: '删除', tap: () => this.remove(item, false), danger: true })
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(18)
         .backgroundColor($r('app.color.surface'))
     })
+  }
+
+  @Builder
+  ProfileCard(item: Obj, profile: RhythmProfile) {
+    Column({ space: 8 }) {
+      Text(profile.title).fontColor($r('app.color.deep')).fontSize(16).fontWeight(FontWeight.Medium)
+      Text(profile.text).fontColor($r('app.color.ink')).fontSize(16).lineHeight(24)
+      Row({ space: 6 }) {
+        Text('样本 ' + num(item, 'sourceCount') + ' 条 · 生成于 ' + stamp(str(item, 'updatedAt')))
+          .layoutWeight(1).fontSize(13).fontColor($r('app.color.muted'))
+        Action({ label: '删除', tap: () => this.remove(item, true), danger: true })
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(18)
+      .backgroundColor($r('app.color.surface'))
   }
 
   @Builder
@@ -180,7 +207,11 @@ export struct AssistantPanel {
           Text(str(item, 'targetName')).fontColor($r('app.color.deep')).fontSize(16)
             .onClick(() => this.openTarget(item))
         }
-        Text(str(item, 'payloadSummary')).fontColor($r('app.color.ink')).fontSize(16).lineHeight(24)
+        if (proposalBody(item) && proposalBody(item) !== str(item, 'targetName')) {
+          ProposalText({ body: proposalBody(item) })
+        } else if (!str(item, 'targetName')) {
+          Caption({ label: '目标已移除' })
+        }
         if (str(item, 'feedback') === 'pending') {
           Row() {
             Action({ label: '采纳', tap: () => this.decide(item, 'accepted'), active: true })
@@ -204,7 +235,7 @@ export struct AssistantPanel {
         Heading({ label: labelOf(str(item, 'capability')) + ' · ' + labelOf(str(item, 'status')) })
         Caption({ label: str(item, 'resultSummary') || str(item, 'reason') || '暂无结果摘要' })
         Caption({
-          label: stamp(str(item, 'createdAt')) + '  ' + (num(item, 'durationMs') ? num(item, 'durationMs') + ' ms' : '')
+          label: stamp(str(item, 'createdAt')) + '  ' + (typeof item['durationMs'] === 'number' ? num(item, 'durationMs') + ' ms' : '')
         })
       }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(18)
         .backgroundColor($r('app.color.surface'))
@@ -213,15 +244,24 @@ export struct AssistantPanel {
 
   @Builder
   Schedules() {
+    if (this.schedule.length === 0 && !this.phase.loading) {
+      Caption({ label: '暂无自动调度' })
+    }
     ForEach(this.schedule, (item: Obj) => {
       Column({ space: 8 }) {
         Heading({ label: labelOf(str(item, 'capability')) + ' · ' + labelOf(str(item, 'status')) })
         Caption({
           label: '待处理 ' + num(item, 'pendingCount') + ' · 上次成功 ' + (stamp(str(item, 'lastSucceededAt')) || '无')
         })
+        if (str(item, 'dueAt') && str(item, 'status') !== 'idle') {
+          Caption({ label: (flag(item, 'urgent') ? '优先执行 · ' : '') + '计划于 ' + stamp(str(item, 'dueAt')) })
+        }
+        if (str(item, 'status') === 'cooldown') {
+          Caption({ label: '冷却至 ' + stamp(str(item, 'cooldownUntil')) })
+        }
         Flex({ wrap: FlexWrap.Wrap }) {
           Action({ label: '立即执行', tap: () => this.run(str(item, 'capability')), active: true })
-          if (num(item, 'pendingCount') > 0) {
+          if (str(item, 'status') !== 'idle') {
             Action({
               label: '取消待处理',
               tap: () => {
@@ -244,31 +284,33 @@ export struct AssistantPanel {
   build() {
     Column() {
       Feedback({ phase: this.phase, retry: () => this.load() })
-      Scroll(this.scroll) {
-        Column({ space: 12 }) {
-          if (this.memory) {
-            if (this.editing) {
-              this.Editor()
+      Refresh({ refreshing: $$this.refreshing }) {
+        Scroll(this.scroll) {
+          Column({ space: 12 }) {
+            if (this.memory) {
+              if (this.editing) {
+                this.Editor()
+              } else {
+                this.Memories()
+              }
             } else {
-              this.Memories()
+              Segment({ labels: ['提议', '执行记录', '调度'], selected: this.area, choose: (area: string) => {
+                this.area = area
+                this.phase.clear()
+              } })
+              if (this.area === '提议') {
+                this.Proposals()
+              } else if (this.area === '执行记录') {
+                this.Runs()
+              } else {
+                this.Schedules()
+              }
             }
-          } else {
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(['提议', '执行记录', '调度'], (area: string) => {
-                Action({ label: area, tap: () => { this.area = area }, active: this.area === area })
-              })
-            }
-            if (this.area === '提议') {
-              this.Proposals()
-            } else if (this.area === '执行记录') {
-              this.Runs()
-            } else {
-              this.Schedules()
-            }
-          }
-        }.padding(14).width('100%').constraintSize({ maxWidth: 720 })
-          .alignItems(HorizontalAlign.Start).enabled(!this.phase.saving)
-      }.layoutWeight(1).width('100%').align(Alignment.Top)
+          }.padding(this.paneWidth >= 620 ? 24 : 14).width('100%').constraintSize({ maxWidth: 760 })
+            .alignItems(HorizontalAlign.Start).enabled(!this.phase.saving)
+        }.height('100%').width('100%').align(Alignment.Top)
+      }.layoutWeight(1).width('100%').pullToRefresh(!this.editing && !this.phase.saving)
+        .onRefreshing(() => this.load())
     }.width('100%').height('100%')
   }
 }

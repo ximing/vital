@@ -12,7 +12,7 @@ export struct Review {
   go: (route: string, id: string) => void = () => {}
   @State private review: Obj = {}
   @State private sending: boolean = false
-  @State private open: string = ''
+  @State private open: string[] = []
   @State private error: string = ''
   private generation: number = 0
 
@@ -53,6 +53,18 @@ export struct Review {
     }
   }
 
+  private toggle(key: string): void {
+    this.open = this.open.includes(key) ? this.open.filter((name: string) => name !== key) : this.open.concat([key])
+  }
+
+  private clock(iso: string): string {
+    const date = new Date(iso)
+    if (!Number.isFinite(date.getTime())) return ''
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: str(api.user, 'timezone', 'UTC'), hour: '2-digit', minute: '2-digit', hour12: false
+    }).format(date)
+  }
+
   private openItem(item: Obj): void {
     if (flag(item, 'deleted')) return
     if (str(item, 'inboxId')) this.go('article', str(item, 'inboxId'))
@@ -66,29 +78,43 @@ export struct Review {
       Row({ space: 8 }) {
         Text(headings[index]).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
         Text(rows(this.review, key).length.toString()).fontSize(16).fontColor($r('app.color.deep'))
-        Text(this.open === key ? '⌃' : '⌄').fontSize(16).fontColor($r('app.color.muted'))
-      }.width('100%').height(42).onClick(() => { this.open = this.open === key ? '' : key })
-      if (this.open === key) {
+        SymbolGlyph(this.open.includes(key) ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+          .fontSize(15).fontColor([$r('app.color.muted')])
+      }.width('100%').constraintSize({ minHeight: 48 }).accessibilityGroup(true)
+      .accessibilityText(headings[index] + ' ' + rows(this.review, key).length.toString() +
+        (this.open.includes(key) ? '，已展开' : '，已折叠')).onClick(() => this.toggle(key))
+      if (this.open.includes(key)) {
         if (!rows(this.review, key).length) {
           Text('本期没有记录').fontSize(14).fontColor($r('app.color.muted')).margin({ bottom: 6 })
         }
         ForEach(rows(this.review, key), (item: Obj) => {
           Row({ space: 8 }) {
-            if (key === 'carried' && !flag(item, 'deleted')) {
+            if (key === 'completed') {
+              SymbolGlyph($r('sys.symbol.checkmark_circle')).fontColor([$r('app.color.deep')]).fontSize(18)
+            } else if (key === 'carried' && !flag(item, 'deleted')) {
               Chip({ label: str(item, 'completionId') ? '撤销' : str(item, 'status') === 'done' ? '已完成' : '完成',
                 disabled: this.sending, action: () => this.change(item) })
             }
             Text(str(item, 'title')).fontSize(15).fontColor($r('app.color.ink')).lineHeight(22).layoutWeight(1)
+              .constraintSize({ minHeight: 44 }).enabled(!flag(item, 'deleted'))
+              .decoration({ type: flag(item, 'deleted') || (key === 'carried' && str(item, 'status') === 'done') ?
+                TextDecorationType.LineThrough : TextDecorationType.None })
               .onClick(() => this.openItem(item))
             if (key === 'habitProgress') {
               Text(num(item, 'done').toString() + (num(item, 'target') ? ' / ' + num(item, 'target').toString() : ' 次'))
                 .fontSize(13).fontColor($r('app.color.deep'))
             } else if (flag(item, 'deleted')) {
               Text('已删除').fontSize(13).fontColor($r('app.color.muted'))
+            } else if (key === 'completed' && str(item, 'completedAt')) {
+              Text(this.clock(str(item, 'completedAt'))).fontSize(13).fontColor($r('app.color.muted'))
+            } else if (key === 'carried' && str(item, 'status') === 'done' && str(item, 'completedAt')) {
+              Text('后续完成').fontSize(13).fontColor($r('app.color.muted'))
+            } else if (key === 'captured') {
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.muted')])
             }
-          }.width('100%').padding({ top: 4, bottom: 8 })
+          }.width('100%')
         }, (item: Obj, i: number) => i.toString() + str(item, 'taskId') + str(item, 'inboxId') + str(item, 'title') +
-          str(item, 'status') + str(item, 'completionId') + String(flag(item, 'deleted')) + num(item, 'done').toString())
+          str(item, 'status') + str(item, 'completedAt') + str(item, 'completionId') + String(flag(item, 'deleted')) + num(item, 'done').toString())
       }
     }.alignItems(HorizontalAlign.Start).width('100%')
   }

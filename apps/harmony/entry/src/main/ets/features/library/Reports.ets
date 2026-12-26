@@ -1,10 +1,13 @@
 import { api } from '../../core/Api'
 import { Obj, str, num, flag, rows, obj, ymd } from '../../core/Json'
-import { heatmapCells, periodNames, periods, shiftPeriod } from './Model'
-import { notice, Chip, Issue, markChecklist } from './Controls'
+import { eventTime, heatmapCells, periodNames, periods, shiftPeriod } from './Model'
+import { notice, Chip, ChoiceStrip, Issue, markChecklist } from './Controls'
 
 @Component
 export struct Reports {
+  @Prop initialPeriod: string = ''
+  @Prop compact: boolean = false
+  @State private refreshing: boolean = false
   @Prop selectedId: string = ''
   @State private openedId: string = ''
   @Prop @Watch('refresh') revision: number
@@ -19,6 +22,7 @@ export struct Reports {
   private sequence: number = 0
 
   aboutToAppear(): void {
+    this.selected = Math.max(0, periods.indexOf(this.initialPeriod))
     this.refresh()
   }
 
@@ -61,7 +65,10 @@ export struct Reports {
     } catch (err) {
       if (serial === this.sequence) this.error = (err as Error).message
     } finally {
-      if (serial === this.sequence) this.loading = false
+      if (serial === this.sequence) {
+        this.loading = false
+        this.refreshing = false
+      }
     }
   }
 
@@ -119,13 +126,14 @@ export struct Reports {
   private period() {
     Column({ space: 14 }) {
       Row({ space: 6 }) {
-        Button('‹').padding(0).width(38).height(38).fontSize(22).fontColor($r('app.color.deep'))
+        Button('‹').padding(0).width(44).height(44).fontSize(22).fontColor($r('app.color.deep'))
           .accessibilityText('上一期').backgroundColor($r('app.color.mutedSurface'))
           .onClick(() => this.load(this.selected, this.shift(-1)))
         Text(str(obj(this.data, 'period'), 'label', this.start()) + '  ▾').layoutWeight(1)
-          .fontWeight(FontWeight.Medium).fontSize(17).fontColor($r('app.color.ink')).textAlign(TextAlign.Center)
+          .fontWeight(FontWeight.Medium).fontSize(16).fontColor($r('app.color.ink')).textAlign(TextAlign.Center)
+          .constraintSize({ minHeight: 44 }).accessibilityText('选择复盘日期 ' + this.start())
           .onClick(() => this.pick())
-        Button('›').padding(0).width(38).height(38).fontSize(22).fontColor($r('app.color.deep'))
+        Button('›').padding(0).width(44).height(44).fontSize(22).fontColor($r('app.color.deep'))
           .accessibilityText('下一期').backgroundColor($r('app.color.mutedSurface'))
           .enabled(this.shift(1) <= this.today()).onClick(() => this.load(this.selected, this.shift(1)))
       }.width('100%')
@@ -138,7 +146,7 @@ export struct Reports {
         Chip({ label: '回到当期', action: () => this.load(this.selected, '') })
         Button(this.opening ? '打开中…' : this.openedId && this.openedId === this.selectedId ?
           '正在阅读' + periodNames[this.selected] : '打开' + periodNames[this.selected] + '  →')
-          .fontSize(14).padding({ left: 4, right: 4 }).height(42).layoutWeight(1).fontColor($r('app.color.onAccent'))
+          .fontSize(14).padding({ left: 4, right: 4 }).height(44).layoutWeight(1).fontColor($r('app.color.onAccent'))
           .backgroundColor($r('app.color.accent')).enabled(!this.opening && !this.loading)
           .onClick(() => this.openReport())
       }.width('100%')
@@ -167,40 +175,34 @@ export struct Reports {
                   Circle().width(4).height(4)
                     .fill(str(cell, 'date') === this.start() ? $r('app.color.onAccent') : $r('app.color.accent'))
                 }
-              }.width('94%').height(36).borderRadius(13).justifyContent(FlexAlign.Center)
+              }.width('94%').height(44).borderRadius(14).justifyContent(FlexAlign.Center)
               .backgroundColor(str(cell, 'date') === this.start() ? $r('app.color.accent') :
                 (num(cell, 'completed') > 0 ? $r('app.color.accentSoft') : $r('app.color.canvas')))
               .opacity(str(cell, 'date') > this.today() ? 0.42 : 1)
               .accessibilityText(str(cell, 'date') + ' 完成 ' + num(cell, 'completed').toString() + ' 件')
-              .onClick(() => this.load(this.selected, str(cell, 'date')))
+              .enabled(str(cell, 'date') <= this.today()).onClick(() => this.load(this.selected, str(cell, 'date')))
             }
-          }.width(str(this.data, 'heatmapGrain') === 'day' ? '14.28%' : '25%').height(40)
+          }.width(str(this.data, 'heatmapGrain') === 'day' ? '14.28%' : '25%').height(46)
         }, (cell: Obj, index: number) => index.toString() + str(cell, 'date') +
           num(cell, 'completed').toString() + flag(cell, 'wrote').toString() + this.start())
       }.width('100%')
-      Text('浅绿表示完成待办，圆点表示写过回顾。').fontSize(12).fontColor($r('app.color.muted'))
+      Text('浅绿表示完成待办，圆点表示写过复盘。').fontSize(12).fontColor($r('app.color.muted'))
       Text('连续完成 ' + num(obj(this.data, 'streaks'), 'completedDays') + ' 天  ·  连续记录 ' +
         num(obj(this.data, 'streaks'), 'wroteDays') + ' 天').fontSize(13).fontColor($r('app.color.deep'))
     }.width('100%').padding(14).alignItems(HorizontalAlign.Start).borderRadius(18).backgroundColor($r('app.color.surface'))
   }
 
-  build() {
+  @Builder
+  private page() {
     Scroll() {
       Column({ space: 14 }) {
-        Row() {
-          ForEach(periodNames, (name: string, index: number) => {
-            Text(name).layoutWeight(1).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
-              .fontColor(this.selected === index ? $r('app.color.deep') : $r('app.color.muted'))
-              .backgroundColor(this.selected === index ? $r('app.color.accentSoft') : $r('app.color.surface'))
-              .height(36).fontSize(14).borderRadius(12).onClick(() => this.load(index, ''))
-          }, (name: string) => name)
-        }.width('100%').padding(4).borderRadius(15).backgroundColor($r('app.color.surface'))
+        ChoiceStrip({ labels: periodNames, selected: this.selected, select: (index: number) => this.load(index, '') })
         if (this.error) {
           Issue({ message: this.error, retry: () => this.refresh() })
         }
         if (this.start()) {
           this.period()
-          Text('历史回顾').fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium)
+          Text('历史复盘').fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium)
           this.calendar()
           Text('最近完成').fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium)
           if (!rows(this.data, 'recentDone').length) {
@@ -208,17 +210,23 @@ export struct Reports {
           }
           ForEach(rows(this.data, 'recentDone'), (item: Obj) => {
             Row({ space: 10 }) {
-              Text('✓').fontColor($r('app.color.accent')).fontSize(16)
+              SymbolGlyph($r('sys.symbol.checkmark_circle')).fontColor([$r('app.color.accent')]).fontSize(18)
               Text(str(item, 'title')).layoutWeight(1).fontSize(15).fontColor($r('app.color.ink')).maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(str(item, 'completedAt').slice(5, 10)).fontSize(12).fontColor($r('app.color.muted'))
-            }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
+              Text(eventTime(str(item, 'completedAt'), str(api.user, 'timezone', 'UTC'), false)).fontSize(12).fontColor($r('app.color.muted'))
+            }.width('100%').constraintSize({ minHeight: 48 }).padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
             .onClick(() => this.go('task', str(item, 'taskId')))
           }, (item: Obj) => str(item, 'taskId') + str(item, 'completedAt') + str(item, 'title'))
         } else if (this.loading) {
           LoadingProgress().height(34).width(34).color($r('app.color.accent'))
         }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 6, bottom: 24 })
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 6, bottom: this.compact ? 84 : 24 })
     }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  build() {
+    Refresh({ refreshing: $$this.refreshing }) {
+      this.page()
+    }.width('100%').height('100%').onRefreshing(() => this.refresh())
   }
 }

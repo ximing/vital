@@ -4,6 +4,16 @@ export const PRIORITY = ['紧急', '高', '中', '普通']
 export const SMART_IDS = ['smart:today', 'smart:inbox', 'smart:upcoming', 'smart:someday', 'smart:done']
 export const SMART_NAMES = ['今天', '收集箱', '最近', '无日期', '已完成']
 export const WEEK = ['日', '一', '二', '三', '四', '五', '六']
+// The Android composer falls back to the default route only if task.parse is absent.
+export function parseReady(user: Obj): boolean {
+  const llm = user.llm as Obj | undefined
+  const routes = llm?.routing as Obj | undefined
+  const route = (routes?.['task.parse'] ?? routes?.['default']) as Obj | undefined
+  if (!route?.providerId || !route.model || !Array.isArray(llm?.providers)) return false
+  return (llm.providers as Obj[]).some((p: Obj) => p.id === route.providerId && p.apiKeySet === true &&
+    Array.isArray(p.models) && (p.models as string[]).includes(String(route.model)))
+}
+
 const formats = new Map<string, Intl.DateTimeFormat>()
 
 // Dates in the UI are calendar values in the account's zone, never device-local instants.
@@ -82,6 +92,33 @@ export function toMinute(stamp: string): number {
   return Number(stamp.slice(11, 13)) * 60 + Number(stamp.slice(14, 16))
 }
 
+// The slider edits a single day's quarter-hour cells. Midnight is the exclusive
+// end of the last cell and must remain a real instant on the following day.
+export function draftMinutes(start: string, due: string): number[] {
+  if (!start || !due || start >= due) return []
+  const day = start.slice(0, 10)
+  const from = toMinute(start)
+  const until = day === due.slice(0, 10) ? toMinute(due) : due === shiftDay(day, 1) + 'T00:00' ? 1440 : -1
+  if (until - from < 15 || from % 15 !== 0 || until % 15 !== 0) return []
+  return [from, until]
+}
+
+export function adjustDraft(start: string, due: string, part: number, minute: number): string[] {
+  const range = draftMinutes(start, due)
+  if (!range.length) return []
+  const day = start.slice(0, 10)
+  const value = Math.max(0, Math.min(1440, Math.round(minute / 15) * 15))
+  if (part === 0) range[0] = Math.min(range[1] - 15, value)
+  else if (part === 2) range[1] = Math.max(range[0] + 15, value)
+  else {
+    const length = range[1] - range[0]
+    range[0] = Math.min(1440 - length, value)
+    range[1] = range[0] + length
+  }
+  return [day + 'T' + labelTime(range[0]),
+    range[1] === 1440 ? shiftDay(day, 1) + 'T00:00' : day + 'T' + labelTime(range[1])]
+}
+
 export function onDay(day: string, minute: number, zone: string): string {
   return atZone(shiftDay(day, Math.floor(minute / 1440)) + 'T' + labelTime((minute % 1440 + 1440) % 1440), zone)
 }
@@ -129,6 +166,48 @@ export function ordered(rows: Obj[], key: string, ascending: boolean, zone: stri
     if (group) for (const child of group) result.push(child)
   }
   return result
+}
+
+export class TaskSection {
+  kind: string
+  title: string
+  items: Obj[] = []
+  count: number = 0
+
+  constructor(kind: string, title: string) {
+    this.kind = kind
+    this.title = title
+  }
+}
+
+// Input is already sorted and nested by ordered(). A subtask travels with its
+// visible parent, even when only the child is overdue. Count roots like Android.
+export function taskSections(tasks: Obj[], lists: Obj[], listId: string, zone: string, done: boolean): TaskSection[] {
+  const children = listId.startsWith('smart:') ? [] : lists.filter((item: Obj) =>
+    item.parentId === listId && item.kind === 'user' && !item.isArchived).sort((a: Obj, b: Obj) =>
+    Number(a.sortOrder) - Number(b.sortOrder) || String(a.id).localeCompare(String(b.id)))
+  const pinned = new TaskSection('pinned', '置顶')
+  const late = new TaskSection('late', '已逾期')
+  const main = new TaskSection('main', children.length ? '本清单' : done ? '已完成' :
+    listId === 'smart:today' ? '今天' : '待办')
+  const sections = [pinned, late, main]
+  const categories = new Map<string, TaskSection>()
+  const roots = new Map<string, TaskSection>()
+  const now = new Date()
+  for (const child of children) {
+    const section = new TaskSection('category', String(child.name))
+    categories.set(String(child.id), section)
+    sections.push(section)
+  }
+  for (const task of tasks) {
+    const parent = task.parentId ? roots.get(String(task.parentId)) : undefined
+    const section = parent ?? (task.pinned ? pinned : overdue(task, zone, now) ? late :
+      categories.get(String(task.listId)) ?? main)
+    if (!parent) section.count++
+    section.items.push(task)
+    roots.set(String(task.id), section)
+  }
+  return sections.filter((section: TaskSection) => section.items.length > 0)
 }
 
 export function compose(text: string, listId: string, smartId: string, zone: string, day: string,
@@ -206,13 +285,13 @@ export class TaskFields {
 
 // PATCH only fields touched in this editor. An unrelated sync or agent approval must not
 // lose a clock value, custom RRULE, subtask relationship or the server's completion id.
-export function editorBody(f: TaskFields, task: Obj): Obj {
+export function editorBody(f: TaskFields, task: Obj, baseline?: TaskFields): Obj {
   const fresh = !task.id
-  const previous = new TaskFields(task, f.zone)
+  const previous = baseline ?? new TaskFields(task, f.zone)
   const body: Obj = {}
   if (!f.title.trim()) throw new Error('请输入任务标题')
   if (!f.listId || f.listId.startsWith('smart:')) throw new Error('请选择清单')
-  if (fresh || f.title !== previous.title) body.title = f.title.trim()
+  if (fresh || f.title.trim() !== previous.title.trim()) body.title = f.title.trim()
   if ((!task.parentId && f.listId !== previous.listId) || fresh) body.listId = f.listId
   if (f.notes !== previous.notes) body.notes = f.notes
   if (f.priority !== previous.priority || fresh) body.priority = f.priority
@@ -233,10 +312,13 @@ export function editorBody(f: TaskFields, task: Obj): Obj {
     const start = f.start ? atZone(f.allDay ? f.start.slice(0, 10) : f.start, f.zone) : null
     const due = f.due ? atZone(f.allDay ? f.due.slice(0, 10) : f.due, f.zone) : null
     if (start && due && start > due) throw new Error('截止时间早于开始时间')
-    body.startAt = start
-    body.dueAt = due
-    body.timezone = f.zone
-    body.isAllDay = f.allDay
+    // Changing the due date alone must preserve the exact start timestamp, including
+    // seconds the minute picker cannot represent. The same applies when resolving a conflict.
+    const modeChanged = fresh || f.allDay !== previous.allDay
+    if (modeChanged || f.start !== previous.start) body.startAt = start
+    if (modeChanged || f.due !== previous.due) body.dueAt = due
+    if (fresh || f.zone !== previous.zone) body.timezone = f.zone
+    if (modeChanged) body.isAllDay = f.allDay
   }
   // The service accepts one recurrence representation per write, even when clearing.
   if (f.repeat && !f.due) throw new Error('请先为重复任务设置截止日期或选择不重复')
@@ -245,7 +327,7 @@ export function editorBody(f: TaskFields, task: Obj): Obj {
     else body.recurrenceKind = f.repeat || null
   }
   if (f.reminder !== previous.reminder || f.remindAt !== previous.remindAt ||
-    (!f.due && previous.due && f.reminder !== 'custom')) {
+    (!f.due && previous.due && f.reminder !== 'custom' && f.reminder !== 'none')) {
     const mode = !f.due && f.reminder !== 'custom' ? 'none' : f.reminder
     if (mode === 'custom' && !f.remindAt) throw new Error('请设置提醒时间')
     body.reminderMode = Number(mode) > 0 ? 'offset' : mode
@@ -253,4 +335,42 @@ export function editorBody(f: TaskFields, task: Obj): Obj {
     body.reminderAt = mode === 'custom' ? atZone(f.remindAt, f.zone) : null
   }
   return body
+}
+
+export function versionedPatch(row: Obj, changes: Obj): Obj {
+  if (!row.updatedAt || !Object.keys(changes).length) return changes
+  const body: Obj = {}
+  for (const key of Object.keys(changes)) body[key] = changes[key]
+  body.expectedUpdatedAt = row.updatedAt
+  return body
+}
+
+// A shortcut sets a single due date. An explicit time stays at the same local hour, even across DST.
+export function shortcutPatch(task: Obj, action: string, value: string, zone: string): Obj {
+  const changes: Obj = {}
+  if (action === 'priority') {
+    if (!['0', '1', '2', '3'].includes(value)) throw new Error('优先级无效')
+    if (Number(value) !== task.priority) changes.priority = Number(value)
+  } else if (action === 'pin' && !task.parentId) {
+    changes.pinned = !task.pinned
+  } else if (action === 'list' && !task.parentId && value && !value.startsWith('smart:')) {
+    if (task.listId !== value) changes.listId = value
+  } else if (action === 'date' && !task.calendarKey) {
+    const time = task.dueAt && !task.isAllDay ? localStamp(String(task.dueAt), zone).slice(10) : ''
+    changes.startAt = null
+    changes.dueAt = value ? atZone(value + time, zone) : null
+    changes.isAllDay = !value || !time
+    if (!value) {
+      if (task.recurrenceKind) changes.recurrenceKind = null
+      else if (task.recurrence) changes.recurrence = null
+      if (task.reminderMode === 'due' || task.reminderMode === 'offset') {
+        changes.reminderMode = 'none'
+        changes.reminderOffsetMinutes = null
+        changes.reminderAt = null
+      }
+    }
+  } else {
+    throw new Error(task.calendarKey ? '请在系统日历中调整时间' : '当前任务不支持此操作')
+  }
+  return versionedPatch(task, changes)
 }

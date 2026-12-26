@@ -1,11 +1,13 @@
 import { api } from '../../core/Api'
-import { Obj, obj, str, rows } from '../../core/Json'
+import { Obj, obj, str, rows, flag } from '../../core/Json'
 import { Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, strings, confirmChange } from './Controls'
-import { ProviderDraft, PriceTier, parseSettings } from './Models'
-import { ROUTES, RATES } from './Copy'
+import { ProviderDraft, PriceTier, parseSettings, catalogMatches } from './Models'
+import { ROUTES, ROUTE_HINTS, RATES } from './Copy'
 
 @Component
 export struct Providers {
+  @Prop paneWidth: number
+  @State limit: number = 20
   track: (dirty: () => boolean) => void = () => {}
   private original: string = ''
   @State phase: RequestState = new RequestState()
@@ -24,7 +26,7 @@ export struct Providers {
 
   aboutToAppear(): void {
     this.settings = obj(api.user, 'llm')
-    this.track(() => this.editing && (!!this.selectedModel || JSON.stringify(this.draft) !== this.original))
+    this.track(() => this.phase.saving || (this.editing && (!!this.selectedModel || JSON.stringify(this.draft) !== this.original)))
     this.load()
   }
 
@@ -48,12 +50,40 @@ export struct Providers {
     this.original = JSON.stringify(draft)
     this.selectedModel = ''
     this.filter = ''
+    this.limit = 20
     this.editing = true
     this.phase.clear()
     this.scroll.scrollEdge(Edge.Top)
   }
 
+  private pickProvider(): void {
+    const titles = ['自定义'].concat(this.catalog.map((item: Obj) => str(item, 'name')))
+    const current = this.catalog.findIndex((item: Obj) => str(item, 'id') === this.draft.kind)
+    this.getUIContext().showTextPickerDialog({
+      range: titles, selected: current + 1,
+      onAccept: (result: TextPickerResult) => {
+        if (typeof result.index === 'number') {
+          if (result.index === 0) this.choose({})
+          else if (result.index <= this.catalog.length) this.choose(this.catalog[result.index - 1])
+        }
+      }
+    })
+  }
+
+  private providerTitle(): string {
+    const provider = this.catalog.find((item: Obj) => str(item, 'id') === this.draft.kind)
+    return provider ? str(provider, 'name') : '自定义'
+  }
+
   private choose(item: Obj): void {
+    if (str(item, 'id', 'custom') === this.draft.kind) return
+    if (this.draft.key || this.draft.models || this.draft.base) {
+      confirmChange(this.getUIContext(), '切换服务商会清空当前 API Key、地址和模型选择。', '切换', () => this.switchTo(item))
+    } else this.switchTo(item)
+  }
+
+  private switchTo(item: Obj): void {
+    this.limit = 20
     this.draft.kind = str(item, 'id', 'custom')
     this.draft.label = str(item, 'name')
     this.draft.base = ''
@@ -67,14 +97,29 @@ export struct Providers {
   private visibleModels(): Obj[] {
     const provider = this.catalog.find((p: Obj) => str(p, 'id') === this.draft.kind)
     if (!provider) return []
-    const term = this.filter.toLowerCase().trim()
-    return rows(provider, 'models').filter((model: Obj) =>
-      (str(model, 'name') + ' ' + str(model, 'id')).toLowerCase().includes(term)).slice(0, 20)
+    return catalogMatches(rows(provider, 'models'), this.filter)
   }
 
   private toggle(model: string): void {
     const ids = this.draft.modelIds()
+    this.phase.clear()
+    if (!ids.includes(model) && ids.length >= 50) {
+      this.phase.error = '每个服务商最多启用 50 个模型'
+      return
+    }
     this.draft.models = (ids.includes(model) ? ids.filter((id: string) => id !== model) : ids.concat(model)).join(', ')
+  }
+
+  private modelDetails(model: Obj): string {
+    const details: string[] = []
+    const id = str(model, 'id')
+    if (str(model, 'name') !== id) details.push(id)
+    if (flag(model, 'reasoning')) details.push('支持推理')
+    const costs = obj(model, 'cost')
+    if (Number(costs['input']) > 0 || Number(costs['output']) > 0) {
+      details.push('输入 ' + String(costs['input'] || 0) + ' / 输出 ' + String(costs['output'] || 0))
+    }
+    return details.join(' · ')
   }
 
   private save(): void {
@@ -103,6 +148,11 @@ export struct Providers {
     const provider = rows(this.settings, 'providers').find((p: Obj) => str(p, 'id') === str(active, 'providerId'))
     if (!model || !provider) return capability === 'default' ? '未配置' : '跟随默认模型'
     return str(provider, 'label') + ' · ' + model
+  }
+
+  private isRoute(key: string, provider: string, model: string): boolean {
+    const route = obj(obj(this.settings, 'routing'), key)
+    return str(route, 'model') === model && str(route, 'providerId') === provider
   }
 
   private setRoute(provider: string, model: string): void {
@@ -205,16 +255,10 @@ export struct Providers {
   Editor() {
     Heading({ label: this.draft.id ? '编辑服务商' : '新增服务商' })
     if (!this.draft.id) {
-      Flex({ wrap: FlexWrap.Wrap }) {
-        Action({ label: '自定义', tap: () => this.choose({}), active: this.draft.kind === 'custom' })
-        ForEach(this.catalog, (provider: Obj) => {
-          Action({
-            label: str(provider, 'name'),
-            tap: () => this.choose(provider),
-            active: this.draft.kind === str(provider, 'id')
-          })
-        })
-      }
+      Row({ space: 8 }) {
+        Text(this.providerTitle()).fontColor($r('app.color.ink')).fontSize(16).layoutWeight(1)
+        Action({ label: '选择服务商', tap: () => this.pickProvider() })
+      }.width('100%')
     }
     InputLine({ label: '显示名称', value: this.draft.label, write: (v: string) => { this.draft.label = v }, limit: 64 })
     if (this.draft.kind === 'custom') {
@@ -226,7 +270,7 @@ export struct Providers {
       })
     }
     TextInput({ text: this.draft.key, placeholder: this.draft.id ? 'API Key，留空保持不变' : 'API Key' })
-      .type(InputType.Password).maxLength(512).borderRadius(12)
+      .type(InputType.Password).height(48).maxLength(512).borderRadius(12)
       .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink'))
       .onChange((v: string) => { this.draft.key = v })
     Caption({ label: '启用的模型 ID，多个以逗号或换行分隔' })
@@ -234,15 +278,25 @@ export struct Providers {
       .fontColor($r('app.color.ink')).backgroundColor($r('app.color.mutedSurface'))
       .onChange((v: string) => { this.draft.models = v })
     if (this.draft.kind !== 'custom') {
-      InputLine({ label: '搜索可选模型，显示前 20 项', value: this.filter, write: (v: string) => { this.filter = v } })
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(this.visibleModels(), (model: Obj) => {
-          Action({
-            label: str(model, 'id'),
+      Search({ value: this.filter, placeholder: '按名称或 ID 搜索模型' }).height(48)
+        .onChange((v: string) => { this.filter = v; this.limit = 20 })
+      Caption({ label: '可选 ' + this.visibleModels().length + ' 项 · 单价为每百万 token 的美元费用' })
+      ForEach(this.visibleModels().slice(0, this.limit), (model: Obj) => {
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text(str(model, 'name') || str(model, 'id')).fontColor($r('app.color.ink')).fontSize(15)
+            if (this.modelDetails(model)) {
+              Caption({ label: this.modelDetails(model) })
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Action({ label: this.draft.modelIds().includes(str(model, 'id')) ? '已选' : '选择',
             tap: () => this.toggle(str(model, 'id')),
-            active: this.draft.modelIds().includes(str(model, 'id'))
-          })
-        })
+            active: this.draft.modelIds().includes(str(model, 'id')) })
+        }.width('100%').padding({ left: 12, right: 4, top: 9, bottom: 3 })
+          .backgroundColor($r('app.color.elevated')).borderRadius(14)
+      })
+      if (this.limit < this.visibleModels().length) {
+        Action({ label: '显示更多模型', tap: () => { this.limit += 20 } })
       }
     }
     if (this.draft.modelIds().length) {
@@ -267,6 +321,8 @@ export struct Providers {
     Column({ space: 9 }) {
       Heading({ label: str(provider, 'label') })
       Caption({ label: str(provider, 'baseUrl') || str(provider, 'providerId') })
+      Caption({ label: (flag(provider, 'apiKeySet') ? '密钥已配置' : '尚未配置密钥') + ' · ' +
+        strings(provider, 'models').length + ' 个模型' })
       ForEach(strings(provider, 'models'), (model: string) => {
         Row({ space: 8 }) {
           Text(model).fontColor($r('app.color.ink')).fontSize(15).layoutWeight(1)
@@ -295,27 +351,33 @@ export struct Providers {
   @Builder
   Routes() {
     Heading({ label: '分配模型' })
-    ForEach(Object.keys(ROUTES), (key: string) => {
-      Column({ space: 6 }) {
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(Object.keys(ROUTES), (key: string) => {
         Column({ space: 6 }) {
-          Text(ROUTES[key]).fontColor($r('app.color.ink')).fontSize(16).fontWeight(FontWeight.Medium)
-          Caption({ label: this.routeTitle(key) })
-        }.width('100%').alignItems(HorizontalAlign.Start)
-          .onClick(() => { this.routingKey = this.routingKey === key ? '' : key })
-        if (this.routingKey === key) {
-          Action({ label: key === 'default' ? '清除默认模型' : '跟随默认模型', tap: () => this.setRoute('', '') })
-          ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
-            Caption({ label: str(provider, 'label') })
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(strings(provider, 'models'), (model: string) => {
-                Action({ label: model, tap: () => this.setRoute(str(provider, 'id'), model) })
-              })
-            }
-          })
-        }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(14)
-        .backgroundColor($r('app.color.surface')).borderRadius(16)
-    })
+          Column({ space: 6 }) {
+            Text(ROUTES[key]).fontColor($r('app.color.ink')).fontSize(16).fontWeight(FontWeight.Medium)
+            Caption({ label: ROUTE_HINTS[key] })
+            Text(this.routeTitle(key)).fontColor($r('app.color.deep')).fontSize(14)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .onClick(() => { this.routingKey = this.routingKey === key ? '' : key })
+          if (this.routingKey === key) {
+            Action({ label: key === 'default' ? '清除默认模型' : '跟随默认模型', tap: () => this.setRoute('', ''),
+              active: this.isRoute(key, '', '') })
+            ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
+              Caption({ label: str(provider, 'label') })
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(strings(provider, 'models'), (model: string) => {
+                  Action({ label: model, tap: () => this.setRoute(str(provider, 'id'), model),
+                    active: this.isRoute(key, str(provider, 'id'), model) })
+                })
+              }
+            })
+          }
+        }.width(this.paneWidth >= 620 ? '50%' : '100%').alignItems(HorizontalAlign.Start).padding(14)
+          .backgroundColor($r('app.color.elevated')).borderRadius(16)
+          .border({ width: 4, color: $r('app.color.surface'), radius: 18 })
+      })
+    }.width('100%')
   }
 
   build() {
@@ -338,8 +400,8 @@ export struct Providers {
               Caption({ label: '请添加模型服务商，再为助手选择默认模型。' })
             }
           }
-        }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)
-          .padding(14).enabled(!this.phase.saving)
+        }.width('100%').constraintSize({ maxWidth: this.editing ? 680 : 1024 }).alignItems(HorizontalAlign.Start)
+          .padding(this.paneWidth >= 620 ? 22 : 14).enabled(!this.phase.saving)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.height('100%').width('100%')
   }

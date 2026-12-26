@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 
 const out = 'entry/build/default/outputs/default'
 const path = process.argv[2] || out + '/' + readdirSync(out).find(name => name.endsWith('.hap'))
 const read = file => execFileSync('unzip', ['-p', path, file], { maxBuffer: 32 * 1024 * 1024 })
 const { app, module } = JSON.parse(read('module.json'))
+const expected = JSON.parse(readFileSync('AppScope/app.json5', 'utf8')).app
 assert.equal(app.bundleName, 'plus.aimo.vital')
+assert.equal(app.versionName, expected.versionName)
+assert.equal(app.versionCode, expected.versionCode)
 assert.equal(app.minAPIVersion % 100, 20)
 assert.equal(module.type, 'entry')
 assert.equal(module.mainElement, 'EntryAbility')

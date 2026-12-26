@@ -1,7 +1,10 @@
 import { api } from '../../core/Api'
 import { Obj, str, num, flag, obj, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
-import { allowLeave, Action, Caption, Heading, InputLine, Feedback, RequestState, confirmChange, stamp } from './Controls'
+import { allowLeave, Segment, ProposalText, Action, Caption, Heading, InputLine, Feedback, RequestState, confirmChange, stamp } from './Controls'
+
+import { LABELS } from './Copy'
+import { proposalBody, threadCandidates, threadTasks } from './Models'
 
 function summary(row: Obj): string {
   return num(row, 'openTaskCount') + ' 个待办 · 近 7 天完成 ' + num(row, 'completedLast7d') +
@@ -18,6 +21,7 @@ function signal(row: Obj): string {
 
 @Component
 export struct Threads {
+  @Prop paneWidth: number
   @Prop detail: boolean
   @Prop @Watch('load') entity: string
   @Prop @Watch('load') revision: number
@@ -30,16 +34,20 @@ export struct Threads {
   @State archived: boolean = false
   @State editing: boolean = false
   @State title: string = ''
+  @State renameId: string = ''
+  private initialTitle: string = ''
   @State taskTitle: string = ''
   @State attaching: boolean = false
   @State query: string = ''
   @State candidates: Obj[] = []
   @State names: Obj[] = []
+  @State refreshing: boolean = false
   private scroll: Scroller = new Scroller()
 
   aboutToAppear(): void {
+    if (!this.detail && this.entity === 'new') this.editing = true
     guard.set(this.detail ? 'thread' : 'threads', this.entity, () => {
-      const changed = this.editing && this.title !== str(this.outcome, 'name')
+      const changed = this.editing && this.title !== this.initialTitle
       return allowLeave(this.getUIContext(), changed || !!this.taskTitle.trim(), this.phase.saving)
     })
     this.load()
@@ -55,7 +63,7 @@ export struct Threads {
       this.data = results[0]
       this.outcome = obj(this.data, 'outcome')
       this.items = rows(this.data)
-    })
+    }).finally(() => { this.refreshing = false })
   }
 
   private list(): Obj[] {
@@ -69,14 +77,23 @@ export struct Threads {
     }, close ? '已归档' : '已重新打开')
   }
 
+  private beginEdit(item: Obj): void {
+    this.phase.clear()
+    this.renameId = str(item, 'id')
+    this.initialTitle = str(item, 'name')
+    this.title = this.initialTitle
+    this.editing = true
+    this.scroll.scrollEdge(Edge.Top)
+  }
+
   private saveName(): void {
     this.phase.save(async () => {
       const name = this.title.trim()
       if (!name) throw new Error('请填写线程名称')
-      if (this.detail) await api.patch('/outcomes/' + this.entity, { name: name })
+      if (this.renameId) await api.patch('/outcomes/' + this.renameId, { name: name })
       else await api.post('/outcomes', { name: name })
       this.editing = false
-      this.archived = false
+      if (!this.renameId) this.archived = false
       this.title = ''
     })
   }
@@ -108,17 +125,30 @@ export struct Threads {
   }
 
   private taskRows(done: boolean): Obj[] {
-    return rows(this.data, 'tasks').filter((item: Obj) => {
-      const status = str(item, 'status')
-      return done ? status === 'done' : status === 'todo' || status === 'doing'
-    })
+    return threadTasks(rows(this.data, 'tasks'), done ? 'done' : 'open')
+  }
+
+  private milestones(): Obj[] {
+    return threadTasks(rows(this.data, 'tasks'), 'milestone')
+  }
+
+  private milestoneSummary(): string {
+    const list = this.milestones()
+    const done = list.filter((item: Obj) => str(item, 'status') === 'done').length
+    return '里程碑  ' + done + ' / ' + list.length
+  }
+
+  private materialLabel(item: Obj): string {
+    const old = str(item, 'outcomeId')
+    const match = this.names.find((row: Obj) => str(row, 'id') === old)
+    return [str(item, 'siteName'), stamp(str(item, 'capturedAt')), old ? (match ? str(match, 'name') : '其他线程') : '']
+      .filter((s: string) => !!s).join(' · ')
   }
 
   private pickMaterial(): void {
     this.phase.save(async () => {
       const results = await Promise.all([api.get('/inbox?limit=50'), api.get('/outcomes')])
-      this.candidates = rows(results[0]).filter((item: Obj) => !str(item, 'deletedAt') &&
-        str(item, 'status') !== 'converted' && str(item, 'outcomeId') !== this.entity)
+      this.candidates = threadCandidates(rows(results[0]), rows(this.data, 'materials'), this.entity)
       this.names = rows(results[1])
       this.query = ''
       this.attaching = true
@@ -127,7 +157,8 @@ export struct Threads {
   }
 
   private filterMaterials(): Obj[] {
-    return this.candidates.filter((item: Obj) => str(item, 'title').toLowerCase().includes(this.query.trim().toLowerCase()))
+    return this.candidates.filter((item: Obj) => [str(item, 'title'), str(item, 'siteName'), str(item, 'excerpt')]
+      .join(' ').toLowerCase().includes(this.query.trim().toLowerCase()))
   }
 
   private attach(item: Obj, detach: boolean): void {
@@ -149,8 +180,8 @@ export struct Threads {
   @Builder
   Controls(row: Obj) {
     Flex({ wrap: FlexWrap.Wrap }) {
+      Action({ label: '改名', tap: () => this.beginEdit(row) })
       if (this.detail) {
-        Action({ label: '改名', tap: () => { this.title = str(row, 'name'); this.editing = true } })
         Action({
           label: '刷新建议',
           tap: () => {
@@ -184,6 +215,7 @@ export struct Threads {
 
   @Builder
   Editor() {
+    Heading({ label: this.renameId ? '修改线程名称' : '新建线程' })
     InputLine({ label: '线程名称', value: this.title, write: (v: string) => { this.title = v } })
     Row() {
       Action({ label: '保存', tap: () => this.saveName(), active: true })
@@ -199,17 +231,21 @@ export struct Threads {
         Caption({ label: signal(row) + '  ·  ' + summary(row) })
         if (str(row, 'agentState') === 'pending') {
           Caption({ label: '助手正在整理进展…' })
-        } else if (str(row, 'agentHeadline') || str(row, 'ruleNextStep')) {
+        } else if (str(row, 'agentHeadline') || (!this.detail && str(row, 'ruleNextStep'))) {
           Text(str(row, 'agentHeadline') || str(row, 'ruleNextStep')).fontSize(15).lineHeight(23)
             .fontColor($r('app.color.deep'))
         }
-        if (num(row, 'milestoneTotal')) {
+        if (str(row, 'lastActivityAt') || str(row, 'createdBy') === 'agent') {
+          Caption({ label: (str(row, 'createdBy') === 'agent' ? '助手创建  ' : '') +
+            (str(row, 'lastActivityAt') ? '上次活动 ' + stamp(str(row, 'lastActivityAt')) : '') })
+        }
+        if (!this.detail && num(row, 'milestoneTotal')) {
           Caption({ label: '里程碑  ' + num(row, 'milestoneDone') + ' / ' + num(row, 'milestoneTotal') })
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
         .onClick(() => { if (!this.detail) this.go('thread', str(row, 'id')) })
       this.Controls(row)
-    }.width('100%').padding(16).backgroundColor($r('app.color.surface')).borderRadius(18)
+    }.width('100%').padding(16).backgroundColor($r('app.color.elevated')).borderRadius(18)
   }
 
   @Builder
@@ -221,7 +257,10 @@ export struct Threads {
     }
     ForEach(this.filterMaterials(), (item: Obj) => {
       Row({ space: 10 }) {
-        Text(str(item, 'title')).layoutWeight(1).fontColor($r('app.color.ink'))
+        Column({ space: 5 }) {
+          Text(str(item, 'title')).fontColor($r('app.color.ink'))
+          Caption({ label: this.materialLabel(item) })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Action({ label: '关联', tap: () => this.attach(item, false) })
       }.width('100%').padding(12).backgroundColor($r('app.color.surface')).borderRadius(14)
     })
@@ -230,7 +269,7 @@ export struct Threads {
   @Builder
   TaskList(done: boolean) {
     if (this.taskRows(done).length) {
-      Heading({ label: done ? '已完成' : '待办' })
+      Heading({ label: (done ? '已完成' : '待办') + '  ' + this.taskRows(done).length })
       ForEach(this.taskRows(done), (item: Obj) => {
         Row({ space: 8 }) {
           Action({ label: done ? '重开' : '完成', tap: () => this.toggleTask(item) })
@@ -245,14 +284,36 @@ export struct Threads {
 
   @Builder
   DetailView() {
-    if (this.editing) {
-      this.Editor()
-    }
     ForEach([this.outcome], (row: Obj) => {
       this.Overview(row)
     })
-    if (str(this.outcome, 'agentSuggestion')) {
-      Caption({ label: str(this.outcome, 'agentSuggestion') })
+    if (str(this.outcome, 'status') === 'closed') {
+      Caption({ label: '此线程已归档，重新打开后会回到进行中列表。' })
+    }
+    if (str(this.outcome, 'agentSuggestion') && (this.taskRows(false).length || str(this.outcome, 'ruleNextStep'))) {
+      Caption({ label: '助手建议  ' + stamp(str(this.outcome, 'agentUpdatedAt')) })
+      ProposalText({ body: str(this.outcome, 'agentSuggestion') })
+    }
+    Heading({ label: str(this.outcome, 'status') === 'closed' ? '最近的下一步' : '下一步' })
+    if (this.taskRows(false).length) {
+      ForEach(this.taskRows(false).slice(0, 1), (task: Obj) => {
+        Text(str(task, 'title')).fontSize(17).lineHeight(25).fontColor($r('app.color.deep'))
+          .width('100%').padding(14).backgroundColor($r('app.color.accentSoft')).borderRadius(14)
+          .onClick(() => this.go('task', str(task, 'id')))
+      })
+    } else {
+      Caption({ label: str(this.outcome, 'ruleNextStep') || str(this.outcome, 'agentSuggestion') || '暂无待办，可添加一项任务。' })
+    }
+    if (this.milestones().length) {
+      Heading({ label: this.milestoneSummary() })
+      ForEach(this.milestones(), (item: Obj) => {
+        Row({ space: 10 }) {
+          Text(str(item, 'status') === 'done' ? '已完成' : '待办').fontSize(14).fontColor($r('app.color.deep'))
+          Text(str(item, 'title')).fontSize(16).layoutWeight(1).fontColor($r('app.color.ink'))
+            .decoration({ type: str(item, 'status') === 'done' ? TextDecorationType.LineThrough : TextDecorationType.None })
+        }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+          .onClick(() => this.go('task', str(item, 'id')))
+      })
     }
     Row({ space: 8 }) {
       Column() {
@@ -266,8 +327,8 @@ export struct Threads {
       Action({ label: '新建任务', tap: () => this.createTask(), active: true })
     }.width('100%')
     this.TaskList(false)
+    Heading({ label: '关联习惯  ' + rows(this.data, 'habits').length })
     if (rows(this.data, 'habits').length) {
-      Heading({ label: '关联习惯' })
       ForEach(rows(this.data, 'habits'), (h: Obj) => {
         Row() {
           Text(str(h, 'name')).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -275,15 +336,23 @@ export struct Threads {
         }.padding(12).backgroundColor($r('app.color.surface')).borderRadius(12).width('100%')
           .onClick(() => this.go('habits', str(h, 'id')))
       })
+    } else {
+      Caption({ label: '在习惯编辑页关联到此线程后，可在这里查看打卡进度。' })
     }
     Row() {
-      Heading({ label: '资料' })
+      Heading({ label: '资料  ' + rows(this.data, 'materials').length })
       Blank()
       Action({ label: '关联收集箱', tap: () => this.pickMaterial() })
     }.width('100%')
+    if (!rows(this.data, 'materials').length) {
+      Caption({ label: '从收集箱选取资料，集中查看相关内容。' })
+    }
     ForEach(rows(this.data, 'materials'), (item: Obj) => {
       Row({ space: 10 }) {
-        Text(str(item, 'title')).fontColor($r('app.color.ink')).layoutWeight(1)
+        Column({ space: 5 }) {
+          Text(str(item, 'title')).fontColor($r('app.color.ink'))
+          Caption({ label: this.materialLabel(item) })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           .onClick(() => this.go('article', str(item, 'id')))
         Action({ label: '解除', tap: () => this.attach(item, true) })
       }.width('100%').padding(12).backgroundColor($r('app.color.surface')).borderRadius(14)
@@ -292,7 +361,10 @@ export struct Threads {
     if (rows(this.data, 'agentActions').length) {
       Heading({ label: '助手活动' })
       ForEach(rows(this.data, 'agentActions'), (item: Obj) => {
-        Caption({ label: stamp(str(item, 'createdAt')) + '  ' + str(item, 'payloadSummary') })
+        Column({ space: 6 }) {
+          Caption({ label: stamp(str(item, 'createdAt')) + '  ' + (LABELS[str(item, 'feedback')] || '') })
+          ProposalText({ body: proposalBody(item) || LABELS[str(item, 'actionType')] || str(item, 'actionType') })
+        }.alignItems(HorizontalAlign.Start).padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
       })
     }
   }
@@ -300,33 +372,37 @@ export struct Threads {
   build() {
     Column() {
       Feedback({ phase: this.phase, retry: () => this.load() })
-      Scroll(this.scroll) {
-        Column({ space: 14 }) {
-          if (this.attaching) {
-            this.AttachList()
-          } else if (this.detail) {
-            if (str(this.outcome, 'id')) {
-              this.DetailView()
-            }
-          } else {
-            Flex({ wrap: FlexWrap.Wrap }) {
-              Action({ label: '进行中', tap: () => { this.archived = false }, active: !this.archived })
-              Action({ label: '已归档', tap: () => { this.archived = true }, active: this.archived })
-              Action({ label: '新建线程', tap: () => { this.title = ''; this.editing = true } })
-            }
-            if (this.editing) {
+      Refresh({ refreshing: $$this.refreshing }) {
+        Scroll(this.scroll) {
+          Column({ space: 14 }) {
+            if (this.attaching) {
+              this.AttachList()
+            } else if (this.editing) {
               this.Editor()
+            } else if (this.detail) {
+              if (str(this.outcome, 'id')) {
+                this.DetailView()
+              }
+            } else {
+              Segment({ labels: ['进行中', '已归档'], selected: this.archived ? '已归档' : '进行中',
+                choose: (area: string) => { this.archived = area === '已归档' } })
+              Action({ label: '新建线程', tap: () => this.beginEdit({}), active: true })
+              if (!this.phase.loading && !this.phase.loadError && !this.list().length) {
+                Caption({ label: this.archived ? '没有已归档的线程' : '新建线程，把相关的任务、习惯和资料放在一起。' })
+              }
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.list(), (row: Obj) => {
+                  Column() {
+                    this.Overview(row)
+                  }.width(this.paneWidth >= 600 ? '50%' : '100%').padding(this.paneWidth >= 600 ? 6 : { bottom: 12 })
+                })
+              }.width('100%')
             }
-            if (!this.phase.loading && !this.phase.loadError && !this.list().length) {
-              Caption({ label: this.archived ? '没有已归档的线程' : '新建线程，把相关的任务、习惯和资料放在一起。' })
-            }
-            ForEach(this.list(), (row: Obj) => {
-              this.Overview(row)
-            })
-          }
-        }.width('100%').constraintSize({ maxWidth: 720 }).alignItems(HorizontalAlign.Start)
-          .padding(14).enabled(!this.phase.saving)
-      }.layoutWeight(1).width('100%').align(Alignment.Top)
+          }.width('100%').constraintSize({ maxWidth: this.detail || this.editing ? 760 : 1100 }).alignItems(HorizontalAlign.Start)
+            .padding(this.paneWidth >= 620 ? 24 : 14).enabled(!this.phase.saving)
+        }.height('100%').width('100%').align(Alignment.Top)
+      }.layoutWeight(1).width('100%').pullToRefresh(!this.editing && !this.phase.saving && !this.attaching)
+        .onRefreshing(() => this.load())
     }.width('100%').height('100%')
   }
 }

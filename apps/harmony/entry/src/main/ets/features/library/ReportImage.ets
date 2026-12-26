@@ -33,7 +33,7 @@ export struct ReportImage {
     Column() {
       if (this.unavailable) {
         Text('图片暂不可用，点此重试').fontColor($r('app.color.muted')).fontSize(14)
-          .padding(12).onClick(() => this.load())
+          .constraintSize({ minHeight: 44 }).padding(12).onClick(() => this.load())
       } else if (this.source) {
         Image(this.source).width('100%').objectFit(ImageFit.Contain).autoResize(true).borderRadius(10)
           .accessibilityText(this.label).onError(() => { this.unavailable = true })

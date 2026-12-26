@@ -69,6 +69,13 @@ describe('createTaskInputSchema', () => {
 });
 
 describe('patchTaskInputSchema', () => {
+  it('allows an optional editor timestamp only alongside real changes', () => {
+    const expectedUpdatedAt = '2026-12-26T02:05:00.100Z';
+    expect(patchTaskInputSchema.safeParse({ expectedUpdatedAt }).success).toBe(false);
+    expect(patchTaskInputSchema.safeParse({ title: 'task', expectedUpdatedAt: '??' }).success).toBe(false);
+    expect(patchTaskInputSchema.parse({ expectedUpdatedAt, notes: '' })).toEqual({ expectedUpdatedAt, notes: '' });
+  });
+
   it('omit vs null: empty rejected, dueAt null allowed', () => {
     expect(patchTaskInputSchema.safeParse({}).success).toBe(false);
     expect(patchTaskInputSchema.parse({ dueAt: null })).toEqual({ dueAt: null });

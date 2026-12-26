@@ -208,6 +208,7 @@ Path params:
 
 Request body (`patchTaskInputSchema`):
 
+- `expectedUpdatedAt`: string iso datetime (optional)
 - `title`: string 1–500 (optional)
 - `listId`: uuid (optional)
 - `outcomeId`: uuid (optional, nullable)

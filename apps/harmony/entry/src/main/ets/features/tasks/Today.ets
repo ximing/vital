@@ -4,6 +4,7 @@ import { LengthMetrics } from '@kit.ArkUI'
 import { preferences } from '@kit.ArkData'
 import { http } from '@kit.NetworkKit'
 import { api } from '../../core/Api'
+import { proposalBody } from '../personal/Models'
 import { Obj, obj, rows, flag, num, str } from '../../core/Json'
 import { Chip } from './Controls'
 import { condition, nearestHoliday } from './Briefing'
@@ -35,6 +36,7 @@ export struct Today {
   check: (task: Obj) => void = () => {}
   @State private habits: Obj[] = []
   @State private proposals: Obj[] = []
+  @State private openedProposal: string = ''
   @State private upcoming: Obj[] = []
   @State private executions: Obj[] = []
   @State private busy: boolean = false
@@ -221,10 +223,10 @@ export struct Today {
   @Builder
   weatherLine() {
     Text(this.locating ? '查询天气中…' : (this.weather || '＋ 设置天气城市')).fontColor($r('app.color.deep')).fontSize(14)
-      .onClick(() => this.editing = !this.editing)
+      .constraintSize({ minHeight: 44 }).onClick(() => this.editing = !this.editing)
     if (this.editing) {
       Row({ space: 6 }) {
-        TextInput({ text: this.place, placeholder: '城市名' }).fontSize(14).height(40).maxLength(60)
+        TextInput({ text: this.place, placeholder: '城市名' }).fontSize(14).height(48).maxLength(60)
           .layoutWeight(1).fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
           .onChange((s: string) => this.place = s).onSubmit(() => this.forecast())
         Chip({ label: '查询', tap: () => this.forecast() })
@@ -241,7 +243,7 @@ export struct Today {
         Text(flag(now, 'quiet') ? '安静时段' : '当前可用 ' + num(now, 'continuousMinutes') + ' 分钟')
           .fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.deep')).layoutWeight(1)
         Text(this.expanded ? '收起 ⌃' : '速览 ⌄').fontSize(14).fontColor($r('app.color.accent'))
-      }.width('100%').onClick(() => this.toggle())
+      }.width('100%').constraintSize({ minHeight: 44 }).onClick(() => this.toggle())
       if (this.expanded) {
         ForEach(this.modules(), (item: Obj) => {
           if (str(item, 'id') === 'note') {
@@ -306,7 +308,7 @@ export struct Today {
             .backgroundColor($r('app.color.surface')).borderRadius(16)
             .onClick(() => this.go('thread', str(thread, 'id')))
         })
-        Chip({ label: '＋ 新建线程', tap: () => this.go('threads', '') })
+        Chip({ label: '＋ 新建线程', tap: () => this.go('threads', 'new') })
       }
     }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
   }
@@ -316,7 +318,7 @@ export struct Today {
       this.pulse(obj(this.dashboard, 'pulse'))
       this.brief(obj(this.dashboard, 'now'))
       if (!rows(obj(api.user, 'llm'), 'providers').length) {
-        Text('设置模型，开启智能建议  ›').fontSize(14).fontColor($r('app.color.accent')).onClick(() => this.go('settings', ''))
+        Text('设置模型，开启智能建议  ›').fontSize(14).fontColor($r('app.color.accent')).onClick(() => this.go('settings', 'llm'))
       }
       if (this.error) {
         Text(this.error + ' · 点按重试').fontSize(14).fontColor($r('app.color.danger')).onClick(() => this.load())
@@ -325,12 +327,21 @@ export struct Today {
       if (rows(this.dashboard, 'outcomes').length) {
         this.threads()
       } else {
-        Chip({ label: '＋ 新建线程', tap: () => this.go('threads', '') })
+        Chip({ label: '＋ 新建线程', tap: () => this.go('threads', 'new') })
       }
       ForEach(this.proposals, (proposal: Obj) => {
         Column({ space: 8 }) {
           Text(str(proposal, 'targetName', '智能建议')).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-          Text(str(proposal, 'payloadSummary')).fontSize(14).fontColor($r('app.color.muted'))
+          Text(proposalBody(proposal)).fontSize(15).lineHeight('23fp').fontColor($r('app.color.ink'))
+            .maxLines(this.openedProposal === str(proposal, 'id') ? 5000 : 4)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (proposalBody(proposal).length > 52 || proposalBody(proposal).split('\n').length > 3) {
+            Button(this.openedProposal === str(proposal, 'id') ? '收起' : '查看完整建议').height(44)
+              .fontSize(14).fontColor($r('app.color.deep')).backgroundColor(Color.Transparent)
+              .onClick(() => {
+                this.openedProposal = this.openedProposal === str(proposal, 'id') ? '' : str(proposal, 'id')
+              })
+          }
           Row({ space: 8 }) {
             Chip({ label: '采纳', active: true, tap: () => this.feedback(proposal, 'accepted') })
             Chip({ label: '忽略', tap: () => this.feedback(proposal, 'dismissed') })

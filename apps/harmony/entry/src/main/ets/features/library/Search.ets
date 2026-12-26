@@ -6,7 +6,7 @@ import { Chip, Issue } from './Controls'
 export struct SearchPanel {
   @Prop selectedId: string = ''
   @Prop kind: string = ''
-  choose: (kind: string, id: string) => void = () => {}
+  choose: (kind: string, id: string, row: Obj) => void = () => {}
   @State private query: string = ''
   @State private found: Obj[] = []
   @State private busy: boolean = false
@@ -52,7 +52,7 @@ export struct SearchPanel {
 
   private label(kind: string): string {
     if (kind === 'task') return '待办'
-    return kind === 'inbox' ? '收集箱' : '回顾'
+    return kind === 'inbox' ? '收集箱' : '复盘'
   }
 
   private item(hit: Obj): Obj {
@@ -61,10 +61,13 @@ export struct SearchPanel {
 
   build() {
     Column({ space: 10 }) {
-      TextInput({ text: this.query, placeholder: this.kind ? '搜索要插入的' + this.label(this.kind) : '搜索待办、收集箱和回顾' })
-        .fontSize(16).fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated'))
-        .maxLength(200).height(46).enterKeyType(EnterKeyType.Search)
-        .onChange((value: string) => this.edit(value, false)).onSubmit(() => this.edit(this.query, true))
+      Search({ value: this.query, placeholder: this.kind ? '搜索要插入的' + this.label(this.kind) : '搜索待办、收集箱和复盘' })
+        .textFont({ size: 16 }).fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated'))
+        .maxLength(200).height(48).searchButton('搜索', { fontColor: $r('app.color.accent'), fontSize: 15 })
+        .onChange((value: string) => this.edit(value, false)).onSubmit((value: string) => this.edit(value, true))
+      if (!this.query.trim() && this.kind) {
+        Text('输入关键词，点按结果插入当前位置').fontColor($r('app.color.muted')).fontSize(14)
+      }
       if (this.error) {
         Issue({ message: this.error, retry: () => this.load(this.cursor !== '') })
       }
@@ -81,7 +84,7 @@ export struct SearchPanel {
             }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
             .backgroundColor(this.selectedId === str(this.item(hit), 'id') ? $r('app.color.accentSoft') : $r('app.color.surface'))
             .borderRadius(14)
-          }.onClick(() => this.choose(str(hit, 'type'), str(this.item(hit), 'id')))
+          }.onClick(() => this.choose(str(hit, 'type'), str(this.item(hit), 'id'), this.item(hit)))
         }, (hit: Obj) => str(hit, 'type') + str(this.item(hit), 'id') + str(this.item(hit), 'title'))
         ListItem() {
           if (this.busy) {

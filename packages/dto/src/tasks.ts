@@ -167,6 +167,8 @@ export type CreateTaskInput = z.infer<typeof createTaskInputSchema>;
 
 export const patchTaskInputSchema = z
   .object({
+    // Editors can opt into conditional writes using the timestamp returned by GET /tasks/:id.
+    expectedUpdatedAt: isoDateTimeSchema.optional(),
     title: z.string().trim().min(1).max(500).optional(),
     listId: uuidSchema.optional(),
     outcomeId: uuidSchema.nullable().optional(),
@@ -190,7 +192,7 @@ export const patchTaskInputSchema = z
     recurrenceKind: recurrenceKindSchema.nullable().optional(),
     tagIds: tagIdsSchema.optional(),
   })
-  .refine((value) => Object.values(value).some((item) => item !== undefined), {
+  .refine((value) => Object.entries(value).some(([key, item]) => key !== 'expectedUpdatedAt' && item !== undefined), {
     message: 'at least one field required',
   })
   .superRefine((value, ctx) => {

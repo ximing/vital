@@ -1,10 +1,29 @@
-import { api } from '../../core/Api'
+import { api, origin } from '../../core/Api'
 import { Obj, str, num, flag, obj, rows, ymd } from '../../core/Json'
-import { DayDraft, HabitDraft, monthStart, monthEnd, monthCells, lunarDate } from './Models'
+import { DayDraft, HabitDraft, monthStart, monthEnd, habitCalendar, HabitCell, lunarDate } from './Models'
 import { guard } from '../../core/Guard'
-import { allowLeave, Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, today, stamp, confirmChange } from './Controls'
+import { allowLeave, Segment, Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, today, stamp, confirmChange } from './Controls'
 
-import { COVERS, MODES } from './Copy'
+import { COVERS, MODES, CATALOG_NAMES } from './Copy'
+
+function dayDates(row: Obj): string {
+  const dates = [str(row, 'lunarLabel'), str(row, 'solarLabel', str(row, 'anchorYmd'))]
+  return dates.filter((date: string) => !!date).join(' · ')
+}
+
+function reminders(row: Obj): string {
+  if (!Array.isArray(row['reminderOffsets'])) return ''
+  const values = row['reminderOffsets'] as number[]
+  if (!values.length) return ''
+  return values.map((n: number) => n === 0 ? '当天' : '提前 ' + n + ' 天').join('、') +
+    (str(row, 'timeHm') ? ' ' + str(row, 'timeHm') : '') + '提醒'
+}
+
+function pickerRange(start: number, end: number, unit: string): string[] {
+  const values: string[] = []
+  for (let i = start; i <= end; i++) values.push(String(i) + unit)
+  return values
+}
 
 function dayDistance(day: Obj): string {
   const headline = obj(day, 'headline')
@@ -14,18 +33,28 @@ function dayDistance(day: Obj): string {
   return distance + (years > 0 ? ' · ' + years + ' 周年' : '')
 }
 
-function titleForHabit(row: Obj): string {
+function titleForHabit(row: Obj, outcomes: Obj[]): string {
   const start = str(row, 'windowStart')
   const end = str(row, 'windowEnd')
   const goal = num(row, 'targetCount') || num(row, 'todayTotal') || 1
-  return (flag(row, 'active') ? '今日 ' + num(row, 'todayDone') + ' / ' + goal : '已暂停') +
-    (start || end ? '   ' + (start || '00:00') + ' – ' + (end || '24:00') : '')
+  const thread = outcomes.find((item: Obj) => str(item, 'id') === str(row, 'outcomeId'))
+  const daily = str(row, 'kind') === 'count' ? '每天 ' + goal + ' 次' : '每天一次'
+  const details = [daily]
+  if (start || end) details.push((start || '00:00') + '–' + (end || '24:00'))
+  if (thread) details.push(str(thread, 'name'))
+  if (flag(row, 'active')) details.push('今日 ' + Math.min(num(row, 'todayDone'), goal) + ' / ' + goal)
+  return details.join(' · ')
 }
 
 @Component
 struct Cover {
-  @Prop url: string
+  @Prop @Watch('resetImage') url: string
+  @Prop hero: boolean = false
   @State failed: boolean = false
+
+  private resetImage(): void {
+    this.failed = false
+  }
 
   build() {
     Stack() {
@@ -34,7 +63,7 @@ struct Cover {
         Image(this.url).width('100%').height('100%').objectFit(ImageFit.Cover)
           .onError(() => { this.failed = true })
       }
-    }.width(60).height(72).borderRadius(12).clip(true).backgroundColor($r('app.color.accentSoft'))
+    }.width(this.hero ? '100%' : 60).height(this.hero ? 144 : 72).borderRadius(12).clip(true).backgroundColor($r('app.color.accentSoft'))
   }
 }
 
@@ -50,7 +79,9 @@ export struct Routines {
   @State checks: Obj[] = []
   @State outcomes: Obj[] = []
   @State month: string = ''
-  @State expanded: string = ''
+  @State showRecords: boolean = true
+  @State filter: string = ''
+  @State coverPreview: string = ''
   @State editing: boolean = false
   @State habit: HabitDraft = new HabitDraft()
   @State day: DayDraft = new DayDraft()
@@ -59,7 +90,7 @@ export struct Routines {
   @State logs: Obj[] = []
   @State mood: string = ''
   @State note: string = ''
-  @State energy: number = 3
+  @State refreshing: boolean = false
   private scroll: Scroller = new Scroller()
 
   private original: string = ''
@@ -69,7 +100,6 @@ export struct Routines {
       const changed = this.editing && this.original !== JSON.stringify(this.route === 'habits' ? this.habit : this.day)
       return allowLeave(this.getUIContext(), changed || !!this.note.trim() || !!this.mood.trim(), this.phase.saving)
     })
-    this.expanded = this.entityId
     this.load()
   }
 
@@ -93,7 +123,8 @@ export struct Routines {
       return Promise.all([log, api.get('/days')])
     }, (data: Obj[]) => {
       if (this.route === 'habits') {
-        this.items = rows(data[0])
+        this.items = rows(data[0]).sort((a: Obj, b: Obj) =>
+          Number(str(b, 'id') === this.entityId) - Number(str(a, 'id') === this.entityId))
         this.outcomes = rows(data[1])
         this.checks = rows(data[2])
       } else {
@@ -105,11 +136,15 @@ export struct Routines {
             .concat(days.filter((d: Obj) => str(d, 'id') !== this.entityId))
         }
       }
-    })
+    }).finally(() => { this.refreshing = false })
   }
 
   private shiftMonth(amount: number): void {
-    this.month = amount === 0 ? '' : monthStart(this.currentMonth(), amount)
+    const current = monthStart(today(), 0)
+    const next = monthStart(this.currentMonth(), amount)
+    if (amount > 0 && next > current) return
+    this.phase.resetLoading()
+    this.month = amount === 0 || next === current ? '' : next
     this.checks = []
     this.load()
   }
@@ -133,6 +168,9 @@ export struct Routines {
       d.note = str(row, 'note')
       d.lunar = str(row, 'calendar') === 'lunar'
       d.date = str(row, 'anchorYmd', today())
+      d.time = str(row, 'timeHm')
+      d.solarDraft = d.date
+      this.coverPreview = str(row, 'coverUrl')
       if (d.lunar) {
         d.date = lunarDate(d.date, num(row, 'lunarMonth'), num(row, 'lunarDay'))
       }
@@ -149,6 +187,20 @@ export struct Routines {
     this.original = JSON.stringify(this.route === 'habits' ? this.habit : this.day)
     this.editing = true
     this.scroll.scrollEdge(Edge.Top)
+  }
+
+  private selectLunar(): void {
+    const parts = this.day.date.split('-')
+    this.getUIContext().showTextPickerDialog({
+      range: [pickerRange(1900, 2100, '年'), pickerRange(1, 12, '月'), pickerRange(1, 30, '日')],
+      selected: [Number(parts[0]) - 1900, Number(parts[1]) - 1, Number(parts[2]) - 1],
+      onAccept: (result: TextPickerResult) => {
+        if (Array.isArray(result.index) && result.index.length === 3) {
+          this.day.date = String(result.index[0] + 1900) + '-' + String(result.index[1] + 1).padStart(2, '0') +
+            '-' + String(result.index[2] + 1).padStart(2, '0')
+        }
+      }
+    })
   }
 
   private selectDay(): void {
@@ -186,6 +238,7 @@ export struct Routines {
   private openCatalog(): void {
     this.phase.save(async () => {
       this.catalog = rows(await api.get('/days/catalog'))
+      this.filter = ''
       this.showCatalog = true
       this.scroll.scrollEdge(Edge.Top)
     }, '')
@@ -194,24 +247,40 @@ export struct Routines {
   private addCatalog(key: string): void {
     this.phase.save(async () => {
       await api.post('/days', { catalogKey: key })
-      this.showCatalog = false
+      this.catalog = this.catalog.map((item: Obj) => {
+        if (str(item, 'key') !== key) return item
+        const selected: Obj = {}
+        for (const field of Object.keys(item)) selected[field] = item[field]
+        selected['added'] = true
+        selected['hidden'] = false
+        return selected
+      })
     }, '已添加')
   }
 
-  private saveEnergy(): void {
+  private matches(): Obj[] {
+    return this.catalog.filter((item: Obj) => str(item, 'name').includes(this.filter.trim()))
+  }
+
+  private saveEnergy(level: number): void {
     this.phase.save(async () => {
-      await api.post('/energy-logs', { energy: this.energy, mood: this.mood.trim() || null, note: this.note.trim() || null })
+      await api.post('/energy-logs', { energy: level, mood: this.mood.trim() || null, note: this.note.trim() || null })
       this.note = ''
       this.mood = ''
     }, '精力已记录')
   }
 
-  private checked(row: Obj, day: number): number {
+  private calendar(row: Obj): HabitCell[] {
     const entry = this.checks.find((item: Obj) => str(item, 'habitId') === str(row, 'id'))
-    if (!entry || day === 0) return 0
-    const key = this.currentMonth().slice(0, 8) + String(day).padStart(2, '0')
-    const check = rows(entry, 'days').find((item: Obj) => str(item, 'date') === key)
-    return check ? num(check, 'done') : 0
+    return habitCalendar(this.currentMonth(), num(api.user, 'weekStartsOn', 1), row, entry ? rows(entry, 'days') : [],
+      today(), str(api.user, 'timezone', 'Asia/Shanghai'))
+  }
+
+  private habitMenu(row: Obj): MenuElement[] {
+    return [
+      { value: '编辑', action: () => this.startEdit(row) },
+      { value: '删除', action: () => this.remove(row) }
+    ]
   }
 
   private toggleReminder(n: number): void {
@@ -243,7 +312,8 @@ export struct Routines {
         label: '1 至 99',
         value: this.habit.count,
         write: (s: string) => { this.habit.count = s },
-        limit: 2
+        limit: 2,
+        numeric: true
       })
     }
     Caption({ label: '打卡时段，留空表示不限' })
@@ -269,20 +339,21 @@ export struct Routines {
     InputLine({ label: '日子名称', value: this.day.name, write: (s: string) => { this.day.name = s }, limit: 80 })
     InputLine({ label: '备注', value: this.day.note, write: (s: string) => { this.day.note = s }, limit: 200 })
     if (this.day.source === 'custom') {
-      Flex({ wrap: FlexWrap.Wrap }) {
-        Action({ label: '公历', tap: () => { this.day.lunar = false }, active: !this.day.lunar })
-        Action({ label: '农历', tap: () => { this.day.lunar = true }, active: this.day.lunar })
-        if (this.day.lunar) {
+      Segment({ labels: ['公历', '农历'], selected: this.day.lunar ? '农历' : '公历',
+        choose: (calendar: string) => { this.day.switchCalendar(calendar === '农历') } })
+      if (this.day.lunar) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          Action({ label: '农历  ' + this.day.date, tap: () => this.selectLunar() })
           Action({ label: '闰月', tap: () => { this.day.leap = !this.day.leap }, active: this.day.leap })
         }
-        Action({ label: '每年重复', tap: () => { this.day.yearly = !this.day.yearly }, active: this.day.yearly })
-      }
-      if (this.day.lunar) {
-        Caption({ label: '农历年月日，例 2026-08-15' })
-        InputLine({ label: 'YYYY-MM-DD', value: this.day.date, write: (s: string) => { this.day.date = s }, limit: 10 })
       } else {
         Action({ label: '公历  ' + this.day.date, tap: () => this.selectDay() })
       }
+      Row() {
+        Text('每年重复').fontColor($r('app.color.ink')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.day.yearly }).selectedColor($r('app.color.accent'))
+          .accessibilityText('每年重复').onChange((value: boolean) => { this.day.yearly = value })
+      }.width('100%').height(48)
     }
     Caption({ label: '显示方式' })
     Flex({ wrap: FlexWrap.Wrap }) {
@@ -301,7 +372,13 @@ export struct Routines {
         })
       })
     }
+    if (this.day.reminders.length) {
+      TimeChoice({ label: '提醒时间', value: this.day.time, write: (time: string) => { this.day.time = time } })
+    }
     Caption({ label: '封面' })
+    if (!this.day.uploadId || this.coverPreview) {
+      Cover({ url: this.day.uploadId ? this.coverPreview : origin + '/days/' + this.day.cover + '.jpg', hero: true })
+    }
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(Object.keys(COVERS), (key: string) => {
         Action({
@@ -313,7 +390,11 @@ export struct Routines {
       Action({
         label: this.day.uploadId ? '更换照片' : '从相册上传',
         tap: () => {
-          this.phase.save(async () => { this.day.uploadId = str(await api.pickImage(), 'id') }, '照片已选，保存后生效')
+          this.phase.save(async () => {
+            const photo = await api.pickImage()
+            this.day.uploadId = str(photo, 'id')
+            this.coverPreview = str(photo, 'url')
+          }, '照片已选，保存后生效')
         },
         active: !!this.day.uploadId
       })
@@ -322,27 +403,46 @@ export struct Routines {
   }
 
   @Builder
+  MonthBar() {
+    Row() {
+      Button('‹').height(44).width(44).padding(0).fontSize(26)
+        .backgroundColor($r('app.color.surface')).fontColor($r('app.color.deep'))
+        .accessibilityText('上个月').onClick(() => this.shiftMonth(-1))
+      Button(this.currentMonth().slice(0, 7)).layoutWeight(1).height(44).padding(0)
+        .backgroundColor(Color.Transparent).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
+        .accessibilityText(this.currentMonth().slice(0, 7) + '，点击回到本月').onClick(() => this.shiftMonth(0))
+      Button('›').height(44).width(44).padding(0).fontSize(26)
+        .backgroundColor($r('app.color.surface')).fontColor($r('app.color.deep'))
+        .enabled(this.currentMonth() < monthStart(today(), 0)).accessibilityText('下个月')
+        .onClick(() => this.shiftMonth(1))
+    }.width('100%')
+  }
+
+  @Builder
   CheckCalendar(row: Obj) {
-    Flex({ wrap: FlexWrap.Wrap }) {
-      Action({ label: '上月', tap: () => this.shiftMonth(-1) })
-      Action({ label: this.currentMonth().slice(0, 7), tap: () => this.shiftMonth(0), active: true })
-      Action({ label: '下月', tap: () => this.shiftMonth(1) })
-    }
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(num(api.user, 'weekStartsOn', 1) === 0 ? '日一二三四五六'.split('') : '一二三四五六日'.split(''),
         (weekday: string) => {
           Text(weekday).width('14.28%').height(30).fontColor($r('app.color.muted')).fontSize(13)
             .textAlign(TextAlign.Center)
         })
-      ForEach(monthCells(this.currentMonth(), num(api.user, 'weekStartsOn', 1)), (day: number) => {
-        Column() {
-          Text(day ? String(day) : '').fontSize(14)
-            .fontColor(this.checked(row, day) ? $r('app.color.deep') : $r('app.color.muted'))
-          if (this.checked(row, day)) {
-            Text('✓ ' + this.checked(row, day)).fontColor($r('app.color.deep')).fontSize(11)
+      ForEach(this.calendar(row), (cell: HabitCell) => {
+        Column({ space: 1 }) {
+          Text(cell.day ? String(cell.day) : '').fontSize(14)
+            .fontColor(cell.state === 'complete' ? $r('app.color.onAccent') : $r('app.color.ink'))
+          if (cell.done) {
+            Text(cell.state === 'partial' ? String(cell.done) + ' 次' : '✓')
+              .fontColor(cell.state === 'partial' ? $r('app.color.deep') : $r('app.color.onAccent')).fontSize(11)
+          } else if (cell.state === 'missed') {
+            Text('–').fontColor($r('app.color.muted')).fontSize(11)
           }
-        }.width('14.28%').height(41).justifyContent(FlexAlign.Center).borderRadius(10)
-          .backgroundColor(this.checked(row, day) ? $r('app.color.accentSoft') : $r('app.color.surface'))
+        }.width('14.28%').height(42).justifyContent(FlexAlign.Center)
+          .accessibilityGroup(true).accessibilityText(cell.description)
+          .border({ width: cell.current ? 2 : 1, radius: 11,
+            color: cell.current ? $r('app.color.deep') : $r('app.color.surface') })
+          .backgroundColor(cell.state === 'complete' ? $r('app.color.accent') :
+            cell.state === 'partial' ? $r('app.color.accentSoft') :
+              cell.state === 'missed' ? $r('app.color.mutedSurface') : $r('app.color.surface'))
       })
     }
   }
@@ -353,7 +453,7 @@ export struct Routines {
       Row({ space: 8 }) {
         Column({ space: 6 }) {
           Heading({ label: str(row, 'name') })
-          Caption({ label: titleForHabit(row) })
+          Caption({ label: titleForHabit(row, this.outcomes) })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (flag(row, 'active')) {
           if (num(row, 'todayDone') >= (num(row, 'targetCount') || 1)) {
@@ -369,37 +469,48 @@ export struct Routines {
           }
         }
       }.width('100%')
-      Flex({ wrap: FlexWrap.Wrap }) {
-        Action({
-          label: '打卡记录',
-          tap: () => { this.expanded = this.expanded === str(row, 'id') ? '' : str(row, 'id') },
-          active: this.expanded === str(row, 'id')
-        })
-        Action({ label: '编辑', tap: () => this.startEdit(row) })
-        Action({
-          label: flag(row, 'active') ? '暂停' : '恢复',
-          tap: () => {
-            this.phase.save(async () => { await api.patch('/habits/' + str(row, 'id'), { active: !flag(row, 'active') }) })
-          }
-        })
-        Action({ label: '删除', tap: () => this.remove(row), active: false, danger: true })
-      }
-      if (this.expanded === str(row, 'id')) {
+      if (this.showRecords) {
         this.CheckCalendar(row)
       }
+      Row({ space: 8 }) {
+        Text(flag(row, 'active') ? '已启用' : '已暂停').fontSize(14).fontColor($r('app.color.muted'))
+        Toggle({ type: ToggleType.Switch, isOn: flag(row, 'active') }).selectedColor($r('app.color.accent'))
+          .accessibilityText('启用' + str(row, 'name')).onChange((active: boolean) => {
+            if (active !== flag(row, 'active')) {
+              this.phase.save(async () => {
+                await api.patch('/habits/' + str(row, 'id'), { active: active })
+              }, active ? '已恢复' : '已暂停')
+            }
+          })
+        Blank()
+        Button('···').accessibilityText('管理' + str(row, 'name')).bindMenu(this.habitMenu(row))
+          .width(44).height(44).padding(0).fontSize(21)
+          .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.deep'))
+      }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(18)
-      .backgroundColor($r('app.color.surface'))
+      .backgroundColor($r('app.color.elevated'))
   }
 
   @Builder
   DayCard(row: Obj) {
     Column({ space: 10 }) {
+      if (flag(row, 'pinned')) {
+        Cover({ url: str(row, 'coverUrl'), hero: true })
+      }
       Row({ space: 14 }) {
-        Cover({ url: str(row, 'coverUrl') })
+        if (!flag(row, 'pinned')) {
+          Cover({ url: str(row, 'coverUrl') })
+        }
         Column({ space: 4 }) {
           Heading({ label: (flag(row, 'pinned') ? '置顶 · ' : '') + str(row, 'name') })
           Text(dayDistance(row)).fontColor($r('app.color.deep')).fontSize(18).fontWeight(FontWeight.Medium)
-          Caption({ label: str(row, 'lunarLabel') || str(row, 'solarLabel', str(row, 'anchorYmd')) })
+          Caption({ label: dayDates(row) })
+          if (str(obj(row, 'holidayRange'), 'from')) {
+            Caption({ label: '假期  ' + str(obj(row, 'holidayRange'), 'from') + ' 至 ' + str(obj(row, 'holidayRange'), 'to') })
+          }
+          if (reminders(row)) {
+            Caption({ label: reminders(row) })
+          }
           if (str(row, 'note')) {
             Caption({ label: str(row, 'note') })
           }
@@ -421,15 +532,24 @@ export struct Routines {
         })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(18)
-      .backgroundColor(this.entityId === str(row, 'id') ? $r('app.color.accentSoft') : $r('app.color.surface'))
+      .backgroundColor(this.entityId === str(row, 'id') ? $r('app.color.accentSoft') : $r('app.color.elevated'))
   }
 
   @Builder
   Catalog() {
     Action({ label: '返回日子', tap: () => { this.showCatalog = false; this.phase.clear() } })
-    ForEach(this.catalog, (entry: Obj) => {
+    Search({ value: this.filter, placeholder: '搜索节日' }).height(48)
+      .onChange((value: string) => { this.filter = value })
+    if (!this.matches().length) {
+      Caption({ label: '没有找到相关节日' })
+    }
+    ForEach(this.matches(), (entry: Obj) => {
       Row() {
-        Text(str(entry, 'name')).fontColor($r('app.color.ink')).layoutWeight(1)
+        Column({ space: 5 }) {
+          Text(str(entry, 'name')).fontColor($r('app.color.ink'))
+          Caption({ label: (CATALOG_NAMES[str(entry, 'kind')] || '节日') +
+            (str(entry, 'calendar') === 'lunar' ? ' · 农历' : ' · 公历') })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (flag(entry, 'added') && !flag(entry, 'hidden')) {
           Caption({ label: '已添加' })
         } else {
@@ -443,15 +563,27 @@ export struct Routines {
   EnergyPane() {
     if (this.route === 'energy') {
       Heading({ label: '此刻的精力' })
-      Caption({ label: '从 1 到 5，分数越高表示精力越充沛。' })
+      if (this.logs.length) {
+        Caption({ label: '最近一次  ' + num(this.logs[0], 'energy') + ' / 5  ·  ' + stamp(str(this.logs[0], 'loggedAt')) })
+      }
       Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach([1, 2, 3, 4, 5], (level: number) => {
-          Action({ label: String(level), tap: () => { this.energy = level }, active: this.energy === level })
+        ForEach(['平静', '疲惫', '专注', '焦虑', '开心'], (word: string) => {
+          Action({ label: word, tap: () => { this.mood = this.mood === word ? '' : word }, active: this.mood === word })
         })
       }
       InputLine({ label: '现在的心情', value: this.mood, write: (s: string) => { this.mood = s }, limit: 40 })
       InputLine({ label: '补充一些细节', value: this.note, write: (s: string) => { this.note = s }, limit: 200 })
-      Action({ label: '记录精力', tap: () => this.saveEnergy(), active: true })
+      Caption({ label: '轻点分数即可记录，1 表示疲惫，5 表示充沛。' })
+      Row({ space: 6 }) {
+        ForEach([1, 2, 3, 4, 5], (level: number) => {
+          Button(String(level)).height(48).layoutWeight(1).padding(0).fontSize(17)
+            .backgroundColor(this.logs.length && num(this.logs[0], 'energy') === level ?
+              $r('app.color.accent') : $r('app.color.mutedSurface'))
+            .fontColor(this.logs.length && num(this.logs[0], 'energy') === level ?
+              $r('app.color.onAccent') : $r('app.color.deep'))
+            .accessibilityText('记录精力 ' + level + ' 分').onClick(() => this.saveEnergy(level))
+        })
+      }.width('100%')
     } else {
       Action({ label: '记录精力', tap: () => this.go('energy', '') })
     }
@@ -472,46 +604,59 @@ export struct Routines {
   build() {
     Column() {
       Feedback({ phase: this.phase, retry: () => this.load() })
-      Scroll(this.scroll) {
-        Column({ space: 13 }) {
-          if (this.editing) {
-            if (this.route === 'habits') {
-              this.HabitEditor()
+      Refresh({ refreshing: $$this.refreshing }) {
+        Scroll(this.scroll) {
+          Column({ space: 13 }) {
+            if (this.editing) {
+              if (this.route === 'habits') {
+                this.HabitEditor()
+              } else {
+                this.DayEditor()
+              }
+            } else if (this.showCatalog) {
+              this.Catalog()
             } else {
-              this.DayEditor()
-            }
-          } else if (this.showCatalog) {
-            this.Catalog()
-          } else {
-            if (this.route !== 'energy') {
-              Row() {
-                Action({
-                  label: this.route === 'days' ? '新增日子' : '新增习惯',
-                  tap: () => this.startEdit({}),
-                  active: true
-                })
-                if (this.route === 'days') {
-                  Action({ label: '节日库', tap: () => this.openCatalog() })
+              if (this.route !== 'energy') {
+                Row() {
+                  Action({
+                    label: this.route === 'days' ? '新增日子' : '新增习惯',
+                    tap: () => this.startEdit({}),
+                    active: true
+                  })
+                  if (this.route === 'days') {
+                    Action({ label: '节日库', tap: () => this.openCatalog() })
+                  } else if (this.items.length) {
+                    Action({ label: this.showRecords ? '收起月历' : '显示月历',
+                      tap: () => { this.showRecords = !this.showRecords } })
+                  }
                 }
-              }
-              if (!this.phase.loading && !this.phase.loadError && !this.items.length) {
-                Caption({ label: this.route === 'days' ? '从一个值得记住的日子开始。' : '从一件每天想做的小事开始。' })
-              }
-              ForEach(this.items, (row: Obj) => {
-                if (this.route === 'habits') {
-                  this.HabitCard(row)
-                } else {
-                  this.DayCard(row)
+                if (!this.phase.loading && !this.phase.loadError && !this.items.length) {
+                  Caption({ label: this.route === 'days' ? '从一个值得记住的日子开始。' : '从一件每天想做的小事开始。' })
                 }
-              })
+                if (this.route === 'habits' && this.items.length && this.showRecords) {
+                  this.MonthBar()
+                }
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.items, (row: Obj) => {
+                    Column() {
+                      if (this.route === 'habits') {
+                        this.HabitCard(row)
+                      } else {
+                        this.DayCard(row)
+                      }
+                    }.width(this.paneWidth >= 600 ? '50%' : '100%').padding(this.paneWidth >= 600 ? 6 : { bottom: 12 })
+                  })
+                }.width('100%')
+              }
+              if (this.route !== 'habits') {
+                this.EnergyPane()
+              }
             }
-            if (this.route !== 'habits') {
-              this.EnergyPane()
-            }
-          }
-        }.padding(this.paneWidth >= 620 ? 24 : 14).alignItems(HorizontalAlign.Start)
-          .width('100%').constraintSize({ maxWidth: 720 }).enabled(!this.phase.saving)
-      }.layoutWeight(1).width('100%').align(Alignment.Top)
+          }.padding(this.paneWidth >= 620 ? 24 : 14).alignItems(HorizontalAlign.Start)
+            .width('100%').constraintSize({ maxWidth: this.editing || this.showCatalog || this.route === 'energy' ? 680 : 1040 }).enabled(!this.phase.saving)
+        }.height('100%').width('100%').align(Alignment.Top)
+      }.layoutWeight(1).width('100%').pullToRefresh(!this.editing && !this.phase.saving && !this.showCatalog)
+        .onRefreshing(() => this.load())
     }.width('100%').height('100%')
   }
 }

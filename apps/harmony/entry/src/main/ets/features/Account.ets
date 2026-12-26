@@ -1,4 +1,5 @@
-import { updateManager } from '@kit.StoreKit'
+import { checkUpdates } from '../core/Store'
+import { guard } from '../core/Guard'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { common, bundleManager } from '@kit.AbilityKit'
 import { api } from '../core/Api'
@@ -16,6 +17,7 @@ const themeNames = ['跟随系统', '浅色', '深色']
 @Component
 export struct Account {
   @Prop route: string
+  @Prop compact: boolean = false
   @Prop @Watch('update') revision: number
   go: (route: string, id: string) => void = () => {}
   @State private profile: Obj = {}
@@ -28,10 +30,13 @@ export struct Account {
   @State private calendar: boolean = false
   @State private notices: boolean = false
   @State private calendarInfo: string = ''
+  private originalName: string = ''
 
   aboutToAppear(): void {
     this.update()
     this.name = str(api.user, 'displayName')
+    this.originalName = this.name
+    if (this.route === 'account') guard.set('account', '', () => this.allowLeave())
     try {
       this.version = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName
     } catch {}
@@ -42,7 +47,10 @@ export struct Account {
   }
 
   aboutToDisappear(): void {
-    if (this.route === 'account') device.onCalendar = () => {}
+    if (this.route === 'account') {
+      device.onCalendar = () => {}
+      guard.clear('account', '')
+    }
   }
 
   private update(): void {
@@ -70,20 +78,40 @@ export struct Account {
     await api.patch('/auth/me', { avatarAttachmentId: str(upload, 'id') })
   }
 
+  private async allowLeave(): Promise<boolean> {
+    if (this.busy) return false
+    if (this.name.trim() === this.originalName) return true
+    return new Promise<boolean>((resolve) => {
+      this.getUIContext().showAlertDialog({
+        title: '昵称修改尚未保存', message: '离开后会保留原昵称。',
+        primaryButton: { value: '继续编辑', action: () => resolve(false) },
+        secondaryButton: { value: '放弃修改', action: () => resolve(true) },
+        cancel: () => resolve(false)
+      })
+    })
+  }
+
+  private async saveName(): Promise<void> {
+    await api.patch('/auth/me', { displayName: this.name.trim() })
+    this.name = str(api.user, 'displayName')
+    this.originalName = this.name
+    this.message = '昵称已保存'
+  }
+
+  private async switchSetting(calendar: boolean, enabled: boolean): Promise<void> {
+    if (this.busy) return
+    if (calendar) this.calendar = enabled
+    else this.notices = enabled
+    await this.run(async () => {
+      if (calendar) await device.useCalendar(enabled)
+      else await device.notifications(enabled)
+    })
+    this.calendar = device.enabled('calendar')
+    this.notices = device.enabled('notifications')
+  }
+
   private async checkUpdate(): Promise<void> {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
-    try {
-      const result = await updateManager.checkAppUpdate(context)
-      if (result.updateAvailable === updateManager.UpdateAvailableCode.LATER_VERSION_EXIST) {
-        if (await updateManager.showUpdateDialog(context) !== updateManager.ShowUpdateResultCode.SHOW_DIALOG_SUCCESS) {
-          throw new Error('更新弹窗不可用')
-        }
-      } else {
-        this.message = '应用市场没有返回可用更新'
-      }
-    } catch {
-      this.message = '当前版本无法查询应用市场，请检查网络或应用上架状态'
-    }
+    this.message = await checkUpdates(this.getUIContext().getHostContext() as common.UIAbilityContext, true)
   }
 
   private async scan(): Promise<void> {
@@ -149,8 +177,19 @@ export struct Account {
       SymbolGlyph(this.route === 'me' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.square_and_pencil'))
         .fontColor([$r('app.color.accent')]).fontSize(18)
     }.padding(16).width('100%').backgroundColor($r('app.color.elevated')).borderRadius(19)
-      .accessibilityText(this.route === 'me' ? '账号与设备' : '更换头像')
+      .accessibilityGroup(true).accessibilityText(str(this.profile, 'displayName') +
+        (this.route === 'me' ? '，账号与设备' : '，更换头像')).focusable(true)
       .onClick(() => { if (this.route === 'me') this.go('account', ''); else this.run(() => this.avatar()) })
+  }
+
+  @Builder
+  destination(icon: Resource, label: string, route: string, id: string = '') {
+    Row({ space: 14 }) {
+      SymbolGlyph(icon).fontSize(21).fontColor([$r('app.color.accent')])
+      Text(label).layoutWeight(1).fontSize(16).fontColor($r('app.color.ink'))
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.subtle')])
+    }.constraintSize({ minHeight: 56 }).padding({ left: 18, right: 16, top: 8, bottom: 8 }).width('100%')
+      .focusable(true).accessibilityGroup(true).accessibilityText(label).onClick(() => this.go(route, id))
   }
 
   @Builder
@@ -170,58 +209,83 @@ export struct Account {
             SymbolGlyph(flag(obj(this.profile, 'onboarding'), key) ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
               .fontSize(17).fontColor([$r('app.color.accent')])
             Text(labels[i]).fontSize(15).fontColor($r('app.color.ink'))
-          }.height(40).width('100%').onClick(() => this.go(['today', 'today', 'inbox', 'reports', 'reports'][i], ''))
+          }.constraintSize({ minHeight: 48 }).width('100%').onClick(() => this.go(['today', 'today', 'inbox', 'reports', 'reports'][i], key === 'openedWeekly' ? 'weekly' : ''))
         })
       }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(19).padding(16)
     }
     Column() {
-      ForEach(destinations, (dest: string, i: number) => {
-        Row({ space: 13 }) {
-          SymbolGlyph(icons[i]).fontSize(20).fontColor([$r('app.color.accent')])
-          Text(titles[dest]).layoutWeight(1).fontSize(16).fontColor($r('app.color.ink'))
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.subtle')])
-        }.height(54).width('100%').padding({ left: 18, right: 18 }).onClick(() => this.go(dest, ''))
+      ForEach(destinations.slice(0, 6), (dest: string, i: number) => {
+        this.destination(icons[i], titles[dest], dest)
       })
-    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(19)
+    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(20)
+    Column() {
+      this.destination(icons[6], '偏好与服务', 'settings')
+      this.destination($r('sys.symbol.bell'), '提醒与通知', 'settings', 'notifications')
+      this.destination($r('sys.symbol.wand_and_stars'), '模型配置', 'settings', 'llm')
+      this.destination($r('sys.symbol.link'), 'Inwit', 'settings', 'inwit')
+    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(20)
+  }
+
+  @Builder
+  section(title: string) {
+    Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+      .padding({ top: 8, left: 14, right: 12 })
+  }
+
+  @Builder
+  settingSwitch(label: string, desc: string, calendar: boolean) {
+    Row({ space: 14 }) {
+      Column({ space: 5 }) {
+        Text(label).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Text(desc).fontSize(13).lineHeight(20).fontColor($r('app.color.muted'))
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Toggle({ type: ToggleType.Switch, isOn: calendar ? this.calendar : this.notices })
+        .selectedColor($r('app.color.accent')).accessibilityText(label)
+        .onChange((value: boolean) => { this.switchSetting(calendar, value) })
+    }.width('100%').padding(16).constraintSize({ minHeight: 64 })
   }
 
   @Builder
   settings() {
     Row({ space: 10 }) {
       TextInput({ text: this.name, placeholder: '昵称' }).maxLength(50).onChange((v: string) => { this.name = v })
-        .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink')).layoutWeight(1)
-      Button('保存').backgroundColor($r('app.color.accent')).fontColor($r('app.color.onAccent'))
+        .accessibilityText('昵称').height(48).backgroundColor($r('app.color.elevated'))
+        .fontColor($r('app.color.ink')).layoutWeight(1)
+      Button('保存').height(46).backgroundColor($r('app.color.accent')).fontColor($r('app.color.onAccent'))
         .enabled(!!this.name.trim() && this.name.trim() !== str(this.profile, 'displayName'))
-        .onClick(() => { this.run(async () => { await api.patch('/auth/me', { displayName: this.name.trim() }) }) })
+        .onClick(() => { this.run(() => this.saveName()) })
     }.width('100%')
-    Text('外观').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).margin({ top: 12 })
-    Row({ space: 5 }) {
+    this.section('外观')
+    Row({ space: 4 }) {
       ForEach(themes, (theme: string, i: number) => {
-        Button(themeNames[i]).fontSize(14).layoutWeight(1).padding(4)
-          .fontColor(this.mode === theme ? $r('app.color.onAccent') : $r('app.color.ink'))
-          .backgroundColor(this.mode === theme ? $r('app.color.accent') : $r('app.color.mutedSurface'))
+        Button(themeNames[i]).fontSize(14).layoutWeight(1).height(44).padding(2)
+          .fontColor(this.mode === theme ? $r('app.color.deep') : $r('app.color.muted'))
+          .backgroundColor(this.mode === theme ? $r('app.color.elevated') : Color.Transparent)
+          .fontWeight(this.mode === theme ? FontWeight.Bold : FontWeight.Medium)
+          .accessibilitySelected(this.mode === theme)
           .onClick(() => { this.run(async () => { device.setMode(theme); this.mode = theme }) })
       })
-    }.width('100%')
-    Text('系统日历').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).margin({ top: 12 })
-    Text('开启后，前台每 30 秒读取未来八天的日历标题与时间，同步为待办。不会修改系统日历。')
-      .fontSize(14).lineHeight(22).fontColor($r('app.color.muted'))
-    Button(this.calendar ? '停止日历同步' : '授权并同步日历').fontColor($r('app.color.deep'))
-      .backgroundColor($r('app.color.accentSoft')).onClick(() => {
-        this.run(async () => { await device.useCalendar(!this.calendar); this.calendar = device.enabled('calendar') })
-      })
-    if (this.calendarInfo) {
-      Text(this.calendarInfo).fontSize(13).fontColor($r('app.color.muted'))
-    }
-    Text('提醒与角标').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).margin({ top: 12 })
-    Button(this.notices ? '关闭本机推送' : '启用本机推送').fontColor($r('app.color.deep'))
-      .backgroundColor($r('app.color.accentSoft')).onClick(() => {
-        this.run(async () => { await device.notifications(!this.notices); this.notices = device.enabled('notifications') })
-      })
-    Button('检查应用市场更新').fontColor($r('app.color.deep')).backgroundColor($r('app.color.accentSoft'))
+    }.width('100%').padding(4).borderRadius(26).backgroundColor($r('app.color.mutedSurface'))
+    this.section('此设备')
+    Column() {
+      this.settingSwitch('同步系统日历', '前台每 30 秒读取未来八天的日程标题和时间，同步为待办。关闭后保留已有任务。', true)
+      if (this.calendarInfo) {
+        Text(this.calendarInfo).fontSize(13).fontColor($r('app.color.deep')).width('100%')
+          .padding({ left: 16, right: 16, bottom: 12 })
+      }
+      Divider().color($r('app.color.line')).width('90%')
+      this.settingSwitch('本机推送', '允许接收任务与日子提醒。桌面角标显示今天的待办数量。', false)
+    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(20)
+    this.section('关于 Vital')
+    Row({ space: 12 }) {
+      Text('检查更新').fontColor($r('app.color.ink')).fontSize(16).layoutWeight(1)
+      Text(this.version ? 'v' + this.version : '应用市场').fontColor($r('app.color.muted')).fontSize(14)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontColor([$r('app.color.subtle')]).fontSize(14)
+    }.padding(16).width('100%').constraintSize({ minHeight: 56 }).backgroundColor($r('app.color.elevated'))
+      .borderRadius(20).focusable(true).accessibilityGroup(true).accessibilityText('检查应用市场更新')
       .onClick(() => { this.run(() => this.checkUpdate()) })
     Button('退出登录').fontColor($r('app.color.danger')).backgroundColor($r('app.color.elevated'))
-      .width('100%').margin({ top: 22 }).onClick(() => this.logout())
+      .width('100%').height(48).margin({ top: 14 }).onClick(() => this.logout())
   }
 
   build() {
@@ -242,8 +306,10 @@ export struct Account {
             this.settings()
           }
           Text('Vital  ·  HarmonyOS  ' + this.version).fontSize(12).fontColor($r('app.color.subtle')).width('100%').textAlign(TextAlign.Center)
-        }.width('100%').padding(16).alignItems(HorizontalAlign.Start).enabled(!this.busy)
-      }.layoutWeight(1).width('100%').align(Alignment.Top)
+        }.width('100%').constraintSize({ maxWidth: 680 })
+          .padding({ top: 10, bottom: this.compact && this.route === 'me' ? 88 : 24, left: 16, right: 16 })
+          .alignItems(HorizontalAlign.Start).enabled(!this.busy)
+      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Auto)
     }.height('100%').width('100%')
   }
 }

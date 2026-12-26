@@ -33,13 +33,16 @@ export struct Companion {
     }
   }
 
+  aboutToDisappear(): void { this.request++ }
+
   @Builder
   quick(icon: Resource, label: string, hint: string, route: string) {
     Row({ space: 12 }) {
       SymbolGlyph(icon).fontSize(20).fontColor([$r('app.color.accent')])
       Text(label).fontSize(15).fontColor($r('app.color.ink')).layoutWeight(1)
       Text(hint).fontSize(13).fontColor($r('app.color.muted'))
-    }.width('100%').padding(15).backgroundColor($r('app.color.elevated')).borderRadius(15)
+    }.width('100%').constraintSize({ minHeight: 54 })
+      .padding({ left: 16, right: 16, top: 10, bottom: 10 }).accessibilityGroup(true).focusable(true)
       .onClick(() => this.go(route, ''))
   }
 
@@ -53,11 +56,18 @@ export struct Companion {
             .fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         }.alignItems(HorizontalAlign.Start).width('100%').padding(20)
           .backgroundColor($r('app.color.accentSoft')).borderRadius(20)
-        this.quick($r('sys.symbol.plus_circle'), '新建任务', '', 'task')
-        this.quick($r('sys.symbol.bookmark'), '快速收集', num(this.summary, 'inboxPending') + ' 条待处理', 'capture')
-        this.quick($r('sys.symbol.bolt'), '记录精力', '', 'energy')
-        Text('今天的日程').fontSize(17).fontWeight(FontWeight.Bold).margin({ top: 14 })
-          .fontColor($r('app.color.ink'))
+        Column() {
+          this.quick($r('sys.symbol.plus_circle'), '新建任务', '', 'task')
+          Divider().color($r('app.color.line')).width('82%')
+          this.quick($r('sys.symbol.bookmark'), '快速收集', num(this.summary, 'inboxPending') + ' 条待处理', 'capture')
+          Divider().color($r('app.color.line')).width('82%')
+          this.quick($r('sys.symbol.bolt'), '记录精力', '', 'energy')
+        }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(18)
+        Row({ space: 8 }) {
+          Text('今天的日程').fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.muted')])
+        }.width('100%').constraintSize({ minHeight: 48 }).margin({ top: 6 }).accessibilityGroup(true)
+          .accessibilityText('打开今天的日程').focusable(true).onClick(() => this.go('schedule', ''))
         if (this.error) {
           Text(this.error + ' · 点此重试').fontColor($r('app.color.danger')).onClick(() => { this.load() })
         } else if (this.tasks.length === 0) {
@@ -67,9 +77,10 @@ export struct Companion {
           Row({ space: 12 }) {
             Text(localStamp(str(item, 'dueAt'), this.zone).slice(11)).fontSize(14).fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.accent'))
-            Text(str(item, 'title')).layoutWeight(1).fontSize(15).fontColor($r('app.color.ink')).maxLines(3)
+            Text(str(item, 'title')).layoutWeight(1).fontSize(16).lineHeight(23).fontColor($r('app.color.ink')).maxLines(3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.width('100%').constraintSize({ minHeight: 44 }).onClick(() => this.go('task', str(item, 'id')))
+          }.width('100%').constraintSize({ minHeight: 48 }).accessibilityGroup(true).focusable(true)
+            .onClick(() => this.go('task', str(item, 'id')))
         }, (item: Obj) => JSON.stringify(item))
       }.width('100%').padding({ top: 24, bottom: 28, left: 16, right: 16 }).alignItems(HorizontalAlign.Start)
     }.height('100%').align(Alignment.Top).backgroundColor($r('app.color.mutedSurface'))

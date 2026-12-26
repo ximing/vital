@@ -8,8 +8,8 @@ import { Schedule } from './tasks/Schedule'
 import { Today } from './tasks/Today'
 import { Lists } from './tasks/Lists'
 import {
-  atZone, calendarDays, calendarPath, quickCreate, listPath, localStamp, openToday, ordered, overdue, PRIORITY,
-  shiftDay, SMART_IDS, SMART_NAMES, todayIn, WEEK
+  calendarDays, calendarPath, quickCreate, listPath, localStamp, openToday, ordered, overdue, parseReady, PRIORITY, shortcutPatch,
+  shiftDay, SMART_IDS, SMART_NAMES, taskSections, TaskSection, todayIn, WEEK
 } from './tasks/Model'
 
 const SORT = ['sortOrder', 'updatedAt', 'createdAt', 'dueAt', 'title']
@@ -22,6 +22,7 @@ const VIEWS = ['列表', '看板', '周']
 export struct Tasks {
   @Prop route: string
   @Prop entityId: string
+  @Prop initialTitle: string = ''
   @Prop @Watch('refresh') revision: number
   @Prop paneWidth: number
   @Prop selectedId: string = ''
@@ -45,6 +46,7 @@ export struct Tasks {
   @State private showLists: boolean = false
   @State private options: boolean = false
   @State private done: boolean = false
+  @State private doneOpen: boolean = false
   @State private view: number = 0
   @State private sort: string = 'updatedAt'
   @State private asc: boolean = false
@@ -53,7 +55,11 @@ export struct Tasks {
   @State private quickStamp: string = 'preset'
   @State private quickDayOnly: boolean = true
   @State private quickTags: string[] = []
-  @State private parse: boolean = false
+  @State private parse: boolean = true
+  @State private quickTag: string = ''
+  @State private creating: boolean = false
+  @State private takingLong: boolean = false
+  @State private changingId: string = ''
   @State private extra: boolean = false
   @State private similar: Obj[] = []
   @State private undo: string = ''
@@ -65,7 +71,6 @@ export struct Tasks {
   aboutToAppear(): void {
     if (this.route === 'task' || this.route === 'schedule') return
     if (this.entityId && this.route === 'todos') this.listId = this.entityId
-    this.parse = this.parseReady()
     guard.set(this.route, this.entityId, () => this.leave())
     this.refresh()
   }
@@ -77,24 +82,15 @@ export struct Tasks {
   }
 
   private async leave(): Promise<boolean> {
-    if (!this.quick.trim()) return true
+    if (!this.quick.trim() && !this.quickTag.trim() && !this.quickTags.length && this.priority < 0 && this.quickStamp === 'preset') return true
     if (this.busy) return false
     return new Promise<boolean>((resolve) => {
       this.getUIContext().showAlertDialog({
-        title: '放弃未提交的任务？', message: this.quick,
+        title: '放弃未提交的任务？', message: this.quick || '日期、标签或优先级尚未提交。',
         primaryButton: { value: '继续编辑', action: () => resolve(false) },
         secondaryButton: { value: '放弃', action: () => resolve(true) }, cancel: () => resolve(false)
       })
     })
-  }
-
-  private parseReady(): boolean {
-    const llm = obj(api.user, 'llm')
-    const routes = obj(llm, 'routing')
-    const route = obj(routes, 'task.parse')
-    const target = str(route, 'providerId') ? route : obj(routes, 'default')
-    return rows(llm, 'providers').some((p: Obj) => str(p, 'id') === str(target, 'providerId') &&
-      flag(p, 'apiKeySet') && Array.isArray(p['models']) && (p['models'] as string[]).includes(str(target, 'model')))
   }
 
   private selectedLabel(): string {
@@ -116,7 +112,8 @@ export struct Tasks {
       const result = await Promise.all([
         api.get(todayView ? '/today' : listPath(this.listId)), api.get('/lists'), api.get('/tags'),
         todayView ? Promise.resolve<Obj>({}) : api.get('/tasks/counts'),
-        this.listId === 'smart:today' && !todayView ? api.get(listPath('smart:done')) : Promise.resolve<Obj>({}),
+        this.listId === 'smart:today' && !todayView ? api.get(listPath('smart:done')).catch((): Obj => ({})) :
+          Promise.resolve<Obj>({}),
         this.view === 2 ? api.get(calendarPath(this.week(), this.zone)) : Promise.resolve<Obj>({})
       ])
       if (seq !== this.generation) return
@@ -134,7 +131,8 @@ export struct Tasks {
         tasks = tasks.concat(rows(page))
         cursor = str(page, 'nextCursor')
       }
-      const completed = rows(result[4]).filter((task: Obj) =>
+      const seen = new Set(tasks.map((task: Obj) => str(task, 'id')))
+      const completed = rows(result[4]).filter((task: Obj) => !seen.has(str(task, 'id')) && task.status === 'done' &&
         localStamp(str(task, 'completedAt'), this.zone).slice(0, 10) === this.today)
       this.items = tasks.concat(completed).filter((row: Obj) => !str(row, 'deletedAt') && str(row, 'status') !== 'canceled')
       this.cursor = cursor
@@ -179,11 +177,57 @@ export struct Tasks {
 
   private async check(task: Obj): Promise<void> {
     await this.mutate(async () => {
-      const result = await toggleTask(task)
-      clearTimeout(this.timer)
-      this.undo = str(obj(result, 'undo'), 'completionId')
-      this.undoId = str(task, 'id')
-      if (this.undo) this.timer = setTimeout(() => { this.undo = '' }, 6500)
+      const id = str(task, 'id')
+      const list = this.listId
+      this.changingId = id
+      try {
+        const result = await toggleTask(task)
+        clearTimeout(this.timer)
+        this.undo = str(obj(result, 'undo'), 'completionId')
+        this.undoId = id
+        if (this.undo) this.timer = setTimeout(() => { this.undo = '' }, 6500)
+        if (list !== this.listId) return
+        // Immediately reconcile the optimistic row. Recurring completions can already point
+        // to the next date, and some habits live solely in the dashboard.
+        const updated = obj(result, 'task').id ? obj(result, 'task') : result
+        if (updated.id === id && this.route === 'todos') {
+          this.items = this.items.map((row: Obj) => row.id === id ? updated : row)
+        } else {
+          this.items = this.items.filter((row: Obj) => row.id !== id)
+        }
+      } finally {
+        this.changingId = ''
+      }
+    })
+  }
+
+  private async shortcut(task: Obj, action: string, value: string): Promise<void> {
+    const id = str(task, 'id')
+    if (!id || this.busy) return
+    if (action === 'delete') {
+      const owner = str(api.user, 'id')
+      try {
+        const result = await this.getUIContext().getPromptAction().showDialog({
+          title: '删除任务？', message: str(task, 'title'),
+          buttons: [{ text: '取消', color: $r('app.color.muted') }, { text: '删除', color: $r('app.color.danger') }]
+        })
+        if (result.index !== 1 || owner !== str(api.user, 'id')) return
+        if (this.selectedId === id && !await guard.allow('task', id)) return
+      } catch {
+        return
+      }
+      await this.mutate(async () => {
+        await api.del('/tasks/' + id)
+        this.items = this.items.filter((row: Obj) => str(row, 'id') !== id)
+        if (this.selectedId === id) this.go(this.route, this.entityId)
+      })
+      return
+    }
+    await this.mutate(async () => {
+      const patch = shortcutPatch(task, action, value, this.zone)
+      if (!Object.keys(patch).length) return
+      const updated = await api.patch('/tasks/' + id, patch)
+      this.items = this.items.map((row: Obj) => row.id === id ? updated : row)
     })
   }
 
@@ -195,7 +239,22 @@ export struct Tasks {
   }
 
   private willParse(): boolean {
-    return this.parse && this.parseReady() && this.quickStamp === 'preset' && this.quickTags.length === 0
+    return this.parse && parseReady(api.user) && this.quickStamp === 'preset' && this.quickTags.length === 0
+  }
+
+  private async addQuickTag(): Promise<void> {
+    const name = this.quickTag.trim()
+    if (!name) return
+    await this.mutate(async () => {
+      let tag = this.tags.find((row: Obj) => str(row, 'name').toLowerCase() === name.toLowerCase())
+      if (!tag) {
+        tag = await api.post('/tags', { name: name })
+        this.tags = this.tags.concat([tag])
+      }
+      const id = str(tag, 'id')
+      if (!this.quickTags.includes(id)) this.quickTags = this.quickTags.concat([id])
+      this.quickTag = ''
+    })
   }
 
   private async create(): Promise<void> {
@@ -207,7 +266,18 @@ export struct Tasks {
       const day = this.view === 2 ? this.day : (this.listId === 'smart:today' ? this.today : '')
       const input = quickCreate(this.quick, id, this.listId, this.zone, day, this.quickStamp,
         this.quickDayOnly, this.quickTags, this.priority, parse)
-      const task = await api.post(parse ? '/tasks/from-text' : '/tasks', input)
+      if (this.quickTag.trim()) throw new Error('请先添加或清空新标签')
+      if (!parse && this.quick.trim().length > 500) throw new Error('任务标题请控制在 500 个字符以内')
+      this.creating = true
+      this.takingLong = false
+      const slow = setTimeout(() => { this.takingLong = true }, 8000)
+      let task: Obj
+      try {
+        task = await api.post(parse ? '/tasks/from-text' : '/tasks', input)
+      } finally {
+        clearTimeout(slow)
+        this.creating = false
+      }
       markTask('createdTask')
       this.quick = ''
       this.extra = false
@@ -231,9 +301,7 @@ export struct Tasks {
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '移至今天', action: () => this.mutate(async () => {
         for (const row of overdueItems) {
-          const stamp = localStamp(str(row, 'dueAt'), this.zone)
-          const due = atZone(this.today + (flag(row, 'isAllDay') ? '' : stamp.slice(10)), this.zone)
-          await api.patch('/tasks/' + str(row, 'id'), { dueAt: due })
+          await api.patch('/tasks/' + str(row, 'id'), shortcutPatch(row, 'date', this.today, this.zone))
         }
       }) }
     })
@@ -242,6 +310,7 @@ export struct Tasks {
   private select(id: string): void {
     this.listId = id
     this.done = id === 'smart:done'
+    this.doneOpen = false
     this.pageCount = 1
     this.showLists = false
     this.items = []
@@ -259,6 +328,14 @@ export struct Tasks {
       localStamp(str(row, 'occurrenceAt'), this.zone).slice(0, 10) === this.day).map((row: Obj) => str(row, 'taskId'))
     const wantDone = this.listId === 'smart:done' || this.done
     const result = this.items.filter((row: Obj) => {
+      if (row.id === this.changingId) return false
+      if (this.listId === 'smart:done' && row.status !== 'done') return false
+      if (this.listId === 'smart:today') {
+        if (row.status === 'done') {
+          if (row.completedAt && localStamp(str(row, 'completedAt'), this.zone).slice(0, 10) !== this.today) return false
+        } else if (!openToday(row, this.today, this.zone)) return false
+      } else if (!this.listId.startsWith('smart:') && row.listId !== this.listId &&
+        !this.lists.some((list: Obj) => list.id === row.listId && list.parentId === this.listId)) return false
       if (status) return str(row, 'status') === status
       if (this.view === 2) return selected.includes(str(row, 'id')) ||
         localStamp(str(row, 'dueAt'), this.zone).slice(0, 10) === this.day
@@ -288,8 +365,7 @@ export struct Tasks {
             this.refresh()
           } })
         })
-        if (this.view === 0 && this.listId !== 'smart:done' &&
-          (!this.listId.startsWith('smart:') || this.listId === 'smart:today')) {
+        if (this.view === 0 && !this.listId.startsWith('smart:')) {
           Chip({ label: this.done ? '看待办' : '已完成', active: this.done, tap: () => this.done = !this.done })
         }
       }
@@ -320,7 +396,7 @@ export struct Tasks {
     Row({ space: 4 }) {
       ForEach(this.week(), (day: string) => {
         Text(WEEK[new Date(day + 'T00:00Z').getUTCDay()] + '\n' + day.slice(8))
-          .layoutWeight(1).height(52).fontSize(13).lineHeight(19).textAlign(TextAlign.Center).borderRadius(12)
+          .layoutWeight(1).constraintSize({ minHeight: 52 }).fontSize(13).lineHeight('19fp').textAlign(TextAlign.Center).borderRadius(12)
           .fontColor(day === this.day ? $r('app.color.onAccent') : $r('app.color.muted'))
           .backgroundColor(day === this.day ? $r('app.color.accent') : $r('app.color.surface'))
           .onClick(() => this.day = day)
@@ -332,11 +408,46 @@ export struct Tasks {
   taskRows(items: Obj[]) {
     ForEach(items, (row: Obj) => {
       TaskLine({ task: row, zone: this.zone, lists: this.lists, tags: this.tags, selected: this.selectedId === str(row, 'id'),
-        open: (id: string) => this.go('task', id), check: (task: Obj) => this.check(task) })
+        open: (id: string) => this.go('task', id), check: (task: Obj) => this.check(task),
+        shortcut: (task: Obj, action: string, value: string) => this.shortcut(task, action, value) })
     })
     if (!items.length && !this.loading) {
       Text(this.route === 'today' ? '今天的待办已清空' : '这里暂时没有任务')
         .fontSize(14).fontColor($r('app.color.muted')).padding({ top: 12, bottom: 12 })
+    }
+  }
+
+  private sections(): TaskSection[] {
+    return taskSections(this.visible(), this.lists, this.listId, this.zone, this.listId === 'smart:done' || this.done)
+  }
+
+  @Builder
+  groupedTasks() {
+    ForEach(this.sections(), (group: TaskSection) => {
+      Row({ space: 8 }) {
+        Text(group.title + '  ·  ' + group.count)
+          .fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1)
+          .fontColor(group.kind === 'late' ? $r('app.color.danger') :
+            (group.kind === 'pinned' ? $r('app.color.accent') : $r('app.color.ink')))
+        if (group.kind === 'main' && this.listId === 'smart:today') {
+          Text(this.today.slice(5) + '  周' + WEEK[new Date(this.today + 'T00:00Z').getUTCDay()])
+            .fontSize(13).fontColor($r('app.color.muted'))
+        }
+      }.width('100%').padding({ top: 8, bottom: 4 })
+      this.taskRows(group.items)
+    })
+    if (!this.visible().length) {
+      this.taskRows(this.visible())
+    }
+    if (this.listId.startsWith('smart:') && this.listId !== 'smart:done' && this.visible('done').length) {
+      Row({ space: 8 }) {
+        Text('已完成  ·  ' + this.visible('done').length).layoutWeight(1).fontSize(15)
+          .fontColor($r('app.color.muted')).fontWeight(FontWeight.Medium)
+        Text(this.doneOpen ? '收起  ⌃' : '展开  ⌄').fontSize(14).fontColor($r('app.color.accent'))
+      }.width('100%').constraintSize({ minHeight: 48 }).onClick(() => this.doneOpen = !this.doneOpen)
+      if (this.doneOpen) {
+        this.taskRows(this.visible('done'))
+      }
     }
   }
 
@@ -370,6 +481,8 @@ export struct Tasks {
           })
         }.alignItems(VerticalAlign.Top)
       }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+    } else if (this.view === 0 && this.route === 'todos') {
+      this.groupedTasks()
     } else {
       this.taskRows(this.visible())
     }
@@ -385,9 +498,12 @@ export struct Tasks {
         Text('已添加，有相似任务').fontColor($r('app.color.muted')).layoutWeight(1).fontSize(14)
         Chip({ label: '关闭', tap: () => this.similar = [] })
       }
-      ForEach(this.similar.slice(0, 3), (row: Obj) => {
+      ForEach(this.similar, (row: Obj) => {
         Text(str(row, 'title')).fontSize(14).maxLines(1).fontColor($r('app.color.accent'))
-          .onClick(() => this.go('task', str(row, 'id')))
+          .constraintSize({ minHeight: 44 }).onClick(() => {
+            this.similar = []
+            this.go('task', str(row, 'id'))
+          })
       })
     }
     if (this.extra) {
@@ -403,6 +519,12 @@ export struct Tasks {
       DateField({ label: '截止', stamp: this.quickStamp === 'preset' ? '' : this.quickStamp,
         dayOnly: this.quickDayOnly, fallback: this.view === 2 ? this.day : this.today,
         change: (stamp: string) => this.quickStamp = stamp })
+      Row({ space: 8 }) {
+        TextInput({ text: this.quickTag, placeholder: '新标签' }).maxLength(40).layoutWeight(1).height(44)
+          .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
+          .onChange((v: string) => { this.quickTag = v }).onSubmit(() => this.addQuickTag())
+        Chip({ label: '添加', tap: () => this.addQuickTag() })
+      }.width('100%')
       if (this.tags.length) {
         Scroll() {
           Row({ space: 6 }) {
@@ -418,7 +540,7 @@ export struct Tasks {
       }
       Scroll() {
         Row({ space: 6 }) {
-          if (this.parseReady() && this.quickStamp === 'preset' && this.quickTags.length === 0) {
+          if (parseReady(api.user) && this.quickStamp === 'preset' && this.quickTags.length === 0) {
             Chip({ label: '智能解析', active: this.parse, tap: () => this.parse = !this.parse })
           }
           ForEach(PRIORITY, (label: string, index: number) => {
@@ -440,17 +562,24 @@ export struct Tasks {
         Column({ space: 6 }) {
           this.choices()
         }.width('100%')
-      }.width('100%').constraintSize({ maxHeight: '45%' })
+      }.width('100%').constraintSize({ maxHeight: '45%' }).enabled(!this.busy)
+    }
+    if (this.creating || this.changingId) {
+      Row({ space: 8 }) {
+        LoadingProgress().width(18).height(18).color($r('app.color.accent'))
+        Text(this.changingId ? '正在更新任务…' : this.takingLong ? '仍在处理，请稍候…' :
+          this.willParse() ? '正在解析任务…' : '正在创建任务…').fontSize(14).fontColor($r('app.color.muted'))
+      }
     }
     Row({ space: 6 }) {
       Chip({ label: '⋯', active: this.extra, tap: () => this.extra = !this.extra })
       TextInput({ text: this.quick, placeholder: this.willParse() ? '输入任务，智能解析' : '添加待办' })
         .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).layoutWeight(1)
-        .fontSize(15).height(44).maxLength(500).enabled(!this.busy).onChange((s: string) => this.quick = s)
+        .fontSize(16).height(48).maxLength(this.willParse() ? 2000 : Math.max(500, this.quick.length)).enabled(!this.busy).onChange((s: string) => this.quick = s)
         .onSubmit(() => this.create())
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.plus')).fontSize(21).fontColor([$r('app.color.onAccent')])
-      }.height(44).width(44)
+      }.height(48).width(48)
         .backgroundColor($r('app.color.accent')).enabled(!this.busy && this.quick.trim().length > 0)
         .accessibilityText('添加任务').onClick(() => this.create())
     }.width('100%')
@@ -459,7 +588,7 @@ export struct Tasks {
   build() {
     Column({ space: 6 }) {
       if (this.route === 'task') {
-        TaskEditor({ entityId: this.entityId, revision: this.revision, go: this.go, back: this.back })
+        TaskEditor({ entityId: this.entityId, initialTitle: this.initialTitle, revision: this.revision, paneWidth: this.paneWidth, go: this.go, back: this.back })
       } else if (this.route === 'schedule') {
         Schedule({ entityId: this.entityId, revision: this.revision, paneWidth: this.paneWidth, go: this.go })
       } else {

@@ -35,16 +35,22 @@ export class RequestState {
   error: string = ''
   loadError: string = ''
   notice: string = ''
+  private received: boolean = false
+
+  resetLoading(): void {
+    this.received = false
+  }
   private sequence: number = 0
 
   // Keep a slow response from replacing a more recent month or a refreshed list.
   async load(work: () => Promise<Obj[]>, apply: (data: Obj[]) => void): Promise<void> {
     const ticket = ++this.sequence
-    this.loading = true
+    this.loading = !this.received
     try {
       const next = await work()
       if (ticket === this.sequence) {
         apply(next)
+        this.received = true
         this.loadError = ''
       }
     } catch (err) {
@@ -90,7 +96,7 @@ export struct Caption {
   @Prop label: string
 
   build() {
-    Text(this.label).fontSize(13).lineHeight(20).fontColor($r('app.color.muted'))
+    Text(this.label).fontSize(14).lineHeight(20).fontColor($r('app.color.muted'))
   }
 }
 
@@ -103,11 +109,33 @@ export struct Action {
 
   build() {
     Button(this.label, { type: ButtonType.Capsule })
-      .fontSize(14).height(38).padding({ left: 13, right: 13 })
+      .fontSize(14).height(44).accessibilityText(this.label).padding({ left: 13, right: 13 })
       .constraintSize({ maxWidth: '100%' }).margin({ right: 6, bottom: 6 })
       .fontColor(this.danger ? $r('app.color.danger') : this.active ? $r('app.color.onAccent') : $r('app.color.deep'))
-      .backgroundColor(this.active ? $r('app.color.accent') : $r('app.color.accentSoft'))
+      .backgroundColor(this.active ? $r('app.color.accent') : $r('app.color.mutedSurface'))
       .onClick(() => this.tap())
+  }
+}
+
+@Component
+export struct Segment {
+  @Prop labels: string[]
+  @Prop selected: string
+  choose: (label: string) => void = () => {}
+
+  build() {
+    Row({ space: 2 }) {
+      ForEach(this.labels, (label: string) => {
+        Button({ type: ButtonType.Normal }) {
+          Text(label).fontSize(14).maxLines(2).textAlign(TextAlign.Center)
+            .fontWeight(this.selected === label ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.selected === label ? $r('app.color.deep') : $r('app.color.muted'))
+        }.layoutWeight(1).height(44).padding(0).borderRadius(12)
+          .backgroundColor(this.selected === label ? $r('app.color.elevated') : Color.Transparent)
+          .accessibilityText(label + (this.selected === label ? '，已选中' : ''))
+          .onClick(() => { if (this.selected !== label) this.choose(label) })
+      })
+    }.padding(4).width('100%').borderRadius(16).backgroundColor($r('app.color.mutedSurface'))
   }
 }
 
@@ -116,12 +144,46 @@ export struct InputLine {
   @Prop label: string
   @Prop value: string
   @Prop limit: number = 120
+  @Prop numeric: boolean = false
   write: (text: string) => void = () => {}
 
   build() {
-    TextInput({ placeholder: this.label, text: this.value }).maxLength(this.limit).height(46)
+    TextInput({ placeholder: this.label, text: this.value }).maxLength(this.limit).height(48)
+      .type(this.numeric ? InputType.Number : InputType.Normal).accessibilityText(this.label)
       .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink'))
       .borderRadius(12).onChange((v: string) => this.write(v))
+  }
+}
+
+@Component
+export struct ProposalText {
+  @Prop body: string
+  @State private expanded: boolean = false
+  @State private multiline: boolean = false
+
+  private measure(width: number): void {
+    if (width <= 0) return
+    const measure = this.getUIContext().getMeasureUtils()
+    const full = measure.measureTextSize({
+      textContent: this.body, fontSize: 16, lineHeight: 24, constraintWidth: width
+    })
+    const preview = measure.measureTextSize({
+      textContent: this.body, fontSize: 16, lineHeight: 24, constraintWidth: width, maxLines: 2
+    })
+    this.multiline = Number(full.height) > Number(preview.height)
+  }
+
+  build() {
+    Column() {
+      Text(this.body).width('100%').fontColor($r('app.color.ink')).fontSize(16).lineHeight(24)
+        .maxLines(this.expanded ? 100000 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .onAreaChange((_old: Area, area: Area) => { this.measure(Number(area.width)) })
+      if (this.multiline || this.expanded) {
+        Button(this.expanded ? '收起' : '展开全文').fontColor($r('app.color.deep')).height(44)
+          .padding({ left: 4, right: 12 }).backgroundColor(Color.Transparent).fontSize(14)
+          .onClick(() => { this.expanded = !this.expanded })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }
 
@@ -176,7 +238,7 @@ export struct TimeChoice {
       Text(this.label).fontSize(15).fontColor($r('app.color.ink')).layoutWeight(1)
       Action({ label: this.value || '选择时间', tap: () => this.choose() })
       if (this.optional && this.value) {
-        Button('×').padding(0).fontSize(20).height(38).width(38)
+        Button('×').padding(0).fontSize(20).height(44).width(44)
           .fontColor($r('app.color.muted')).backgroundColor($r('app.color.mutedSurface'))
           .accessibilityText('清空' + this.label).onClick(() => this.write(''))
       }

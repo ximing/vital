@@ -1,12 +1,11 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { common } from '@kit.AbilityKit'
-import { preferences, uniformTypeDescriptor } from '@kit.ArkData'
+import { preferences } from '@kit.ArkData'
 import { pasteboard } from '@kit.BasicServicesKit'
-import { systemShare } from '@kit.ShareKit'
 import { api } from '../../core/Api'
 import { Obj, obj, rows, str } from '../../core/Json'
-import { webUrl } from './Model'
-import { notice, Chip, Issue } from './Controls'
+import { captureSource, webUrl } from './Model'
+import { notice, Chip, Issue, RelatedTasks, shareOriginal } from './Controls'
 import { Block, ReaderSource, ReadingBlock } from './Reader'
 
 @Component
@@ -16,13 +15,16 @@ export struct Article {
   go: (route: string, id: string) => void = () => {}
   back: () => void = () => {}
   @State private item: Obj = {}
-  @State private fontPx: number = 17
+  @State private fontPx: number = 16
   @State private tags: Obj[] = []
   @State private threads: Obj[] = []
   @State private similar: Obj[] = []
   @State private newTag: string = ''
   @State private expanded: boolean = false
   @State private busy: boolean = false
+  @State private exporting: boolean = false
+  @State private errandQueued: boolean = false
+  private labelSequence: number = 0
   @State private error: string = ''
   private scroller: Scroller = new Scroller()
   private reader: ReaderSource = new ReaderSource()
@@ -33,15 +35,17 @@ export struct Article {
   aboutToAppear(): void {
     try {
       this.pref = preferences.getPreferencesSync(this.contextOfPage(), { name: 'article' })
-      this.fontPx = this.pref.getSync('readerSize', 17) as number
+      const size = this.pref.getSync('readerSize', 16) as number
+      this.fontPx = Math.max(14, Math.min(18, Math.floor(size / 2) * 2))
     } catch {
-      this.fontPx = 17
+      this.fontPx = 16
     }
     this.refresh()
   }
 
   aboutToDisappear(): void {
     this.sequence++
+    this.labelSequence++
   }
 
   private contextOfPage(): common.UIAbilityContext {
@@ -57,7 +61,7 @@ export struct Article {
   }
 
   private async changeSize(): Promise<void> {
-    this.fontPx = this.fontPx >= 21 ? 15 : this.fontPx + 2
+    this.fontPx = this.fontPx >= 18 ? 14 : this.fontPx + 2
     try {
       this.pref?.putSync('readerSize', this.fontPx)
       await this.pref?.flush()
@@ -80,11 +84,7 @@ export struct Article {
     if (!link) return
     try {
       if (share) {
-        const record = new systemShare.SharedData({
-          utd: uniformTypeDescriptor.UniformDataType.HYPERLINK, content: link, title: str(this.item, 'title')
-        })
-        const controller = new systemShare.ShareController(record)
-        await controller.show(this.contextOfPage(), {})
+        await shareOriginal(this.contextOfPage(), str(this.item, 'title'), link)
       } else {
         await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, link))
         this.toast('已复制原文链接')
@@ -104,6 +104,7 @@ export struct Article {
       if (str(next, 'updatedAt') !== str(this.item, 'updatedAt') || !str(this.item, 'id')) {
         this.reader.update(next)
         this.item = next
+        if (this.tagIds().length || str(next, 'outcomeId')) this.loadLabels()
       }
       if (!this.marked && !str(next, 'readAt')) {
         this.marked = true
@@ -114,17 +115,28 @@ export struct Article {
     }
   }
 
-  private async toggleMore(): Promise<void> {
+  private toggleMore(): void {
     this.expanded = !this.expanded
     if (!this.expanded) return
+    this.scroller.scrollToIndex(0, false, ScrollAlign.START)
+    this.loadLabels()
+  }
+
+  private async loadLabels(): Promise<void> {
+    const serial = ++this.labelSequence
     try {
-      this.scroller.scrollToIndex(0, false, ScrollAlign.START)
       const data = await Promise.all([api.get('/tags'), api.get('/outcomes?status=open')])
+      if (serial !== this.labelSequence) return
       this.tags = rows(data[0])
       this.threads = rows(data[1])
     } catch (err) {
-      this.toast((err as Error).message)
+      if (this.expanded && serial === this.labelSequence) this.toast((err as Error).message)
     }
+  }
+
+  private threadName(): string {
+    const thread = this.threads.find((entry: Obj) => str(entry, 'id') === str(this.item, 'outcomeId'))
+    return thread ? str(thread, 'name') : '打开线程'
   }
 
   private tagIds(): string[] {
@@ -175,6 +187,7 @@ export struct Article {
     if (this.busy) return
     this.busy = true
     this.sequence++
+    this.exporting = mode === 'export-inwit'
     try {
       if (mode === 'delete') {
         await api.del(this.path())
@@ -184,6 +197,7 @@ export struct Article {
         this.item = await api.patch(this.path(), data)
       } else if (mode === 'errand') {
         await api.post(this.path() + '/errand', {})
+        this.errandQueued = true
         this.toast('已请助手阅读')
       } else {
         const result = await api.post(this.path() + '/' + mode, {})
@@ -199,6 +213,7 @@ export struct Article {
       this.toast((err as Error).message)
     } finally {
       this.busy = false
+      this.exporting = false
     }
   }
 
@@ -218,13 +233,17 @@ export struct Article {
           .onChange((v: string) => { this.newTag = v }).onSubmit(() => this.updateTag(''))
         Chip({ label: '添加', disabled: !this.newTag.trim(), action: () => this.updateTag('') })
       }.width('100%')
-      Text('所属线程').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        Chip({ label: '未关联', active: !str(this.item, 'outcomeId'), action: () => this.change('patch', { outcomeId: null }) })
-        ForEach(this.threads, (thread: Obj) => {
-          Chip({ label: str(thread, 'name'), active: str(this.item, 'outcomeId') === str(thread, 'id'),
-            action: () => this.change('patch', { outcomeId: str(thread, 'id') }) })
-        }, (thread: Obj) => str(thread, 'id'))
+      if (str(this.item, 'status') === 'converted') {
+        Text('这篇收集已转为待办，请在待办中关联线程。').fontSize(14).fontColor($r('app.color.muted'))
+      } else {
+        Text('所属线程').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+          Chip({ label: '未关联', active: !str(this.item, 'outcomeId'), action: () => this.change('patch', { outcomeId: null }) })
+          ForEach(this.threads, (thread: Obj) => {
+            Chip({ label: str(thread, 'name'), active: str(this.item, 'outcomeId') === str(thread, 'id'),
+              action: () => this.change('patch', { outcomeId: str(thread, 'id') }) })
+          }, (thread: Obj) => str(thread, 'id'))
+        }
       }
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
         if (webUrl(str(this.item, 'originalUrl'))) {
@@ -233,9 +252,6 @@ export struct Article {
         }
         Chip({ label: str(this.item, 'readAt') ? '标为未读' : '标为已读',
           action: () => this.change('patch', { readAt: str(this.item, 'readAt') ? null : new Date().toISOString() }) })
-        Chip({ label: '请助手阅读', action: () => this.change('errand') })
-        Chip({ label: str(this.item, 'inwitDocumentId') ? '已转存' : '转存 Inwit',
-          disabled: str(this.item, 'inwitDocumentId') !== '', action: () => this.change('export-inwit') })
         Chip({ label: '删除', danger: true, action: () => this.remove() })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14)
@@ -247,21 +263,35 @@ export struct Article {
     Column({ space: 12 }) {
       Text(str(this.item, 'title')).fontSize(25).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         .lineHeight(34).copyOption(CopyOptions.LocalDevice)
-      Text([str(this.item, 'siteName'), str(this.item, 'byline'), str(this.item, 'capturedAt').slice(0, 10)]
+      Text([captureSource(str(this.item, 'source')), str(this.item, 'siteName'), str(this.item, 'byline'),
+        (str(this.item, 'capturedAt') || str(this.item, 'createdAt')).slice(0, 10)]
         .filter((v: string) => v.length > 0).join(' · ')).fontSize(13).fontColor($r('app.color.muted'))
       if (webUrl(str(this.item, 'originalUrl'))) {
         Text('原文 ↗  ' + str(this.item, 'originalUrl')).fontColor($r('app.color.accent')).fontSize(14)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).onClick(() => this.follow(str(this.item, 'originalUrl')))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ minHeight: 44 })
+          .onClick(() => this.follow(str(this.item, 'originalUrl')))
       }
       if (this.expanded) {
         this.organize()
+      } else {
+        Scroll() {
+          Row({ space: 6 }) {
+            Chip({ label: str(this.item, 'status') === 'converted' ? '管理标签' : '标签与线程', action: () => this.toggleMore() })
+            Chip({ label: this.errandQueued ? '已请助手阅读' : '请助手阅读', disabled: this.busy || this.errandQueued,
+              action: () => this.change('errand') })
+            if (str(this.item, 'outcomeId')) {
+              Chip({ label: this.threadName(), action: () => this.go('thread', str(this.item, 'outcomeId')) })
+            }
+            ForEach(this.tags.filter((tag: Obj) => this.tagIds().includes(str(tag, 'id'))), (tag: Obj) => {
+              Chip({ label: '#' + str(tag, 'name'), active: true, disabled: this.busy,
+                action: () => this.updateTag(str(tag, 'id')) })
+            }, (tag: Obj) => str(tag, 'id') + str(tag, 'name'))
+          }
+        }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Auto)
       }
       if (this.similar.length) {
-        Text('可能相关的待办').fontColor($r('app.color.muted')).fontSize(14)
-        ForEach(this.similar, (task: Obj) => {
-          Text(str(task, 'title')).fontColor($r('app.color.accent')).fontSize(15)
-            .onClick(() => this.go('task', str(task, 'id')))
-        }, (task: Obj) => str(task, 'id'))
+        RelatedTasks({ rows: this.similar, close: () => { this.similar = [] },
+          choose: (id: string) => this.go('task', id) })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 14, bottom: 12 })
   }
@@ -296,9 +326,8 @@ export struct Article {
           }, (_block: Block, index: number) => this.reader.key(index))
         }.layoutWeight(1).width('100%')
         Row({ space: 8 }) {
-          if (str(this.item, 'outcomeId')) {
-            Chip({ label: '打开线程', action: () => this.go('thread', str(this.item, 'outcomeId')) })
-          }
+          Chip({ label: this.exporting ? '转存中…' : str(this.item, 'inwitDocumentId') ? '已转存 Inwit' : '转存 Inwit',
+            disabled: this.busy || !!str(this.item, 'inwitDocumentId'), action: () => this.change('export-inwit') })
           if (str(this.item, 'convertedTaskId')) {
             Chip({ label: '查看待办', active: true, action: () => this.go('task', str(this.item, 'convertedTaskId')) })
           } else if (str(this.item, 'status') !== 'converted') {

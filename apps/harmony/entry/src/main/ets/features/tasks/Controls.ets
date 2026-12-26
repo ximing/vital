@@ -1,7 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
 import { Obj, flag, num, obj, str, ymd } from '../../core/Json'
-import { labelTime, localStamp, overdue, PRIORITY } from './Model'
+import { labelTime, localStamp, overdue, PRIORITY, shiftDay, todayIn, versionedPatch } from './Model'
 
 export function markTask(key: string): void {
   if (flag(obj(api.user, 'onboarding'), key)) return
@@ -15,7 +15,7 @@ export async function toggleTask(task: Obj): Promise<Obj> {
   if (str(task, 'status') === 'done') {
     const completionId = str(task, 'completionId')
     if (completionId) return api.post(path + '/uncomplete', { completionId: completionId })
-    return api.patch(path, { status: 'todo' })
+    return api.patch(path, versionedPatch(task, { status: 'todo' }))
   }
   const result = await api.post(path + '/complete', {})
   markTask('completedTask')
@@ -30,8 +30,8 @@ export struct Chip {
   tap: () => void = () => {}
 
   build() {
-    Button(this.label, { type: ButtonType.Normal })
-      .height(36).borderRadius(12).padding({ left: 12, right: 12 }).fontSize(14)
+    Button(this.label, { type: ButtonType.Capsule })
+      .height(44).constraintSize({ minWidth: 44 }).padding({ left: 12, right: 12 }).fontSize(14)
       .fontColor(this.danger ? $r('app.color.danger') : (this.active ? $r('app.color.onAccent') : $r('app.color.ink')))
       .backgroundColor(this.active ? $r('app.color.accent') : $r('app.color.mutedSurface'))
       .onClick(() => this.tap())
@@ -80,7 +80,7 @@ export struct DateField {
       }
       if (this.stamp) {
         Button('×').padding(0).fontSize(18).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
-          .width(36).height(36).accessibilityText('清除' + this.label).onClick(() => this.change(''))
+          .width(44).height(44).accessibilityText('清除' + this.label).onClick(() => this.change(''))
       }
     }
   }
@@ -95,6 +95,60 @@ export struct TaskLine {
   @Prop lists: Obj[] = []
   open: (id: string) => void = () => {}
   check: (task: Obj) => void = () => {}
+  shortcut?: (task: Obj, action: string, value: string) => void
+
+  private act(action: string, value: string = ''): void {
+    if (this.shortcut) this.shortcut(this.task, action, value)
+  }
+
+  @Builder
+  priorityMenu() {
+    Menu() {
+      ForEach(PRIORITY, (name: string, i: number) => {
+        MenuItem({ content: name }).selected(num(this.task, 'priority', 3) === i)
+          .onClick(() => this.act('priority', i.toString()))
+      }, (name: string) => name)
+    }
+  }
+
+  @Builder
+  listMenu() {
+    Menu() {
+      ForEach(this.lists, (list: Obj) => {
+        if (str(list, 'kind') !== 'smart' && !flag(list, 'isArchived')) {
+          MenuItem({ content: str(list, 'kind') === 'inbox' ? '收集箱' : str(list, 'name') })
+            .selected(str(list, 'id') === str(this.task, 'listId')).onClick(() => this.act('list', str(list, 'id')))
+        }
+      })
+    }
+  }
+
+  @Builder
+  quickMenu() {
+    Menu() {
+      MenuItem({ content: '查看详情' }).onClick(() => this.open(str(this.task, 'id')))
+      if (str(this.task, 'status') !== 'canceled') {
+        MenuItem({ content: this.done() ? '撤销完成' : '完成任务' }).onClick(() => this.check(this.task))
+      }
+      if (this.shortcut) {
+        if (!str(this.task, 'parentId')) {
+          MenuItem({ content: flag(this.task, 'pinned') ? '取消置顶' : '置顶' }).onClick(() => this.act('pin'))
+        }
+        if (!str(this.task, 'calendarKey')) {
+          MenuItem({ content: '移至今天' }).onClick(() => this.act('date', todayIn(this.zone)))
+          MenuItem({ content: '移至明天' }).onClick(() => this.act('date', shiftDay(todayIn(this.zone), 1)))
+          if (this.task.dueAt || this.task.startAt) {
+            MenuItem({ content: '清除日期' }).onClick(() => this.act('date'))
+          }
+        }
+        MenuItem({ content: '优先级', builder: this.priorityMenu })
+        if (!str(this.task, 'parentId') && this.lists.length) {
+          MenuItem({ content: '移至清单', builder: this.listMenu })
+        }
+        MenuItem({ content: '删除任务' }).contentFontColor($r('app.color.danger')).onClick(() => this.act('delete'))
+      }
+    }
+  }
 
   private done(): boolean {
     return str(this.task, 'status') === 'done'
@@ -136,19 +190,20 @@ export struct TaskLine {
           .fontColor($r('app.color.onAccent')).borderRadius(11)
           .backgroundColor(this.done() ? $r('app.color.accent') : $r('app.color.surface'))
           .border({ width: 1.5, color: this.done() ? $r('app.color.accent') : this.tint() })
-      }.height(46).width(38).accessibilityText((this.done() ? '撤销完成 ' : '完成 ') + str(this.task, 'title'))
+      }.height(48).width(44).accessibilityText((this.done() ? '撤销完成 ' : '完成 ') + str(this.task, 'title'))
         .enabled(str(this.task, 'status') !== 'canceled').onClick(() => this.check(this.task))
       Column({ space: 5 }) {
-        Text(str(this.task, 'title')).fontSize(16).lineHeight(23).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(str(this.task, 'title')).fontSize(16).lineHeight('23fp').maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontColor(this.done() ? $r('app.color.muted') : $r('app.color.ink'))
           .decoration({ type: this.done() ? TextDecorationType.LineThrough : TextDecorationType.None })
         if (this.meta()) {
-          Text(this.meta()).fontSize(12).lineHeight(17)
+          Text(this.meta()).fontSize(13).lineHeight('19fp')
             .fontColor(overdue(this.task, this.zone) ? $r('app.color.danger') : $r('app.color.muted'))
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1).padding({ top: 12, bottom: 12, right: 8 })
         .onClick(() => this.open(str(this.task, 'id')))
     }.width('100%').padding({ left: str(this.task, 'parentId') ? 24 : 4 })
-      .backgroundColor(this.selected ? $r('app.color.accentSoft') : $r('app.color.surface')).borderRadius(12)
+      .backgroundColor(this.selected ? $r('app.color.accentSoft') : $r('app.color.surface')).borderRadius(16)
+      .bindContextMenu(this.quickMenu, ResponseType.LongPress)
   }
 }

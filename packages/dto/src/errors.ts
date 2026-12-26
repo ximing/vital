@@ -1,6 +1,7 @@
 export const ERROR_MESSAGES = {
   VALIDATION_ERROR: '请求参数不合法',
   NOT_FOUND: '资源不存在',
+  TASK_VERSION_CONFLICT: '任务已在其他设备更新，请核对最新内容后再保存',
   TASK_NOT_FOUND: '任务不存在',
   INBOX_NOT_FOUND: '条目不存在',
   REPORT_NOT_FOUND: '报告不存在',

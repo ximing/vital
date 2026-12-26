@@ -32,8 +32,16 @@ export function mediaUrl(src: string, assets: Obj[]): string {
   return asset && typeof asset.url === 'string' ? webUrl(asset.url) : ''
 }
 
+export function captureSource(source: string): string {
+  if (source === 'manual') return '手动记录'
+  if (source === 'extension') return '插件收藏'
+  if (source === 'wechat') return '微信收藏'
+  if (source === 'web') return '网页收藏'
+  return source === 'mobile' ? '手机收藏' : '收藏'
+}
+
 export function captureInput(title: string, url: string, notes: string, preview: Obj): Obj {
-  const name = title.trim()
+  const name = title.trim() || (typeof preview.title === 'string' ? preview.title.trim() : '')
   if (name === '') throw new Error('请填写标题')
   if (url.trim() !== '' && !webUrl(url)) throw new Error('请输入 HTTP 或 HTTPS 链接')
   const result: Obj = { title: name, source: url.trim() ? 'mobile' : 'manual', originalUrl: webUrl(url) || null }
@@ -45,6 +53,28 @@ export function captureInput(title: string, url: string, notes: string, preview:
     }
   }
   return result
+}
+
+export function eventTime(iso: string, timezone: string, relative: boolean, now: number = Date.now()): string {
+  const date = new Date(iso)
+  if (!Number.isFinite(date.getTime())) return ''
+  const day = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit'
+  })
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: timezone, hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(date)
+  const when = day.format(date)
+  const today = day.format(new Date(now))
+  const change = Math.round((Date.parse(today) - Date.parse(when)) / 86400000)
+  const elapsed = Math.max(0, now - date.getTime())
+  if (relative && elapsed < 60000) return '刚刚'
+  if (relative && elapsed < 3600000) return Math.floor(elapsed / 60000).toString() + ' 分钟前'
+  if (relative && elapsed < 86400000) return Math.floor(elapsed / 3600000).toString() + ' 小时前'
+  if (change === 0) return clock
+  if (change === 1) return relative ? '昨天 ' + clock : '昨天'
+  if (relative && change > 1 && change < 7) return change.toString() + ' 天前'
+  return when.slice(0, 4) === today.slice(0, 4) ? when.slice(5, 10) : when
 }
 
 export const periods: string[] = ['daily', 'weekly', 'monthly', 'yearly']
@@ -71,29 +101,45 @@ function notesHeading(type: string): string {
   return type === 'daily' ? '## 记录' : '## 复盘'
 }
 
-function notesIndex(body: string, type: string): number {
+// Section markers inside fenced examples are user content. Replacing those
+// markers as headings can overwrite a weekly insight or duplicate the tail.
+function sectionBounds(lines: string[], heading: string): number[] {
+  let start = -1
+  let fence = ''
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trimEnd()
+    if (fence) {
+      const end = line.trimStart()
+      if (end.startsWith(fence) && end.split(fence[0]).join('') === '') fence = ''
+      continue
+    }
+    const block = /^(\x60{3,}|~{3,})/.exec(line.trimStart())
+    if (block) fence = block[1]
+    else if (start < 0 && line === heading) start = i
+    else if (start >= 0 && /^##(?:\s|$)/.test(line)) return [start, i]
+  }
+  return [start, lines.length]
+}
+
+function sectionText(body: string, heading: string): string {
   const lines = body.split('\n')
-  return lines.findIndex((line) => line.trimEnd() === notesHeading(type))
+  const bounds = sectionBounds(lines, heading)
+  if (bounds[0] < 0) return ''
+  return lines.slice(bounds[0] + 1, bounds[1]).join('\n').replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, '')
 }
 
 export function notesOf(body: string, type: string): string {
-  const start = notesIndex(body, type)
-  if (start < 0) return ''
-  const lines = body.split('\n').slice(start + 1)
-  const end = lines.findIndex((line) => line.startsWith('## '))
-  return (end < 0 ? lines : lines.slice(0, end)).join('\n').replace(/^\n+|\n+$/g, '')
+  return sectionText(body, notesHeading(type))
 }
 
 /** Preserve generated report sections (including weekly insights and goals). */
 export function writeNotes(body: string, type: string, notes: string): string {
-  const start = notesIndex(body, type)
   const lines = body.split('\n')
-  const head = (start < 0 ? body : lines.slice(0, start).join('\n')).replace(/\n+$/g, '')
-  const tail = start < 0 ? [] : lines.slice(start + 1)
-  const end = tail.findIndex((line) => line.startsWith('## '))
-  const value = notes.replace(/\n+$/, '')
+  const bounds = sectionBounds(lines, notesHeading(type))
+  const head = (bounds[0] < 0 ? body : lines.slice(0, bounds[0]).join('\n')).replace(/[\r\n]+$/, '')
+  const value = notes.replace(/[\r\n]+$/, '')
   return (head ? head + '\n\n' : '') + notesHeading(type) + '\n' + (value ? '\n' + value + '\n' : '') +
-    (end < 0 ? '' : '\n' + tail.slice(end).join('\n'))
+    (bounds[1] === lines.length ? '' : '\n' + lines.slice(bounds[1]).join('\n'))
 }
 
 export function reportPatch(live: Obj, title: string, body: string): Obj | null {
@@ -118,6 +164,10 @@ export interface ReportLine {
   kind: string
   done: boolean
   gone: boolean
+  indent?: number
+  cells?: string[][]
+  cellRuns?: MarkedText[][][]
+  align?: string[]
 }
 
 
@@ -129,69 +179,143 @@ export interface MarkedText {
   strike: boolean
   code: boolean
   underline: boolean
+  reference?: ReportLine
 }
 
 export function plainText(text: string): MarkedText {
   return { text: text, link: '', bold: false, italic: false, strike: false, code: false, underline: false }
 }
 
-/** Inline subset shared by the editor's formatting controls and the preview. */
-export function markedText(text: string): MarkedText[] {
+// Match opening and closing delimiters in one pass. Inline code and escaped
+// punctuation are leaves, so a literal task token in code cannot trigger an action.
+function inlineRuns(text: string, depth: number): MarkedText[] {
+  if (depth > 5) return [plainText(text)]
   const parts: MarkedText[] = []
-  const markup = /\[([^\]\n]{1,512})\]\((https?:\/\/[^\s)]{1,2048})\)|\*\*([^*\n]+)\*\*|_([^_\n]+)_|~~([^~\n]+)~~|\x60([^\x60\n]+)\x60/g
+  const markers: string[] = []
+  const openings: number[] = []
+  const tokens = /\\([\\*_~\x60[\]()|])|\x60([^\x60\n]+)\x60|\[([^\]\n]{1,512})\]\((https?:\/\/[^\s)]{1,2048})\)|\*{1,3}|_{1,3}|~~/g
   let at = 0
-  let match = markup.exec(text)
-  while (match) {
-    if (at < match.index) parts.push(plainText(text.slice(at, match.index)))
-    const part = plainText(match[1] || match[3] || match[4] || match[5] || match[6])
-    part.link = webUrl(match[2] || '')
-    part.bold = Boolean(match[3])
-    part.italic = Boolean(match[4])
-    part.strike = Boolean(match[5])
-    part.code = Boolean(match[6])
-    parts.push(part)
-    at = markup.lastIndex
-    match = markup.exec(text)
+  let token = tokens.exec(text)
+  while (token) {
+    if (token.index > at) parts.push(plainText(text.slice(at, token.index)))
+    at = tokens.lastIndex
+    const mark = token[0]
+    if (token[1]) {
+      parts.push(plainText(token[1]))
+    } else if (token[2]) {
+      const literal = plainText(token[2])
+      literal.code = true
+      parts.push(literal)
+    } else if (token[3]) {
+      for (const part of inlineRuns(token[3], depth + 1)) {
+        part.link = webUrl(token[4])
+        parts.push(part)
+      }
+    } else if (mark[0] === '_' && /[A-Za-z0-9]/.test(text.charAt(token.index - 1)) &&
+      /[A-Za-z0-9]/.test(text.charAt(at))) {
+      parts.push(plainText(mark))
+    } else if (markers.length && markers[markers.length - 1] === mark && !/\s/.test(text.charAt(token.index - 1))) {
+      markers.pop()
+      const start = openings.pop() as number
+      parts[start].text = ''
+      for (let i = start + 1; i < parts.length; i++) {
+        if (mark === '~~') parts[i].strike = true
+        else {
+          if (mark.length > 1) parts[i].bold = true
+          if (mark.length !== 2) parts[i].italic = true
+        }
+      }
+    } else {
+      if (markers.length < 12 && !/\s/.test(text.charAt(at))) {
+        markers.push(mark)
+        openings.push(parts.length)
+      }
+      parts.push(plainText(mark))
+    }
+    token = tokens.exec(text)
   }
   if (at < text.length) parts.push(plainText(text.slice(at)))
-  return parts
+  return parts.filter((part: MarkedText) => part.text.length > 0)
 }
 
-function reportText(lines: ReportLine[], text: string, level: number, kind: string): void {
-  if (text.trim()) lines.push({ text: text, level: level, id: '', kind: kind, done: false, gone: false })
+export function markedText(text: string): MarkedText[] {
+  return inlineRuns(text, 0)
 }
 
-export function previewLines(body: string, embeds: Obj): ReportLine[] {
-  const lines: ReportLine[] = []
-  let code = false
-  let source = ''
-  for (const raw of body.split('\n')) {
-    const line = raw.trim()
-    if (line.startsWith(String.fromCharCode(96).repeat(3))) {
-      if (code) reportText(lines, source.trimEnd(), 0, 'codeBlock')
-      code = !code
-      source = ''
-      continue
+function tableCells(line: string): string[] {
+  const raw = line.trim()
+  const cells: string[] = []
+  let literal = false
+  let start = raw.startsWith('|') ? 1 : 0
+  for (let i = start; i < raw.length; i++) {
+    if (raw[i] === '\\') i++
+    else if (raw.charCodeAt(i) === 96) literal = !literal
+    else if (!literal && raw[i] === '|') {
+      cells.push(raw.slice(start, i).trim())
+      start = i + 1
     }
-    if (code) {
-      source += raw + '\n'
-      continue
+  }
+  if (start < raw.length) cells.push(raw.slice(start).trim())
+  return cells
+}
+
+function cellContent(cell: string, embeds: Obj): MarkedText[] {
+  if (!cell.includes('[[')) return markedText(cell)
+  const inline: ReportLine[] = []
+  appendInline(inline, cell, embeds, 0, '', 0)
+  const values: MarkedText[] = []
+  for (const part of inline) {
+    if (part.kind === 'task' || part.kind === 'inbox') {
+      const prefix = part.kind === 'task' ? (part.done ? '☑ ' : '☐ ') : '↗ '
+      const run = plainText(prefix + part.text + (part.gone ? '（已删除）' : ''))
+      run.strike = part.done || part.gone
+      if (!part.gone) run.reference = part
+      values.push(run)
+    } else {
+      values.push(...markedText(part.text))
     }
-    if (!line) continue
-    const heading = /^(#{1,6})\s+/.exec(line)
-    const level = heading ? heading[1].length : 0
-    const style = line.startsWith('> ') ? 'quote' : ''
-    const value = line.replace(/^(#{1,6}|>)\s+/, '').replace(/^[-*]\s+(?=\[\[)/, '').replace(/^[-*]\s+/, '•  ')
-    const atom = /!\[([^\]\n]{0,512})\]\(([^)\s]{1,2048})\)|\[\[(task|inbox):([a-f0-9-]+)\]\]/gi
-    let at = 0
-    let match = atom.exec(value)
-    while (match) {
-      reportText(lines, value.slice(at, match.index), level, style)
+  }
+  return values
+}
+
+function parseTable(source: string[], index: number, result: ReportLine[], embeds: Obj): number {
+  if (index + 1 >= source.length || !source[index + 1].includes('|')) return index
+  const rules = tableCells(source[index + 1])
+  if (!rules.length || rules.length > 64 || !rules.every((cell: string) => /^:?-+:?$/.test(cell))) return index
+  const head = tableCells(source[index])
+  if (head.length !== rules.length) return index
+  const cells: string[][] = [head]
+  let cursor = index + 2
+  while (cursor < source.length && source[cursor].includes('|')) {
+    cells.push(tableCells(source[cursor]).slice(0, head.length))
+    cursor++
+  }
+  const align = rules.map((rule: string) => rule.endsWith(':') ? (rule.startsWith(':') ? 'center' : 'right') : 'left')
+  const line: ReportLine = { text: '', level: 0, kind: 'table', id: '', done: false, gone: false, cells, align }
+  if (cells.some((row: string[]) => row.some((cell: string) => cell.includes('[[')))) {
+    line.cellRuns = cells.map((row: string[]) => row.map((cell: string) => cellContent(cell, embeds)))
+  }
+  result.push(line)
+  return cursor - 1
+}
+
+function reportText(lines: ReportLine[], text: string, level: number, kind: string, indent: number = 0): void {
+  if (!text.trim() && kind !== 'horizontalRule') return
+  lines.push({ text, level, id: '', kind, done: false, gone: false, indent })
+}
+
+function appendInline(lines: ReportLine[], value: string, embeds: Obj, level: number, style: string, indent: number): void {
+  const atom = /\\.|(?:\x60[^\x60\n]+\x60)|!\[([^\]\n]{0,512})\]\(([^)\s]{1,2048})\)|\[\[(task|inbox):([a-f0-9-]+)\]\]/gi
+  let at = 0
+  let match = atom.exec(value)
+  while (match) {
+    if (match[2] || match[3]) {
+      reportText(lines, value.slice(at, match.index), level, style, indent)
       if (match[2]) {
         const ref = /^\/api\/v1\/uploads\/([a-f0-9-]+)$/i.exec(match[2])
         const id = ref ? ref[1] : mediaUrl(match[2], [])
-        if (id) lines.push({ text: match[1], level: 0, id, kind: 'image', done: false, gone: false })
-        else reportText(lines, match[1] || '图片不可用', 0, '')
+        if (id) lines.push({ text: match[1], level: 0, id, kind: 'image', done: false, gone: false, indent })
+        else reportText(lines, match[1] || '图片不可用', 0, '', indent)
       } else {
         const kind = match[3].toLowerCase()
         const id = match[4]
@@ -200,24 +324,67 @@ export function previewLines(body: string, embeds: Obj): ReportLine[] {
         const gone = Boolean(embed?.deletedAt)
         const done = embed?.status === 'done'
         const text = String(embed?.title || (kind === 'task' ? '待办' : '收集箱'))
-        lines.push({ text, level: 0, kind, id, done, gone })
+        lines.push({ text, level: 0, kind, id, done, gone, indent })
       }
       at = atom.lastIndex
-      match = atom.exec(value)
     }
-    reportText(lines, value.slice(at), level, style)
+    match = atom.exec(value)
   }
-  if (code) reportText(lines, source.trimEnd(), 0, 'codeBlock')
+  reportText(lines, value.slice(at), level, style, indent)
+}
+
+export function previewLines(body: string, embeds: Obj): ReportLine[] {
+  const lines: ReportLine[] = []
+  const source = body.replace(/\r\n?/g, '\n').split('\n')
+  let fence = ''
+  let code = ''
+  for (let i = 0; i < source.length; i++) {
+    const raw = source[i]
+    const line = raw.trim()
+    if (fence) {
+      if (line.startsWith(fence) && line.split(fence[0]).join('') === '') {
+        reportText(lines, code.trimEnd(), 0, 'codeBlock')
+        fence = ''
+        code = ''
+      } else code += raw + '\n'
+      continue
+    }
+    if (!line) continue
+    const match = /^(\x60{3,}|~{3,})/.exec(line)
+    if (match) {
+      fence = match[1]
+      continue
+    }
+    if (line.includes('|')) {
+      const tail = parseTable(source, i, lines, embeds)
+      if (tail !== i) {
+        i = tail
+        continue
+      }
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
+      reportText(lines, '', 0, 'horizontalRule')
+      continue
+    }
+    const quotes = /^(?:>\s*)+/.exec(line)
+    const quote = quotes ? quotes[0].replace(/\s/g, '').length : 0
+    const depth = raw.slice(0, raw.length - raw.trimStart().length).replace(/\t/g, '    ').length
+    const indent = Math.min(5, quote + Math.floor(depth / 2))
+    const content = quotes ? line.slice(quotes[0].length) : line
+    const heading = /^(#{1,6})\s+/.exec(content)
+    const level = heading ? heading[1].length : 0
+    let value = content.replace(/^#{1,6}\s+/, '').replace(/^[-*+]\s+(?=\[\[)/, '')
+      .replace(/^[-*+]\s+\[ \]\s+/, '☐  ').replace(/^[-*+]\s+\[[xX]\]\s+/, '☑  ')
+      .replace(/^[-*+]\s+/, '•  ')
+    if (level) value = value.replace(/\s+#+$/, '')
+    appendInline(lines, value, embeds, level, quote ? 'quote' : '', indent)
+  }
+  if (fence) reportText(lines, code.trimEnd(), 0, 'codeBlock')
   return lines
 }
 
 export function weeklyExcerpt(body: string, heading: string): string {
-  const lines = body.split('\n')
-  const start = lines.findIndex((line: string) => line.trim() === '## ' + heading)
-  if (start < 0) return ''
-  const rest = lines.slice(start + 1)
-  const end = rest.findIndex((line: string) => line.startsWith('## '))
-  return (end < 0 ? rest : rest.slice(0, end)).join('\n').trim()
+  return sectionText(body, '## ' + heading).trim()
 }
 
 export interface EditedText {
@@ -226,7 +393,50 @@ export interface EditedText {
   end: number
 }
 
-export const formats: string[] = ['加粗', '斜体', '删除线', '行内代码', '小标题', '列表', '编号', '引用', '代码块', '链接']
+/** Only hydrate embedded task/inbox labels while a local draft is in progress.
+ * API revisions, not the global report watermark, indicate an actual conflict. */
+export function reportRefreshMode(previous: Obj | null, next: Obj | null, hasReport: boolean, dirty: boolean): string {
+  if (!hasReport) return 'full'
+  if (!next) return 'hold'
+  const changed = !previous || previous.tasksMaxUpdatedAt !== next.tasksMaxUpdatedAt ||
+    previous.inboxMaxUpdatedAt !== next.inboxMaxUpdatedAt || previous.reportsMaxUpdatedAt !== next.reportsMaxUpdatedAt
+  if (!changed) return 'hold'
+  return dirty ? 'embeds' : 'full'
+}
+
+/** A response only contains tokens from the last persisted revision. Keep labels
+ * for references inserted while an embeds GET or a save was in flight. */
+export function draftEmbeds(remote: Obj, current: Obj, body: string): Obj {
+  const result: Obj = {}
+  for (const key of ['tasks', 'inbox']) {
+    const kind = key === 'tasks' ? 'task' : 'inbox'
+    const saved = (remote[key] || {}) as Obj
+    const draft = (current[key] || {}) as Obj
+    const merged: Obj = {}
+    for (const id of Object.keys(saved)) merged[id] = saved[id]
+    for (const id of Object.keys(draft)) {
+      if (merged[id] === undefined && body.includes('[[' + kind + ':' + id + ']]')) merged[id] = draft[id]
+    }
+    result[key] = merged
+  }
+  return result
+}
+
+export function insertEntity(text: string, start: number, end: number, kind: string, id: string): EditedText {
+  const token = '[[' + kind + ':' + id + ']]'
+  const a = Math.max(0, Math.min(start, end, text.length))
+  const b = Math.max(0, Math.min(Math.max(start, end), text.length))
+  if ((kind !== 'task' && kind !== 'inbox') || !/^[a-f0-9-]+$/i.test(id)) return { value: text, start: a, end: b }
+  const position = text.indexOf(token)
+  if (position >= 0) return { value: text, start: position, end: position + token.length }
+  const before = text.slice(0, a)
+  const after = text.slice(b)
+  const inserted = (before && !before.endsWith('\n') ? '\n' : '') + token + (after.startsWith('\n') ? '' : '\n')
+  const caret = a + inserted.length
+  return { value: before + inserted + after, start: caret, end: caret }
+}
+
+export const formats: string[] = ['加粗', '斜体', '删除线', '行内代码', '三级标题', '列表', '编号', '引用', '代码块', '链接', '二级标题']
 
 /** Keep native TextArea selections as UTF-16 offsets, including emoji. */
 export function formatSelection(text: string, a: number, b: number, format: number, href: string = ''): EditedText {
@@ -237,6 +447,10 @@ export function formatSelection(text: string, a: number, b: number, format: numb
   let open = ['**', '_', '~~', tick][format]
   let close = open
   if (format === 8) {
+    if (selected.startsWith(tick.repeat(3)) && selected.endsWith(tick.repeat(3)) && selected.length >= 6) {
+      const inside = selected.slice(3, -3).replace(/^\n|\n$/g, '')
+      return { value: text.slice(0, start) + inside + text.slice(end), start, end: start + inside.length }
+    }
     open = tick.repeat(3) + '\n'
     close = '\n' + tick.repeat(3)
   } else if (format === 9) {
@@ -248,13 +462,18 @@ export function formatSelection(text: string, a: number, b: number, format: numb
     const stop = text.indexOf('\n', end)
     end = stop < 0 ? text.length : stop
     const lines = text.slice(start, end).split('\n')
-    // A third-level heading stays inside the report's H2 notes section.
+    if (format === 4 || format === 10) {
+      const hash = format === 4 ? '### ' : '## '
+      const replacement = lines.map((line: string) => line.startsWith(hash) ? line.slice(hash.length) :
+        hash + line.replace(/^#{1,6} /, '')).join('\n')
+      return { value: text.slice(0, start) + replacement + text.slice(end), start, end: start + replacement.length }
+    }
     const prefix = ['### ', '- ', '', '> '][format - 4]
     const numbered = format === 6
-    const remove = lines.every((line: string) => numbered ? /^\d+\. /.test(line) : line.startsWith(prefix))
+    const remove = lines.every((line: string) => /^\d+\. /.test(line))
     const replacement = lines.map((line: string, i: number) => {
       if (numbered) return (remove ? '' : String(i + 1) + '. ') + line.replace(/^\d+\. /, '')
-      return remove ? line.slice(prefix.length) : prefix + line
+      return line.startsWith(prefix) ? line.slice(prefix.length) : prefix + line
     }).join('\n')
     return { value: text.slice(0, start) + replacement + text.slice(end), start: start, end: start + replacement.length }
   }
@@ -262,7 +481,7 @@ export function formatSelection(text: string, a: number, b: number, format: numb
     const value = text.slice(0, start - open.length) + selected + text.slice(end + close.length)
     return { value: value, start: start - open.length, end: end - open.length }
   }
-  const inside = selected || (format === 9 ? '链接' : '文字')
+  const inside = selected || (format === 9 ? '链接' : format === 8 ? '' : '文字')
   const value = text.slice(0, start) + open + inside + close + text.slice(end)
   return { value: value, start: start + open.length, end: start + open.length + inside.length }
 }

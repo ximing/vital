@@ -10,7 +10,7 @@ import {
   type TaskDraftTrigger,
   type UncompleteTaskInput,
 } from '@vital/dto';
-import { and, desc, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import { toAgentActionDto } from '../agent/actions.service.js';
 import { recordTaskEdit } from '../agent/edit-events.service.js';
 import { executionResult, skipExecution, withExecution } from '../agent/executions.service.js';
@@ -203,6 +203,10 @@ export async function createTaskFromText(
 
 export async function patchTask(userId: string, id: string, input: PatchTaskInput): Promise<Task> {
   const task = await getOwnedTaskOr404(userId, id);
+  const conditional = input.expectedUpdatedAt !== undefined;
+  if (input.expectedUpdatedAt && Date.parse(input.expectedUpdatedAt) !== task.updatedAt.getTime()) {
+    throw AppError.of(409, 'TASK_VERSION_CONFLICT');
+  }
   if (input.pinned && task.parentId) throw AppError.of(400, 'VALIDATION_ERROR');
   if (input.delegable === true && (task.status === 'done' || task.status === 'canceled')) {
     throw AppError.of(400, 'VALIDATION_ERROR');
@@ -232,7 +236,7 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
     oldDue,
   } = resolvePatchSchedule(task, input);
 
-  const now = new Date();
+  const now = new Date(Math.max(Date.now(), task.updatedAt.getTime() + 1));
   const deferred = isDefer(oldDue, dueTouched ? dueAt : undefined, now);
   // Only columns this request decided. A title/notes/priority patch must not
   // write the schedule snapshot it read, or an overlapping due-date patch loses.
@@ -277,7 +281,7 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
   }
 
   const user = await getUserEntity(userId);
-  await getDb().transaction(async (tx) => {
+  const updated = await getDb().transaction(async (tx) => {
     await markAgentSchedule(tx, userId, 'outcome.cluster', { now });
     // User edit events feed memory.distill; agent writes bypass this call.
     await recordTaskEdit(
@@ -300,7 +304,20 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
         ...(patch.outcomeId !== undefined ? { outcomeId: patch.outcomeId } : {}),
       },
     );
-    await tx.update(tasks).set(patch).where(eq(tasks.id, task.id));
+    // Check the version at UPDATE time too. PostgreSQL can store finer timestamps
+    // than the millisecond precision of Task.updatedAt in the wire format.
+    const sameVersion = conditional
+      ? and(gte(tasks.updatedAt, task.updatedAt), lt(tasks.updatedAt, new Date(task.updatedAt.getTime() + 1)))
+      : undefined;
+    const [current] = await tx
+      .update(tasks)
+      .set(patch)
+      .where(and(eq(tasks.id, task.id), eq(tasks.userId, userId), isNull(tasks.deletedAt), sameVersion))
+      .returning();
+    if (!current) {
+      if (conditional) throw AppError.of(409, 'TASK_VERSION_CONFLICT');
+      throw AppError.of(404, 'TASK_NOT_FOUND');
+    }
     if (input.listId !== undefined && input.listId !== task.listId && !task.parentId) {
       await tx
         .update(tasks)
@@ -308,8 +325,6 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
         .where(and(eq(tasks.parentId, task.id), eq(tasks.userId, userId)));
     }
     if (input.tagIds !== undefined) await replaceTags(task.id, input.tagIds, tx);
-    const [fresh] = await tx.select().from(tasks).where(eq(tasks.id, task.id)).limit(1);
-    const current = fresh ?? task;
     await syncTaskNotifications(
       {
         id: current.id,
@@ -342,8 +357,8 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
     ) {
       await enqueueTaskDecompose(tx, userId, task.id, now);
     }
+    return current;
   });
-  const updated = await getOwnedTaskOr404(userId, id);
   fireIndexTask(updated);
   return dtoOf(updated);
 }

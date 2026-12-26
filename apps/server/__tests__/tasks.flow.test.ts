@@ -34,6 +34,38 @@ function shanghaiDate(isoDate: string): string {
 }
 
 describe('tasks', () => {
+  it('accepts one concurrent autosave per version and preserves the winning task', async () => {
+    const alice = await registerUser(app);
+    const bob = await registerUser(app);
+    const created = await injectJson(app, {
+      method: 'POST',
+      url: '/api/v1/tasks',
+      token: alice.token,
+      payload: { listId: await inboxId(app, alice.token), title: '开始编辑' },
+    });
+    const url = '/api/v1/tasks/' + String(created.json().id);
+    const expectedUpdatedAt = created.json().updatedAt as string;
+    const patch = (notes: string) => injectJson(app, {
+      method: 'PATCH', url, token: alice.token, payload: { expectedUpdatedAt, notes },
+    });
+    const pair = await Promise.all([patch('手机'), patch('平板')]);
+    expect(pair.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    expect(pair.find(r => r.statusCode === 409)!.json().error.code).toBe('TASK_VERSION_CONFLICT');
+    const winner = pair.find(r => r.statusCode === 200)!.json();
+    expect(winner.updatedAt).not.toBe(expectedUpdatedAt);
+    expect((await patch('延迟到达')).statusCode).toBe(409);
+    const other = await injectJson(app, {
+      method: 'PATCH', url, token: bob.token, payload: { expectedUpdatedAt, title: '不可写' },
+    });
+    expect(other.statusCode).toBe(404);
+    const legacy = await injectJson(app, {
+      method: 'PATCH', url, token: alice.token, payload: { title: '继续编辑' },
+    });
+    expect(legacy.statusCode).toBe(200);
+    expect(legacy.json().notes).toBe(winner.notes);
+    expect(legacy.json().title).toBe('继续编辑');
+  });
+
   it('Today includes overdue open tasks', async () => {
     const alice = await registerUser(app);
     const inbox = await inboxId(app, alice.token);

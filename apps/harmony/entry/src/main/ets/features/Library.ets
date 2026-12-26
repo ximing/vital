@@ -11,19 +11,20 @@ export struct Library {
   @Prop revision: number
   @Prop selectedId: string = ''
   @Prop paneWidth: number
+  @Prop compact: boolean = true
   go: (route: string, id: string) => void = () => {}
   back: () => void = () => {}
 
   build() {
     Column() {
       if (this.route === 'inbox') {
-        Inbox({ revision: this.revision, go: this.go, selectedId: this.selectedId })
+        Inbox({ compact: this.compact && !this.selectedId, revision: this.revision, go: this.go, selectedId: this.selectedId })
       } else if (this.route === 'article') {
         Article({ itemId: this.entityId, go: this.go, back: this.back, revision: this.revision })
       } else if (this.route === 'capture') {
-        Capture({ initial: this.entityId, back: this.back })
+        Capture({ initial: this.entityId, back: this.back, go: this.go })
       } else if (this.route === 'reports') {
-        Reports({ revision: this.revision, go: this.go, selectedId: this.selectedId })
+        Reports({ initialPeriod: this.entityId, compact: this.compact && !this.selectedId, revision: this.revision, go: this.go, selectedId: this.selectedId })
       } else if (this.route === 'report') {
         ReportEditor({ reportId: this.entityId, revision: this.revision, go: this.go, paneWidth: this.paneWidth })
       } else {

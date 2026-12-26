@@ -1,13 +1,12 @@
 import { common } from '@kit.AbilityKit'
-import { ReadingBlock, reportBlock } from './Reader'
+import { Markdown } from './Markdown'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, obj, str, num } from '../../core/Json'
-import { notice, Chip, Issue, markChecklist } from './Controls'
-import { appendToken, notesOf, previewLines, ReportLine, reportPatch, writeNotes } from './Model'
+import { notice, Chip, ChoiceStrip, Issue, markChecklist } from './Controls'
+import { draftEmbeds, insertEntity, notesOf, reportRefreshMode, ReportLine, reportPatch, writeNotes } from './Model'
 import { EditedText, formats, formatSelection, insertPicture, webUrl, weeklyExcerpt } from './Model'
-import { ReportImage } from './ReportImage'
 import { SearchPanel } from './Search'
 import { Review } from './Review'
 
@@ -18,6 +17,11 @@ export struct ReportEditor {
   @Prop paneWidth: number
   go: (route: string, id: string) => void = () => {}
   @State private report: Obj = {}
+  @State private embeds: Obj = {}
+  private head: Obj | null = null
+  private changingTask: boolean = false
+  private insertStart: number = 0
+  private insertEnd: number = 0
   @State private title: string = ''
   @State private body: string = ''
   @State private notes: string = ''
@@ -25,7 +29,7 @@ export struct ReportEditor {
   @State private insert: string = ''
   @State private error: string = ''
   @State private saveError: string = ''
-  @State private saved: boolean = false
+  @State private savedAt: string = ''
   @State private saving: boolean = false
   @State private conflict: boolean = false
   @State private action: string = ''
@@ -43,7 +47,7 @@ export struct ReportEditor {
 
   aboutToAppear(): void {
     this.mounted = true
-    guard.set('report', this.reportId, () => this.canLeave())
+    guard.set('report', this.reportId, () => this.canLeave(), async () => { await this.flush() })
     this.refresh()
   }
 
@@ -72,6 +76,7 @@ export struct ReportEditor {
 
   private adopt(report: Obj): void {
     this.report = report
+    this.embeds = obj(report, 'embeds')
     this.title = str(report, 'title')
     this.body = str(report, 'bodyMd')
     this.notes = notesOf(this.body, str(report, 'type'))
@@ -85,20 +90,41 @@ export struct ReportEditor {
     if (this.action || this.saving || this.conflict) return
     const serial = ++this.sequence
     try {
-      const result = await api.get(this.path())
-      if (serial !== this.sequence || this.saving || this.action) return
+      const hasReport = !!str(this.report, 'id')
+      const head = await api.get('/sync/head').catch((): null => null)
+      if (!this.mounted || serial !== this.sequence || this.saving || this.action) return
+      const mode = reportRefreshMode(this.head, head, hasReport, this.dirty())
+      if (mode === 'hold') return
+      const result = await api.get(this.path() + (mode === 'embeds' ? '/embeds' : ''))
+      if (!this.mounted || serial !== this.sequence || this.saving || this.action) return
       this.error = ''
-      // Recheck after the await. A user can begin editing while a foreground refresh is in flight.
-      if (!this.dirty()) this.adopt(result)
-      else if (num(this.report, 'revision') !== num(result, 'revision')) this.conflict = true
+      this.head = head
+      // A user can begin editing during the GET. Never replace that draft.
+      if (mode === 'full' && !this.dirty()) this.adopt(result)
+      else if (num(this.report, 'revision') !== num(result, 'revision')) {
+        if (this.dirty()) {
+          clearTimeout(this.autosave)
+          this.conflict = true
+        } else {
+          // The user undid their last edit while /embeds was in flight.
+          this.head = null
+          this.refresh()
+        }
+      } else this.embeds = draftEmbeds(obj(result, 'embeds'), this.embeds, this.body)
     } catch (err) {
       if (serial === this.sequence) this.error = (err as Error).message
     }
   }
 
+  private clock(): string {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: str(api.user, 'timezone', 'UTC'), hour: '2-digit', minute: '2-digit', hour12: false
+    }).format(new Date())
+  }
+
   private changed(): void {
     clearTimeout(this.autosave)
-    this.saved = false
+    this.savedAt = ''
     this.saveError = ''
     if (!this.conflict && this.dirty()) {
       this.autosave = setTimeout(() => { this.flush() }, 2500)
@@ -123,12 +149,16 @@ export struct ReportEditor {
         const submittedTitle = this.title
         const saved = await api.patch(this.path(), patch)
         if (!this.mounted) return false
+        const pinnedTask = submittedBody.includes('[[task:') && !str(this.report, 'bodyMd').includes('[[task:')
         this.report = saved
+        this.embeds = this.body === submittedBody ? obj(saved, 'embeds') :
+          draftEmbeds(obj(saved, 'embeds'), this.embeds, this.body)
+        if (pinnedTask) markChecklist('pinnedTask')
         if (this.body === submittedBody && this.title === submittedTitle) {
           this.body = str(saved, 'bodyMd')
           this.title = str(saved, 'title')
         }
-        this.saved = true
+        this.savedAt = this.clock()
         if (this.daily()) markChecklist('wroteDaily')
         if (str(saved, 'type') === 'weekly') markChecklist('openedWeekly')
       }
@@ -169,7 +199,7 @@ export struct ReportEditor {
   private async canLeave(): Promise<boolean> {
     if (this.action === '上传图片中…') return false
     if (await this.flush()) return true
-    return this.confirmDiscard('当前回顾尚未保存。你可以返回编辑器，复制草稿后再离开。')
+    return this.confirmDiscard('当前复盘尚未保存。你可以返回编辑器，复制草稿后再离开。')
   }
 
   private async copyDraft(): Promise<void> {
@@ -187,7 +217,7 @@ export struct ReportEditor {
     this.action = '重新载入中…'
     try {
       this.adopt(await api.get(this.path()))
-      this.saved = true
+      this.savedAt = this.clock()
     } catch (err) {
       this.toast((err as Error).message)
     } finally {
@@ -208,7 +238,7 @@ export struct ReportEditor {
       const remote = await api.get(this.path())
       if (notesOf(str(remote, 'bodyMd'), 'daily') !== before) {
         this.adopt(remote)
-        this.saved = true
+        this.savedAt = this.clock()
         markChecklist('wroteDaily')
         return
       }
@@ -227,7 +257,7 @@ export struct ReportEditor {
         await this.generate()
       } else {
         this.adopt(await api.post(this.path() + '/fill', { revision: num(this.report, 'revision') }))
-        this.saved = true
+        this.savedAt = this.clock()
       }
     } catch (err) {
       this.failed(err as Error)
@@ -236,16 +266,39 @@ export struct ReportEditor {
     }
   }
 
-  private choose(kind: string, id: string): void {
-    this.body = appendToken(this.body, kind, id)
-    this.notes = notesOf(this.body, str(this.report, 'type'))
+  private toggleInsert(kind: string): void {
+    if (!this.insert) {
+      this.insertStart = this.selectionStart
+      this.insertEnd = this.selectionEnd
+    }
+    this.insert = this.insert === kind ? '' : kind
+    this.showLink = false
+  }
+
+  private choose(kind: string, id: string, row: Obj): void {
     this.insert = ''
-    this.switchMode(1)
-    this.changed()
-    if (kind === 'task') markChecklist('pinnedTask')
+    const token = '[[' + kind + ':' + id + ']]'
+    if (this.body.includes(token)) {
+      this.toast('这条内容已经插入')
+      return
+    }
+    if (this.mode === 2) {
+      this.switchMode(1)
+      this.insertStart = this.insertEnd = this.body.length
+    }
+    // Preserve the current editor and selection even after the search field took focus.
+    const target = kind === 'task' ? 'tasks' : 'inbox'
+    const previous = obj(this.embeds, target)
+    const current: Obj = {}
+    for (const key of Object.keys(previous)) current[key] = previous[key]
+    current[id] = row
+    this.embeds = { tasks: target === 'tasks' ? current : obj(this.embeds, 'tasks'),
+      inbox: target === 'inbox' ? current : obj(this.embeds, 'inbox') }
+    this.replaceSelection(insertEntity(this.textValue(), this.insertStart, this.insertEnd, kind, id))
   }
 
   private switchMode(next: number): void {
+    this.insert = ''
     this.mode = next
     this.showLink = false
     this.notesBase = this.body
@@ -285,10 +338,15 @@ export struct ReportEditor {
 
   private formatText(index: number): void {
     if (index === 9 && !this.showLink) {
+      this.insert = ''
+      this.insertStart = this.selectionStart
+      this.insertEnd = this.selectionEnd
       this.showLink = true
       return
     }
-    this.replaceSelection(formatSelection(this.textValue(), this.selectionStart, this.selectionEnd, index, this.href))
+    const start = index === 9 ? this.insertStart : this.selectionStart
+    const end = index === 9 ? this.insertEnd : this.selectionEnd
+    this.replaceSelection(formatSelection(this.textValue(), start, end, index, this.href))
     this.showLink = false
     this.href = ''
   }
@@ -324,20 +382,26 @@ export struct ReportEditor {
   }
 
   private async openReference(line: ReportLine): Promise<void> {
-    if (!line.id || line.gone) return
+    if (this.changingTask || !line.id || line.gone) return
     if (line.kind === 'task' && !line.done) {
+      this.changingTask = true
       try {
         const result = await this.getUIContext().getPromptAction().showDialog({
           title: line.text,
           buttons: [{ text: '打开待办', color: $r('app.color.muted') }, { text: '标为完成', color: $r('app.color.accent') }]
         })
+        if (!this.mounted) return
         if (result.index === 1) {
           await api.post('/tasks/' + encodeURIComponent(line.id) + '/complete', {})
+          this.head = null
+          if (this.mounted) this.refresh()
           return
         }
       } catch (err) {
         if (err instanceof ApiError) this.toast(err.message)
         return
+      } finally {
+        this.changingTask = false
       }
     }
     this.go(line.kind === 'inbox' ? 'article' : 'task', line.id)
@@ -347,7 +411,7 @@ export struct ReportEditor {
   private status() {
     if (this.conflict) {
       Column({ space: 8 }) {
-        Text('其他设备已更新此回顾。自动保存已暂停，当前草稿仍在。')
+        Text('其他设备已更新此复盘。自动保存已暂停，当前草稿仍在。')
           .fontSize(14).fontColor($r('app.color.danger'))
         Row({ space: 8 }) {
           Chip({ label: '复制草稿', action: () => this.copyDraft() })
@@ -357,27 +421,22 @@ export struct ReportEditor {
     } else if (this.saveError) {
       Issue({ message: this.saveError, retry: () => this.flush() })
     } else {
-      Text(this.action || (this.saving ? '保存中…' : this.dirty() ? '待保存' : this.saved ? '已保存' : '修改后自动保存'))
+      Text(this.action || (this.saving ? '保存中…' : this.dirty() ? '待保存' : this.savedAt ? '已保存于 ' + this.savedAt : '修改后自动保存'))
         .fontSize(13).fontColor($r('app.color.muted'))
     }
   }
 
   @Builder
   private preview() {
-    Column({ space: 12 }) {
-      ForEach(previewLines(this.body, obj(this.report, 'embeds')), (line: ReportLine) => {
-        if (line.kind === 'image') {
-          ReportImage({ imageId: line.id, label: line.text })
-        } else if (line.id) {
-          Text((line.kind === 'task' ? (line.done ? '✓  ' : '○  ') : '↗  ') + line.text + (line.gone ? '（已删除）' : ''))
-            .fontSize(15).lineHeight(22).fontColor($r('app.color.deep')).padding(10)
-            .backgroundColor($r('app.color.accentSoft')).borderRadius(12).onClick(() => this.openReference(line))
-        } else {
-          ReadingBlock({ block: reportBlock(line), fontPx: line.level > 1 ? 14 : 16,
-            follow: (url: string) => this.openMarkdown(url) })
-        }
-      }, (line: ReportLine, i: number) => i.toString() + line.kind + line.level.toString() + line.text + line.id + String(line.done) + String(line.gone))
-    }.width('100%').padding(16).backgroundColor($r('app.color.elevated')).borderRadius(16).alignItems(HorizontalAlign.Start)
+    Column() {
+      if (this.body.trim()) {
+        Markdown({ body: this.body, embeds: this.embeds, follow: (url: string) => this.openMarkdown(url),
+          reference: (line: ReportLine) => this.openReference(line) })
+      } else {
+        Text('还没有正文').fontSize(15).fontColor($r('app.color.muted'))
+      }
+    }.width('100%').padding(16).backgroundColor($r('app.color.elevated')).borderRadius(16)
+      .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -385,7 +444,7 @@ export struct ReportEditor {
     Scroll() {
       Row({ space: 6 }) {
         Chip({ label: '＋ 图片', action: () => this.addImage(), disabled: this.saving || this.conflict })
-        ForEach(formats, (label: string, i: number) => {
+        ForEach(this.mode === 0 ? formats.slice(0, 10) : formats, (label: string, i: number) => {
           Chip({ label: label, action: () => this.formatText(i) })
         }, (label: string) => label)
       }
@@ -404,25 +463,20 @@ export struct ReportEditor {
   @Builder
   private editor() {
     Column({ space: 12 }) {
-      TextInput({ text: this.title, placeholder: '回顾标题' }).maxLength(200)
-        .fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold).fontSize(18).height(50)
+      TextInput({ text: this.title, placeholder: '复盘标题' }).maxLength(200)
+        .fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold).fontSize(19).height(52)
         .backgroundColor($r('app.color.elevated')).onChange((v: string) => {
           this.title = v
           this.changed()
         })
-      Row() {
-        ForEach([this.daily() ? '记录' : '复盘', '全文', '预览'], (label: string, index: number) => {
-          Text(label).fontSize(15).textAlign(TextAlign.Center).layoutWeight(1).height(36)
-            .fontColor(this.mode === index ? $r('app.color.deep') : $r('app.color.muted'))
-            .backgroundColor(this.mode === index ? $r('app.color.accentSoft') : $r('app.color.surface'))
-            .borderRadius(12).onClick(() => this.switchMode(index))
-        }, (label: string) => label)
-      }.width('100%').padding(4).backgroundColor($r('app.color.surface')).borderRadius(15)
+      ChoiceStrip({ labels: [this.daily() ? '记录' : '复盘', '全文', '预览'], selected: this.mode,
+        select: (index: number) => this.switchMode(index) })
       if (this.mode === 0 && str(this.report, 'type') === 'weekly') {
         ForEach(['洞察', '按目标'], (heading: string) => {
           if (weeklyExcerpt(this.body, heading)) {
             Text(heading).fontSize(14).fontColor($r('app.color.muted'))
-            Text(weeklyExcerpt(this.body, heading)).fontSize(16).lineHeight(24).fontColor($r('app.color.ink'))
+            Markdown({ body: weeklyExcerpt(this.body, heading), embeds: this.embeds,
+              follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
           }
         }, (heading: string) => heading)
       }
@@ -443,14 +497,14 @@ export struct ReportEditor {
       }
       Row({ space: 8 }) {
         Chip({ label: '插入待办', active: this.insert === 'task',
-          action: () => { this.insert = this.insert === 'task' ? '' : 'task' } })
+          action: () => this.toggleInsert('task') })
         Chip({ label: '插入收集', active: this.insert === 'inbox',
-          action: () => { this.insert = this.insert === 'inbox' ? '' : 'inbox' } })
+          action: () => this.toggleInsert('inbox') })
       }
       if (this.insert === 'task') {
-        SearchPanel({ kind: 'task', choose: (kind: string, id: string) => this.choose(kind, id) })
+        SearchPanel({ kind: 'task', choose: (kind: string, id: string, row: Obj) => this.choose(kind, id, row) })
       } else if (this.insert === 'inbox') {
-        SearchPanel({ kind: 'inbox', choose: (kind: string, id: string) => this.choose(kind, id) })
+        SearchPanel({ kind: 'inbox', choose: (kind: string, id: string, row: Obj) => this.choose(kind, id, row) })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.action)
   }
@@ -475,6 +529,7 @@ export struct ReportEditor {
           }
           Chip({ label: '保存', active: true, action: () => this.flush() })
         }.width('100%').justifyContent(FlexAlign.End).enabled(!this.action && !this.saving && !this.conflict)
+          .padding({ top: 2 })
       } else if (!this.error) {
         LoadingProgress().height(34).width(34).color($r('app.color.accent'))
       }

@@ -6,9 +6,11 @@ import assert from 'node:assert/strict'
 export function seed(root, screen) {
   const base = join(root, 'entry/src/main/ets')
   const routes = {
-    resize: ['todos', 'task'], today: ['today'], todos: ['todos'], schedule: ['schedule'], me: ['me'], inbox: ['inbox'],
+    autosave: ['todos', 'task'], conflict: ['todos', 'task'],
+    fold: ['todos', 'task'], resize: ['todos', 'task'], quick: ['inbox'], weekly: ['reports'], reports: ['reports'], notes: ['todos', 'task'],
+    energy: ['me', 'energy'], threads: ['me', 'threads'], memory: ['me', 'memory'], today: ['today'], todos: ['todos'], schedule: ['schedule'], me: ['me'], inbox: ['inbox'],
     article: ['inbox', 'article'], task: ['todos', 'task'], report: ['reports', 'report'],
-    settings: ['me', 'settings'], account: ['me', 'account'], habits: ['me', 'habits']
+    welcome: ['today'], markdown: ['reports', 'report'], settings: ['me', 'settings'], account: ['me', 'account'], habits: ['me', 'habits']
   }
   assert.ok(Object.hasOwn(routes, screen))
   const zone = 'Asia/Shanghai'
@@ -16,7 +18,7 @@ export function seed(root, screen) {
   const titles = ['确认周末的徒步路线', '整理项目复盘，发出下一版草稿', '取回冲洗好的胶卷', '读完《小径分岔的花园》', '预约下周场地']
   const tasks = titles.map((title, i) => ({
     title, id: 'sample-' + i, listId: 'sample-list', priority: [1, 0, 2, 3, 2][i], status: i === 1 ? 'doing' : 'todo',
-    notes: i === 0 ? '查好天气与末班车时间。走山脊线，沿途有两处补水点。' : '',
+    notes: i === 0 ? '查好**天气与末班车**时间。走山脊线，沿途有两处补水点。' : '',
     dueAt: day + 'T' + ['09:30', '11:00', '15:30', '18:00', '20:00'][i] + ':00+08:00',
     timezone: zone, updatedAt: new Date(Date.now() - i * 3600000).toISOString(), tagIds: [], isAllDay: false
   }))
@@ -36,12 +38,23 @@ export function seed(root, screen) {
   }))
   const report = { id: 'sample-0', revision: 1, title: '今天的复盘', type: 'daily', periodStart: day,
     bodyMd: '## 记录\n\n完成了路线规划，周末可以出发了。\n\n## 明天\n\n和同行的朋友确认出发时间。' }
+  if (screen === 'markdown') {
+    report.embeds = { tasks: { abc: { title: '核对末班车', status: 'todo' } } }
+    report.bodyMd = [
+      '## 记录', '周末徒步，**两处补水点**已经标在地图上。', '',
+      '| 路段 | 时间 | 距离 |', '| --- | ---: | ---: |', '| 溪谷 | 09:30 | 3 km |', '| 山脊 | 11:00 | 5 km |', '| [[task:abc]] | 15:30 | — |',
+      '', '### 出发前', '- [x] 下载离线地图', '- [ ] 核对返程时间', '  - 确认末班车站点', '',
+      '> 天黑前回到镇上。'
+    ].join('\n')
+  }
   const heatmap = Array.from({ length: 21 }, (_, i) => ({
     date: new Date(Date.parse(day) - (20 - i) * 86400000).toISOString().slice(0, 10), completed: i % 5, wrote: i % 3 !== 0
   }))
   const responses = {
     '/today': { tasks, outcomes: [], now: { continuousMinutes: 45, quiet: false }, pulse: { inboxPending: 4, reportStreak: 7 } },
     '/lists': { items: [{ kind: 'inbox', name: '收集箱', id: 'sample-list' }] },
+    '/tasks/calendar': { instances: tasks.map(t => ({ taskId: t.id, occurrenceAt: t.dueAt, title: t.title,
+      isAllDay: false, endsAt: null })) },
     '/tasks': { items: tasks }, '/tasks/sample-0': tasks[0], '/tasks/counts': { counts: { 'smart:today': 5 } },
     '/inbox': { items: articles }, '/inbox/sample-0': articles[0],
     '/reports/sample-0': report, '/reports/overview': {
@@ -50,24 +63,60 @@ export function seed(root, screen) {
     },
     '/habits': { items: [{ id: 'water', name: '喝水', kind: 'count', active: true, targetCount: 8, todayDone: 4 }] }
   }
+  if (screen === 'weekly') responses['/reports/overview'].type = 'weekly'
+  if (screen === 'habits') {
+    responses['/habits'].items.push({ id: 'walk', name: '午后散步', kind: 'count', active: true, targetCount: 1, todayDone: 1 })
+    responses['/habits/checkins'] = { items: [
+      { habitId: 'water', days: heatmap.map(d => ({ date: d.date, done: d.completed * 2 })) },
+      { habitId: 'walk', days: heatmap.map(d => ({ date: d.date, done: Number(d.wrote) })) }
+    ] }
+  }
   const profile = { id: 'sample', displayName: '山野', email: 'sample@example.test', timezone: zone, onboarding: { dismissed: true } }
+  if (screen === 'quick') {
+    profile.llm = { routing: { default: { providerId: 'test', model: 'local' } },
+      providers: [{ id: 'test', models: ['local'], apiKeySet: true }] }
+  }
   const index = join(base, 'pages/Index.ets')
   const api = join(base, 'core/Api.ets')
-  const stack = routes[screen].map((route, i) => "new Page('" + route + "', '" + (i ? 'sample-0' : '') + "', " + (i + 1) + ")")
+  const stack = routes[screen].map((route, i) => "new Page('" + route + "', '" + (['task', 'report', 'article', 'thread'].includes(route) ? 'sample-0' : '') + "', " + (i + 1) + ")")
+  if (screen === 'weekly') stack[0] = "new Page('reports', 'weekly', 1)"
   let page = readFileSync(index, 'utf8').replace(/    device\.init[\s\S]*?    this\.restore\(\)/,
     '    api.user = JSON.parse(' + JSON.stringify(JSON.stringify(profile)) + ') as Record<string, Object>\n' +
     "    this.state = 'ready'\n    this.seq = 2\n    this.display([" + stack.join(', ') + '])')
   assert.ok(page.includes('api.user = JSON.parse('))
+  page = page.replace('if (context && this.foreground && !this.quickOpen) checkUpdates(context as common.UIAbilityContext, false)', '')
+  if (screen === 'quick') {
+    page = page.replace('    this.seq = 2', `    this.seq = 2
+    setTimeout(() => { this.quickText = '明早九点去取胶卷'; this.quick() }, 700)`)
+  }
+  if (screen === 'welcome') page = page.replace("this.state = 'ready'", "this.state = 'welcome'")
+  if (screen === 'markdown') {
+    const reportFile = join(base, 'features/library/ReportEditor.ets')
+    const preview = readFileSync(reportFile, 'utf8').replace('private mode: number = 0', 'private mode: number = 2')
+    assert.ok(preview.includes('private mode: number = 2'))
+    writeFileSync(reportFile, preview)
+  }
+  if (screen === 'fold') {
+    page = page.replace('    this.seq = 2', `    this.seq = 2
+    AppStorage.setOrCreate('vital.crease', new FoldGap(354, 12, 720))`)
+  }
+  if (screen === 'notes') {
+    const notes = join(base, 'features/tasks/Notes.ets')
+    const edit = readFileSync(notes, 'utf8').replace('  aboutToDisappear(): void {',
+      '  aboutToAppear(): void { this.editing = true }\n  aboutToDisappear(): void {')
+    assert.ok(edit.includes('aboutToAppear(): void { this.editing = true }'))
+    writeFileSync(notes, edit)
+  }
   if (screen === 'resize') {
     // Change the actual width of the workspace in one live ArkUI session. A new editor
     // would read the original title, since the fixture only edits the first instance.
     page = page.replace('struct Index {', 'struct Index {\n  @State private previewWidth: number = 360')
-      .replace("}.width('100%').height('100%').backgroundColor($r('app.color.canvas'))\n      .onAreaChange",
-        "}.width(this.previewWidth).height('100%').backgroundColor($r('app.color.canvas'))\n      .onAreaChange")
+      .replace("}.width('100%').height('100%').backgroundColor($r('app.color.canvas'))\n      .bindSheet",
+        "}.width(this.previewWidth).height('100%').backgroundColor($r('app.color.canvas'))\n      .bindSheet")
       .replace("    this.seq = 2", `    this.seq = 2
-    setTimeout(() => { this.previewWidth = 840 }, 2300)
-    setTimeout(() => { this.previewWidth = 600 }, 4300)
-    setTimeout(() => { this.previewWidth = 360 }, 6300)`)
+    setTimeout(() => { this.previewWidth = 840 }, 2900)
+    setTimeout(() => { this.previewWidth = 600 }, 5400)
+    setTimeout(() => { this.previewWidth = 360 }, 7900)`)
     assert.ok(page.includes('width(this.previewWidth)'))
     const editor = join(base, 'features/tasks/Editor.ets')
     const instrumented = readFileSync(editor, 'utf8').replace('const REPEAT =', 'let seeded = false\nconst REPEAT =')
@@ -80,10 +129,38 @@ export function seed(root, screen) {
     writeFileSync(editor, instrumented)
   }
   writeFileSync(index, page)
-  const mocked = readFileSync(api, 'utf8').replace('class VitalApi extends Session {',
+  const writeTest = screen === 'autosave' || screen === 'conflict'
+  if (writeTest) {
+    // Edit while the first request is still outstanding. Only the real editor can
+    // drain the queue and send the second version. Keep the response visible.
+    const editor = join(base, 'features/tasks/Editor.ets')
+    const edit = readFileSync(editor, 'utf8').replace('      this.ready = true', `      this.ready = true
+      setTimeout(() => { this.form.title = '改走山脊' }, 180)
+      setTimeout(() => { this.form.title = '改走山脊，带手杖' }, 1050)`)
+      .replace("this.savedOnce ? '已自动保存'", "this.savedOnce ? '已保存 ' + str(this.task, 'title') + ' ' + str(this.task, 'updatedAt')")
+    assert.ok(edit.includes('改走山脊，带手杖') && edit.includes("'已保存 ' + str(this.task"))
+    writeFileSync(editor, edit)
+  }
+  let mocked = readFileSync(api, 'utf8').replace('class VitalApi extends Session {',
     'class VitalApi extends Session {\n  async request(method: string, path: string, body?: Obj): Promise<Obj> {\n' +
     '    const fixtures = JSON.parse(' + JSON.stringify(JSON.stringify(responses)) + ') as Record<string, Obj>\n' +
     "    return fixtures[path.split('?')[0]] || {}\n  }")
   assert.ok(mocked.includes('const fixtures = JSON.parse('))
+  if (writeTest) {
+    mocked = mocked.replace('class VitalApi extends Session {', `class VitalApi extends Session {
+  private saved: string = ''
+  private simulateConflict: boolean = ${screen === 'conflict'}`)
+      .replace('    return fixtures[', `    if (method === 'PATCH' && body && path === '/tasks/sample-0') {
+      const expected = this.saved || fixtures[path].updatedAt
+      if (body.expectedUpdatedAt !== expected) throw new Error('版本未更新')
+      await new Promise<void>((resolve) => setTimeout(() => resolve(), 450))
+      if (this.simulateConflict && this.saved) throw new ApiError(409, 'TASK_VERSION_CONFLICT', '另一台设备已修改')
+      this.saved = this.saved ? 'v3' : 'v2'
+      fixtures[path].title = body.title
+      fixtures[path].updatedAt = this.saved
+    }
+    return fixtures[`)
+    assert.ok(mocked.includes('body.expectedUpdatedAt'))
+  }
   writeFileSync(api, mocked)
 }

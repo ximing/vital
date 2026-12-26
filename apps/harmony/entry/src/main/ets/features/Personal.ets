@@ -15,12 +15,12 @@ export struct Personal {
   build() {
     Column() {
       if (this.route === 'settings') {
-        Preferences({ entityId: this.entityId, go: this.go })
+        Preferences({ paneWidth: this.paneWidth, entityId: this.entityId, go: this.go })
       } else if (this.route === 'threads' || this.route === 'thread') {
-        Threads({ detail: this.route === 'thread', entity: this.entityId, revision: this.revision,
+        Threads({ paneWidth: this.paneWidth, detail: this.route === 'thread', entity: this.entityId, revision: this.revision,
           go: this.go, back: this.back })
       } else if (this.route === 'activity' || this.route === 'memory') {
-        AssistantPanel({ entityId: this.entityId, memory: this.route === 'memory', revision: this.revision, go: this.go })
+        AssistantPanel({ paneWidth: this.paneWidth, entityId: this.entityId, memory: this.route === 'memory', revision: this.revision, go: this.go })
       } else {
         Routines({ route: this.route, entityId: this.entityId, revision: this.revision,
           paneWidth: this.paneWidth, go: this.go })

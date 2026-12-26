@@ -67,11 +67,18 @@ async function frame(base, vp, height, file) {
   }
   try {
     setTimeout(connect, 150)
+    // Previewer startup depends on SDK caches and machine load. Wait for a real
+    // image before timing ArkUI transitions, including the initial render.
+    const deadline = Date.now() + 30000
+    while (!image && engine.exitCode === null && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    if (!image) throw new Error('No frame received. See ' + folder)
     if (screen === 'resize') {
       assert.equal(vp, 840)
       let last
       for (const step of ['outer', 'inner', 'split', 'outer-again']) {
-        await new Promise(resolve => setTimeout(resolve, step === 'outer' ? 1750 : 2000))
+        await new Promise(resolve => setTimeout(resolve, step === 'outer' ? 1250 : 2500))
         if (!image || image.equals(last ?? Buffer.alloc(0))) throw new Error('Missing frame ' + step + ' in ' + folder)
         const dest = file.replace(/\.jpg$/, '-' + step + '.jpg')
         writeFileSync(dest, image)
@@ -79,8 +86,7 @@ async function frame(base, vp, height, file) {
         last = image
       }
     } else {
-      await new Promise(resolve => setTimeout(resolve, 3600))
-      if (!image) throw new Error('No frame received. See ' + folder)
+      await new Promise(resolve => setTimeout(resolve, ['conflict', 'autosave'].includes(screen) ? 3650 : 2150))
       writeFileSync(file, image)
       console.log('Saved', file, vp, height)
     }

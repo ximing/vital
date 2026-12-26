@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { navigate, Page, PaneLayout, pushTarget, qrTicket, tabs } from '../entry/src/main/ets/core/Workspace.ts'
+import { navigate, Page, FoldGap, PaneLayout, pushTarget, qrTicket, tabs, bottomTabs, quickTabs } from '../entry/src/main/ets/core/Workspace.ts'
 import { guard } from '../entry/src/main/ets/core/Guard.ts'
 
 test('phone, inner display, split window and tablet allocate every vp and preserve readable detail width', () => {
@@ -11,11 +11,29 @@ test('phone, inner display, split window and tablet allocate every vp and preser
       assert.equal(layout.side > 0, width >= 600)
       assert.ok(layout.main >= 280)
       if (detail && layout.side) assert.ok(layout.side >= 320)
-      if (width >= 712) assert.ok(layout.rail > 0)
+      assert.equal(layout.rail, width < 840 ? 0 : width < 1200 ? 80 : 196)
     }
   }
   assert.equal(new PaneLayout(0, true).main, 360)
   assert.equal(new PaneLayout(NaN, false).side, 0)
+})
+
+test('a vertical hinge reserves space only when both panes fit the current window', () => {
+  for (const detail of [true, false]) {
+    for (const width of [680, 720, 840, 1200, 1360]) {
+      const layout = new PaneLayout(width, detail, new FoldGap(width / 2 - 6, 12, width))
+      assert.equal(layout.gap, 20)
+      assert.equal(layout.rail + layout.main, width / 2 - 10)
+      assert.equal(layout.side, width / 2 - 10)
+      assert.equal(layout.rail + layout.main + layout.gap + layout.side, width)
+    }
+    for (const crease of [new FoldGap(354, 12, 720), new FoldGap(-2, 2, 840), new FoldGap(830, 15, 840),
+      new FoldGap(120, 10, 840), new FoldGap(770, 2, 840)]) {
+      assert.deepEqual(new PaneLayout(840, detail, crease), new PaneLayout(840, detail))
+    }
+  }
+  assert.equal(new PaneLayout(840, true, new FoldGap(352, 5, 840)).rail, 0)
+  assert.equal(new PaneLayout(360, true, new FoldGap(178, 4, 360)).side, 0)
 })
 
 test('fold, rotate and resize keep the top two page identities and their registered draft guard', async () => {
@@ -65,4 +83,40 @@ test('only a well-formed Vital push or QR can initiate navigation or login confi
   assert.deepEqual(qrTicket('vital-login:1:' + id + ':' + secret), { id, secret })
   assert.equal(qrTicket('vital-login:1:' + id + ':bad'), null)
   assert.equal(qrTicket('vital-login:2:' + id + ':' + secret), null)
+})
+
+test('mobile has five primary tabs, a profile shortcut and the same quick entry points', () => {
+  assert.deepEqual([...bottomTabs, 'me'], tabs)
+  assert.deepEqual(quickTabs, ['inbox', 'reports', 'me'])
+  const root = new Page('reports')
+  const next = navigate([root], root, 'task', '', 7, '读书')
+  assert.equal(next[1].initialTitle, '读书')
+  assert.equal(navigate(next, next[1], 'task', '', 8, '另一个标题')[1], next[1])
+  assert.equal(navigate(next, root, 'task', 'existing', 9, '不应覆盖')[1].initialTitle, '')
+})
+
+test('background saves are isolated from back dialogs and stale editor registrations', async () => {
+  guard.reset()
+  const seen = []
+  guard.set('task', 'one', async () => { throw new Error('must not ask on background') }, async () => {
+    seen.push('one')
+    throw new Error('offline')
+  })
+  guard.set('report', 'two', async () => false, async () => { seen.push('two') })
+  await guard.flushAll()
+  guard.clear('task', 'one')
+  await guard.flushAll()
+  guard.set('report', 'two', async () => true)
+  await guard.flushAll()
+  guard.reset()
+  await guard.flushAll()
+  assert.deepEqual(seen, ['one', 'two', 'two'])
+})
+
+test('saving a capture replaces its form so back returns to the previous screen', () => {
+  const inbox = new Page('inbox')
+  const compose = navigate([inbox], inbox, 'capture', '', 1)
+  const article = navigate(compose, compose[1], 'article', 'new', 2)
+  assert.deepEqual(article.map(p => p.route), ['inbox', 'article'])
+  assert.equal(article[0], inbox)
 })

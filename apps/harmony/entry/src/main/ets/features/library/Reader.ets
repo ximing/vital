@@ -8,6 +8,21 @@ export class Block {
   label: string = ''
   indent: number = 0
   quote: boolean = false
+  level: number = 0
+  header: boolean = false
+  cells: MarkedText[][][] = []
+  widths: number[] = []
+  align: string[] = []
+
+  addRow(values: MarkedText[][]): void {
+    const columns = Math.max(this.widths.length, values.length)
+    for (let i = 0; i < columns; i++) {
+      if (!values[i]) values.push([])
+      const length = values[i].reduce((count: number, word: MarkedText) => count + word.text.length, 0)
+      this.widths[i] = Math.max(this.widths[i] || 72, Math.min(260, 30 + length * 15))
+    }
+    this.cells.push(values)
+  }
 
   constructor(kind: string) {
     this.kind = kind
@@ -17,7 +32,17 @@ export class Block {
 export function reportBlock(line: ReportLine): Block {
   const block = new Block(line.level ? 'heading' : line.kind)
   block.quote = line.kind === 'quote'
-  block.indent = block.quote ? 1 : 0
+  block.indent = line.indent || 0
+  block.level = line.level
+  if (line.kind === 'table' && line.cells) {
+    block.header = true
+    block.align = line.align || []
+    if (line.cellRuns) {
+      for (const row of line.cellRuns) block.addRow(row)
+    } else {
+      for (const row of line.cells) block.addRow(row.map((cell: string) => markedText(cell)))
+    }
+  }
   block.parts = line.kind === 'codeBlock' ? [plainText(line.text)] : markedText(line.text)
   return block
 }
@@ -36,30 +61,35 @@ function flatten(blocks: Obj[], assets: Obj[], target: Block[], depth: number, q
         flatten(rows(li, 'content'), assets, target, depth + 1, quote, marker)
       })
     } else if (kind === 'table') {
+      const table = new Block('table')
+      table.indent = Math.min(4, depth)
       for (const row of content) {
-        const rowBlock = new Block('tableRow')
+        const values: MarkedText[][] = []
         for (const cell of rows(row, 'content')) {
           const cells: Block[] = []
           flatten(rows(cell, 'content'), assets, cells, depth + 1, quote, '')
-          if (rowBlock.parts.length > 0) rowBlock.parts.push(plainText('    │    '))
+          const parts: MarkedText[] = []
+          if (str(cell, 'type') === 'tableHeader' && !table.cells.length) table.header = true
           for (const c of cells) {
+            if (parts.length) parts.push(plainText('\n'))
             if (c.url) {
               const file = plainText(c.label || '附件')
               file.link = c.url
-              rowBlock.parts.push(file)
+              parts.push(file)
             }
-            for (const part of c.parts) {
-              if (str(cell, 'type') === 'tableHeader') part.bold = true
-              rowBlock.parts.push(part)
-            }
+            for (const part of c.parts) parts.push(part)
           }
+          if (!table.cells.length) table.align.push(str(obj(cell, 'attrs'), 'textAlign', 'left'))
+          values.push(parts)
         }
-        target.push(rowBlock)
+        table.addRow(values)
       }
+      target.push(table)
     } else {
       const block = new Block(kind)
       block.indent = Math.min(4, depth)
       block.quote = quote
+      block.level = num(attrs, 'level', 1)
       if (kind === 'image' || kind === 'video') {
         block.url = mediaUrl(str(attrs, 'src'), assets)
         block.label = str(attrs, 'alt', kind === 'video' ? '播放视频' : '图片')
@@ -139,28 +169,73 @@ export struct ReadingBlock {
   block: Block = new Block('paragraph')
   @Prop fontPx: number
   follow: (url: string) => void = () => {}
+  reference: (line: ReportLine) => void = () => {}
   @State private failed: boolean = false
+  @State private tableWidth: number = 0
+
+  // Keep columns aligned while the pane is resized, with horizontal scroll
+  // only when the content is wider than the available viewport.
+  private columnWidth(index: number): number {
+    const widths = this.block.widths
+    const ideal = widths.reduce((sum: number, n: number) => sum + n, 0)
+    if (this.tableWidth >= ideal) return widths[index] + (this.tableWidth - ideal) / widths.length
+    const floor = widths.length * 72
+    if (this.tableWidth < floor || ideal === floor) return widths[index]
+    return 72 + (widths[index] - 72) * (this.tableWidth - floor) / (ideal - floor)
+  }
 
   @Builder
-  private words() {
+  private words(parts: MarkedText[], header: boolean, alignment: string) {
     Text() {
-      ForEach(this.block.parts, (run: MarkedText) => {
-        if (run.link) {
-          Span(run.text).fontColor($r('app.color.accent')).decoration({ type: TextDecorationType.Underline })
+      ForEach(parts, (run: MarkedText) => {
+        if (run.reference) {
+          Span(run.text).fontColor($r('app.color.deep')).fontWeight(FontWeight.Medium)
+            .decoration({ type: run.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline })
+            .onClick(() => { if (run.reference) this.reference(run.reference) })
+        } else if (run.link) {
+          Span(run.text).fontColor($r('app.color.accent')).fontWeight(header || run.bold ? FontWeight.Bold : FontWeight.Normal)
+            .fontStyle(run.italic ? FontStyle.Italic : FontStyle.Normal).decoration({ type: run.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline })
             .onClick(() => this.follow(run.link))
         } else {
           Span(run.text)
-            .fontWeight(run.bold || this.block.kind === 'heading' ? FontWeight.Bold : FontWeight.Normal)
+            .fontWeight(header || run.bold || this.block.kind === 'heading' ? FontWeight.Bold : FontWeight.Normal)
             .fontStyle(run.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontFamily(run.code || this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
             .decoration({ type: run.strike ? TextDecorationType.LineThrough :
               run.underline ? TextDecorationType.Underline : TextDecorationType.None })
         }
       }, (_run: MarkedText, index: number) => index.toString())
-    }.fontSize(this.block.kind === 'heading' ? this.fontPx + 5 : this.fontPx)
-    .lineHeight(this.fontPx * 1.7).fontColor(this.block.quote ? $r('app.color.muted') : $r('app.color.ink'))
+    }.fontSize(this.block.kind === 'heading' ? this.fontPx + Math.max(1, 9 - this.block.level * 2) :
+      this.block.kind === 'table' || this.block.kind === 'codeBlock' ? this.fontPx - 1 : this.fontPx)
+    .textAlign(alignment === 'right' ? TextAlign.End : alignment === 'center' ? TextAlign.Center : TextAlign.Start)
+    .lineHeight(this.fontPx * (this.block.kind === 'heading' ? 2 : 1.75)).fontColor(this.block.quote ? $r('app.color.muted') : $r('app.color.ink'))
     .fontFamily(this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
-    .copyOption(CopyOptions.InApp)
+    .copyOption(CopyOptions.LocalDevice)
+  }
+
+  @Builder
+  private table() {
+    Scroll() {
+      Column() {
+        ForEach(this.block.cells, (values: MarkedText[][], rowIndex: number) => {
+          Row() {
+            ForEach(values, (cell: MarkedText[], columnIndex: number) => {
+              Column() {
+                this.words(cell, rowIndex === 0 && this.block.header, this.block.align[columnIndex] || 'left')
+              }.width(this.columnWidth(columnIndex)).padding({ top: 10, bottom: 10, left: 12, right: 12 })
+              .alignItems(this.block.align[columnIndex] === 'right' ? HorizontalAlign.End :
+                this.block.align[columnIndex] === 'center' ? HorizontalAlign.Center : HorizontalAlign.Start)
+            }, (_column: MarkedText[], columnIndex: number) => columnIndex.toString())
+          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex === 0 && this.block.header ? $r('app.color.accentSoft') :
+            (rowIndex % 2 === 0 ? $r('app.color.mutedSurface') : $r('app.color.elevated')))
+        }, (_row: MarkedText[][], rowIndex: number) => rowIndex.toString())
+      }.alignItems(HorizontalAlign.Start)
+    }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+      .borderRadius(12).clip(true).scrollBar(BarState.Auto)
+      .onAreaChange((_: Area, area: Area) => {
+        const width = parseFloat(String(area.width))
+        if (width > 0 && width !== this.tableWidth) this.tableWidth = width
+      })
   }
 
   build() {
@@ -176,16 +251,23 @@ export struct ReadingBlock {
         }
       } else if (this.block.kind === 'video' || this.block.kind === 'file') {
         Text(this.block.label + (this.block.url ? '  ↗' : '（附件不可用）')).fontSize(16).fontColor($r('app.color.accent'))
-          .padding(10).onClick(() => this.follow(this.block.url))
-      } else if (this.block.kind === 'codeBlock' || this.block.kind === 'tableRow') {
+          .constraintSize({ minHeight: 44 }).padding(10).onClick(() => this.follow(this.block.url))
+      } else if (this.block.kind === 'table') {
+        this.table()
+      } else if (this.block.kind === 'codeBlock') {
         Scroll() {
-          this.words()
+          this.words(this.block.parts, false, 'left')
         }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
         .padding(10).backgroundColor($r('app.color.mutedSurface')).borderRadius(10)
+      } else if (this.block.quote) {
+        Column() {
+          this.words(this.block.parts, false, 'left')
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(10)
+        .backgroundColor($r('app.color.mutedSurface'))
       } else {
-        this.words()
+        this.words(this.block.parts, false, 'left')
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
-    .padding({ left: this.block.indent * 10, top: this.block.kind === 'heading' ? 14 : 2, bottom: 8 })
+    .padding({ left: this.block.indent * 12, top: this.block.kind === 'heading' ? 14 : 2, bottom: 8 })
   }
 }

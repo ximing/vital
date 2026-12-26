@@ -109,7 +109,7 @@ export struct Lists {
   @Builder
   edit() {
     Row({ space: 6 }) {
-      TextInput({ text: this.name, placeholder: this.parent ? '子清单名称' : '清单名称' }).maxLength(80)
+      TextInput({ text: this.name, placeholder: this.parent ? '子清单名称' : '清单名称' }).height(48).maxLength(80)
         .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).layoutWeight(1)
         .onChange((s: string) => this.name = s).onSubmit(() => this.run(() => this.submit()))
       Chip({ label: this.creating ? '创建' : '改名', active: true, tap: () => this.run(() => this.submit()) })

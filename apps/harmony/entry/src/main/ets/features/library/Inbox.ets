@@ -1,15 +1,22 @@
+import { common } from '@kit.AbilityKit'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { api } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, str, rows, obj } from '../../core/Json'
-import { captureInput, inboxPage, matchesInbox, webUrl } from './Model'
-import { notice, Chip, Issue, markChecklist } from './Controls'
+import { eventTime, captureInput, captureSource, inboxPage, matchesInbox, ReportLine, webUrl } from './Model'
+import { Markdown } from './Markdown'
+import { notice, Chip, ChoiceStrip, Issue, markChecklist, RelatedTasks, shareOriginal } from './Controls'
 
 const filters: string[] = ['all', 'unread', 'later', 'archived']
 const names: string[] = ['全部', '未读', '收藏', '归档']
 
 @Component
 export struct Inbox {
+  @Prop compact: boolean = false
+  @State private refreshing: boolean = false
+  @State private similar: Obj[] = []
+  @State private converted: string = ''
+  private scroller: Scroller = new Scroller()
   @Prop selectedId: string = ''
   @Prop @Watch('refresh') revision: number
   go: (route: string, id: string) => void = () => {}
@@ -58,13 +65,18 @@ export struct Inbox {
     } catch (err) {
       if (serial === this.generation) this.error = (err as Error).message
     } finally {
-      if (serial === this.generation) this.loading = false
+      if (serial === this.generation) {
+        this.loading = false
+        this.refreshing = false
+      }
     }
   }
 
   private select(index: number): void {
     if (this.selected === index) return
     this.selected = index
+    this.similar = []
+    this.converted = ''
     this.items = []
     this.next = ''
     this.pages = 1
@@ -85,13 +97,11 @@ export struct Inbox {
   }
 
   private meta(item: Obj): string {
-    const at = new Date(str(item, 'capturedAt'))
-    const time = Number.isFinite(at.getTime()) ? new Intl.DateTimeFormat('zh-CN', {
-      timeZone: this.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
-    }).format(at) : ''
+    const time = eventTime(str(item, 'capturedAt') || str(item, 'createdAt'), this.timezone, true)
     const status = str(item, 'status')
     const marker = status === 'later' ? '★  ' : status === 'converted' ? '已转待办 · ' : ''
-    return marker + (str(item, 'inwitDocumentId') ? '已转存 · ' : '') + str(item, 'siteName', str(item, 'source') === 'manual' ? '手动记录' : '收藏') + '  ·  ' + time
+    const source = str(item, 'siteName') || captureSource(str(item, 'source'))
+    return marker + (str(item, 'inwitDocumentId') ? '已转存 · ' : '') + source + (time ? ' · ' + time : '')
   }
 
   private async confirmDelete(item: Obj): Promise<boolean> {
@@ -119,12 +129,16 @@ export struct Inbox {
       } else if (action === 'convert') {
         const result = await api.post(path + '/convert', {})
         const task = obj(result, 'task')
-        const similar = rows(result, 'similarOpenTasks').length || rows(task, 'similarOpenTasks').length
-        notice(this.getUIContext(), similar ? '已转为待办，发现 ' + similar.toString() + ' 条相似任务' : '已转为待办')
-        this.go('task', str(task, 'id'))
+        this.converted = str(task, 'id')
+        this.similar = rows(result, 'similarOpenTasks')
+        if (!this.similar.length) this.similar = rows(task, 'similarOpenTasks')
+        this.scroller.scrollToIndex(0, false, ScrollAlign.START)
       } else if (action === 'export') {
         await api.post(path + '/export-inwit', {})
         notice(this.getUIContext(), '已转存至 Inwit')
+      } else if (action === 'share') {
+        await shareOriginal(this.getUIContext().getHostContext() as common.UIAbilityContext,
+          str(item, 'title'), str(item, 'originalUrl'))
       } else if (action === 'copy') {
         const link = webUrl(str(item, 'originalUrl'))
         if (!link) return
@@ -154,10 +168,14 @@ export struct Inbox {
           .onClick(() => this.quickAction(item, 'archived'))
         MenuItem({ content: '转为待办' }).onClick(() => this.quickAction(item, 'convert'))
       }
+      if (str(item, 'convertedTaskId')) {
+        MenuItem({ content: '查看待办' }).onClick(() => this.go('task', str(item, 'convertedTaskId')))
+      }
       if (!str(item, 'inwitDocumentId')) {
         MenuItem({ content: '转存 Inwit' }).onClick(() => this.quickAction(item, 'export'))
       }
       if (webUrl(str(item, 'originalUrl'))) {
+        MenuItem({ content: '分享原文' }).onClick(() => this.quickAction(item, 'share'))
         MenuItem({ content: '复制链接' }).onClick(() => this.quickAction(item, 'copy'))
       }
       MenuItem({ content: '删除' }).contentFontColor($r('app.color.danger')).onClick(() => this.quickAction(item, 'delete'))
@@ -179,14 +197,15 @@ export struct Inbox {
           Text(this.meta(item)).fontSize(12).fontColor($r('app.color.muted')).layoutWeight(1).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }.width('100%')
-        Text(str(item, 'title')).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Text(str(item, 'title')).fontSize(17).lineHeight(25).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (str(item, 'excerpt')) {
           Text(str(item, 'excerpt')).fontSize(14).lineHeight(21).fontColor($r('app.color.muted'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(16)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(20)
       .backgroundColor(this.selectedId === str(item, 'id') ? $r('app.color.accentSoft') : $r('app.color.surface'))
+      .accessibilityGroup(true).accessibilityDescription('轻点阅读，长按可分享或整理')
       .onClick(() => this.go('article', str(item, 'id')))
       .bindContextMenu(() => { this.actions(item) }, ResponseType.LongPress)
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -195,48 +214,60 @@ export struct Inbox {
   build() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Text('未读 ' + this.items.filter((item: Obj) => str(item, 'status') === 'unread' && !str(item, 'readAt')).length)
+        Text(this.selected ? names[this.selected] + ' ' + this.items.length :
+          '未读 ' + this.items.filter((item: Obj) => str(item, 'status') === 'unread').length)
           .layoutWeight(1).fontSize(14).fontColor($r('app.color.muted'))
         Chip({ label: '刷新', disabled: this.loading, action: () => this.refresh() })
         Chip({ label: '＋ 采集', active: true, action: () => this.go('capture', '') })
       }.width('100%')
-      Row() {
-        ForEach(names, (name: string, index: number) => {
-          Text(name).textAlign(TextAlign.Center).layoutWeight(1).height(36)
-            .fontSize(14).fontWeight(FontWeight.Medium)
-            .fontColor(this.selected === index ? $r('app.color.deep') : $r('app.color.muted'))
-            .backgroundColor(this.selected === index ? $r('app.color.accentSoft') : $r('app.color.surface'))
-            .borderRadius(12).onClick(() => this.select(index))
-        }, (name: string) => name)
-      }.width('100%').padding(4).borderRadius(15).backgroundColor($r('app.color.surface'))
+      ChoiceStrip({ labels: names, selected: this.selected, select: (index: number) => this.select(index) })
       if (this.error) {
         Issue({ message: this.error, retry: () => this.refresh() })
       }
-      List({ space: 8 }) {
-        ForEach(this.items, (item: Obj, index: number) => {
-          ListItem() {
-            this.story(item, index)
-          }
-        }, (item: Obj, index: number) => str(item, 'id') + str(item, 'updatedAt') + index.toString())
-        ListItem() {
-          Column() {
-            if (this.loading) {
-              LoadingProgress().color($r('app.color.accent')).width(32).height(32)
-            } else if (this.next) {
-              Chip({ label: '加载更多', action: () => this.load(true) })
-            } else if (!this.error && this.items.length === 0) {
-              Text(this.selected === 0 ? '采集链接或记下一个想法，留待稍后阅读。' : '这里还没有内容')
-                .fontSize(15).fontColor($r('app.color.muted')).textAlign(TextAlign.Center)
+      Refresh({ refreshing: $$this.refreshing }) {
+        List({ space: 8, scroller: this.scroller }) {
+          if (this.converted) {
+            ListItem() {
+              Column({ space: 8 }) {
+                Row({ space: 6 }) {
+                  Text('已转为待办').fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
+                  Chip({ label: '查看', active: true, action: () => this.go('task', this.converted) })
+                  Chip({ label: '关闭', action: () => { this.converted = ''; this.similar = [] } })
+                }.width('100%')
+                if (this.similar.length) {
+                  RelatedTasks({ rows: this.similar, close: () => { this.similar = [] },
+                    choose: (id: string) => this.go('task', id) })
+                }
+              }.width('100%')
             }
-          }.width('100%').padding(20)
-        }
-      }.width('100%').layoutWeight(1)
+          }
+          ForEach(this.items, (item: Obj, index: number) => {
+            ListItem() {
+              this.story(item, index)
+            }
+          }, (item: Obj, index: number) => str(item, 'id') + str(item, 'updatedAt') + index.toString())
+          ListItem() {
+            Column() {
+              if (this.loading) {
+                LoadingProgress().color($r('app.color.accent')).width(32).height(32)
+              } else if (this.next) {
+                Chip({ label: '加载更多', action: () => this.load(true) })
+              } else if (!this.error && this.items.length === 0) {
+                Text(this.selected === 0 ? '采集链接或记下一个想法，留待稍后阅读。' : '这里还没有内容')
+                  .fontSize(15).fontColor($r('app.color.muted')).textAlign(TextAlign.Center)
+              }
+            }.width('100%').padding({ top: 16, left: 16, right: 16, bottom: this.compact ? 84 : 20 })
+          }
+        }.width('100%').height('100%')
+      }.layoutWeight(1).width('100%').onRefreshing(() => this.refresh())
     }.width('100%').height('100%').padding({ left: 14, right: 14, top: 6 })
   }
 }
 
 @Component
 export struct Capture {
+  go: (route: string, id: string) => void = () => {}
+  @State private showPreview: boolean = false
   @Prop initial: string
   back: () => void = () => {}
   @State private link: string = ''
@@ -278,6 +309,16 @@ export struct Capture {
     this.preview = {}
   }
 
+  private async follow(url: string): Promise<void> {
+    if (!webUrl(url)) return
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+      await context.openLink(url)
+    } catch {
+      notice(this.getUIContext(), '无法打开该链接')
+    }
+  }
+
   private async extract(): Promise<void> {
     if (this.busy) return
     this.busy = true
@@ -300,11 +341,12 @@ export struct Capture {
     this.error = ''
     try {
       const input = captureInput(this.title, this.link, this.notes, this.preview)
-      await api.post('/inbox', input)
+      const item = await api.post('/inbox', input)
       this.saved = true
       markChecklist('capturedInbox')
       notice(this.getUIContext(), '已存入收集箱')
-      this.back()
+      if (str(item, 'id')) this.go('article', str(item, 'id'))
+      else this.back()
     } catch (err) {
       this.error = (err as Error).message
     } finally {
@@ -335,9 +377,20 @@ export struct Capture {
           }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
           .backgroundColor($r('app.color.accentSoft')).borderRadius(16)
         } else {
-          TextArea({ text: this.notes, placeholder: '手写正文，支持 Markdown。如需提取网页请先留空。' })
-            .fontColor($r('app.color.ink')).fontSize(16).backgroundColor($r('app.color.elevated'))
-            .height(220).enabled(!this.busy).onChange((v: string) => { this.notes = v })
+          ChoiceStrip({ labels: ['正文', '预览'], selected: this.showPreview ? 1 : 0,
+            select: (index: number) => { this.showPreview = index === 1 } })
+          if (this.showPreview) {
+            if (this.notes.trim()) {
+              Markdown({ body: this.notes, follow: (url: string) => this.follow(url),
+                reference: (line: ReportLine) => this.go(line.kind === 'task' ? 'task' : 'article', line.id) })
+            } else {
+              Text('还没有正文').fontColor($r('app.color.muted')).fontSize(15)
+            }
+          } else {
+            TextArea({ text: this.notes, placeholder: '手写正文，支持 Markdown。如需提取网页请先留空。' })
+              .fontColor($r('app.color.ink')).fontSize(16).backgroundColor($r('app.color.elevated'))
+              .height(220).enabled(!this.busy).onChange((v: string) => { this.notes = v })
+          }
         }
         if (this.error) {
           Text(this.error).fontSize(14).fontColor($r('app.color.danger'))
