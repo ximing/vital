@@ -1,3 +1,4 @@
+import { VScroll } from '../design/Scrolling'
 import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
 import { VAction, VIconButton } from '../design/Controls'
 import { VBrand } from '../design/Brand'
@@ -12,9 +13,10 @@ const FEEDBACK = '联系反馈'
 const DELETION = '注销账号'
 
 @Component
-struct PrivacyReader {
-  @Prop topic: string
-  close: () => void = () => {}
+export struct PrivacyLinks {
+  @Prop placement: string
+  @State private showing: boolean = false
+  @State private topic: string = POLICY
   @StorageProp('vital.crease') crease: FoldGap = new FoldGap()
   @State private widthVp: number = 0
   @State private busy: boolean = false
@@ -104,7 +106,13 @@ struct PrivacyReader {
       mode: 'primary', disabled: this.busy, tap: () => { this.compose() } })
   }
 
-  build() {
+  private open(topic: string): void {
+    this.topic = topic
+    this.showing = true
+  }
+
+  @Builder
+  reader() {
     Row({ space: this.folded() ? this.crease.right - this.crease.left : 0 }) {
       if (this.folded()) {
         Column({ space: 14 }) {
@@ -115,7 +123,7 @@ struct PrivacyReader {
       Column() {
         Row({ space: 10 }) {
           Text(this.topic).layoutWeight(1).fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-          VIconButton({ glyph: $r('sys.symbol.xmark'), label: '关闭', tap: () => this.close() })
+          VIconButton({ glyph: $r('sys.symbol.xmark'), label: '关闭', tap: () => { this.showing = false } })
         }.width('100%').padding({ left: VSpace.xl, right: VSpace.sm, top: VSpace.xs, bottom: VSpace.xs })
         Divider().color($r('app.color.line'))
         Scroll() {
@@ -128,6 +136,7 @@ struct PrivacyReader {
           }.padding({ top: 20, bottom: 32, left: 20, right: 20 }).alignItems(HorizontalAlign.Start)
             .width('100%').constraintSize({ maxWidth: this.topic === POLICY ? 720 : 540 })
         }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+          .edgeEffect(VScroll.edge, VScroll.page)
       }.width(this.folded() ? (this.widthVp || this.crease.width) - this.crease.right : '100%')
         .constraintSize({ maxWidth: this.folded() ? '100%' : 720 }).height('100%')
     }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.canvas'))
@@ -135,23 +144,6 @@ struct PrivacyReader {
         const width = parseFloat(String(area.width))
         if (width > 0) this.widthVp = width
       })
-  }
-}
-
-@Component
-export struct PrivacyLinks {
-  @Prop placement: string
-  @State private showing: boolean = false
-  @State private topic: string = POLICY
-
-  private open(topic: string): void {
-    this.topic = topic
-    this.showing = true
-  }
-
-  @Builder
-  reader() {
-    PrivacyReader({ topic: this.topic, close: () => { this.showing = false } })
   }
 
   @Builder
@@ -189,7 +181,10 @@ export struct PrivacyLinks {
         this.accountLink(DELETION)
       }
     }.width('100%').backgroundColor(this.placement === 'account' ? $r('app.color.elevated') : Color.Transparent)
-      .borderRadius(VRadius.panel).alignItems(HorizontalAlign.Start).bindContentCover($$this.showing, this.reader())
+      .borderRadius(VRadius.panel).alignItems(HorizontalAlign.Start)
+      .bindContentCover($$this.showing, this.reader(), {
+        enableSafeArea: true, backgroundColor: $r('app.color.canvas')
+      })
   }
 }
 

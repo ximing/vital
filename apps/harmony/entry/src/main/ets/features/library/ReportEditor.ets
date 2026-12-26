@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
 import { VAction, VSegment } from '../../design/Controls'
 import { common } from '@kit.AbilityKit'
@@ -600,6 +601,7 @@ export struct ReportEditor {
         }, (label: string) => label)
       }
     }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%')
+      .edgeEffect(VScroll.edge, VScroll.nested)
     .scrollBar(BarState.Auto).backgroundColor($r('app.color.field')).borderRadius(VRadius.control)
     if (this.showLink) {
       Row({ space: VSpace.xs }) {
@@ -733,7 +735,7 @@ export struct ReportEditor {
             Review({ reportId: this.reportId, revision: this.revision, go: this.go })
           }.width('100%').alignItems(HorizontalAlign.Start)
           .padding({ left: this.gutter(), right: this.gutter() })
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
         Divider().color($r('app.color.line'))
         Column({ space: VSpace.sm }) {
           this.status()

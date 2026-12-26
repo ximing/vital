@@ -1,3 +1,4 @@
+import { VScroll } from '../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../design/Tokens'
 import { VAction, VIconButton, VSegment } from '../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
@@ -603,6 +604,7 @@ export struct Tasks {
           })
         }.alignItems(VerticalAlign.Top)
       }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+        .edgeEffect(VScroll.edge, VScroll.nested)
     } else if (this.view === 0 && this.route === 'todos') {
       this.groupedTasks()
     } else {
@@ -659,6 +661,7 @@ export struct Tasks {
           VAction({ label: this.quickDayOnly ? '添加时间' : '改为全天', tap: () => this.toggleQuickTime() })
         }
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+        .edgeEffect(VScroll.edge, VScroll.nested)
       DateField({ label: '截止', stamp: this.quickStamp === 'preset' ? '' : this.quickStamp,
         dayOnly: this.quickDayOnly, fallback: this.view === 2 ? this.day : this.today,
         change: (stamp: string) => this.quickStamp = stamp })
@@ -680,6 +683,7 @@ export struct Tasks {
             })
           }
         }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+          .edgeEffect(VScroll.edge, VScroll.nested)
       }
       Scroll() {
         Row({ space: VSpace.xs }) {
@@ -695,6 +699,7 @@ export struct Tasks {
           }
         }
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+        .edgeEffect(VScroll.edge, VScroll.nested)
     }
   }
 
@@ -706,6 +711,7 @@ export struct Tasks {
           this.choices()
         }.width('100%')
       }.width('100%').constraintSize({ maxHeight: '45%' }).enabled(!this.busy)
+        .edgeEffect(VScroll.edge, VScroll.page)
     }
     if (this.creating || this.changingId) {
       Row({ space: VSpace.sm }) {
@@ -751,7 +757,7 @@ export struct Tasks {
               }
             }.width('100%').alignItems(HorizontalAlign.Start)
               .padding({ left: VSpace.lg, right: VSpace.lg, top: VSpace.xs, bottom: VSpace.lg })
-          }.width('100%').height('100%').align(Alignment.Top)
+          }.width('100%').height('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
         }.width('100%').layoutWeight(1).onRefreshing(() => {
           this.refresh().finally(() => { this.pulling = false })
         })

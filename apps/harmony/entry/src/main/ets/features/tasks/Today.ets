@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { abilityAccessCtrl } from '@kit.AbilityKit'
@@ -564,6 +565,7 @@ export struct Today {
           })
         }.alignItems(VerticalAlign.Top)
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+        .edgeEffect(VScroll.edge, VScroll.nested)
     }
   }
 

@@ -1,4 +1,4 @@
-import { UIAbility, Want } from '@kit.AbilityKit'
+import { Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { display, window } from '@kit.ArkUI'
 import { pushService } from '@kit.PushKit'
 import { device } from '../core/Device'
@@ -61,13 +61,28 @@ export default class EntryAbility extends UIAbility {
     if (want.uri) AppStorage.setOrCreate('vital.link', want.uri)
   }
 
+  // Leave layout in ArkUI's safe area. Only surface colors extend under the bars.
+  private async styleStatusBar(mode?: ConfigurationConstant.ColorMode): Promise<void> {
+    const main = this.main
+    if (!main) return
+    const dark = mode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+    try {
+      await main.setWindowSystemBarProperties({
+        statusBarColor: '#00000000',
+        statusBarContentColor: dark ? '#FFFFFFFF' : '#FF000000'
+      })
+    } catch { /* Some window modes manage their own system bars. */ }
+  }
+
+  onConfigurationUpdate(config: Configuration): void {
+    if (config.colorMode !== undefined) this.styleStatusBar(config.colorMode)
+  }
+
   async onWindowStageCreate(stage: window.WindowStage): Promise<void> {
     try {
       this.main = stage.getMainWindowSync()
-      await this.main.setWindowLayoutFullScreen(false)
-    } catch {
-      // Some window modes control their own insets. The page must still be loaded.
-    }
+      await this.styleStatusBar(this.context.config.colorMode)
+    } catch { /* The page can still load without a main window handle. */ }
     try { this.main?.on('keyboardHeightChange', this.keyboardChanged) } catch {}
     try {
       await stage.loadContent('pages/Index')

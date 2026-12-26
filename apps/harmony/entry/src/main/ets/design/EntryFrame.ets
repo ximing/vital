@@ -1,3 +1,4 @@
+import { VScroll } from './Scrolling'
 import { FoldGap } from '../core/Workspace'
 import { VBrand } from './Brand'
 import { VRadius, VSpace, VType } from './Tokens'
@@ -49,6 +50,8 @@ export struct VEntryFrame {
           .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
       }.width('100%').justifyContent(FlexAlign.Center)
     }.width('100%').height('100%').backgroundColor(this.wide() ? $r('app.color.canvas') : $r('app.color.surface'))
+      .edgeEffect(VScroll.edge, VScroll.page)
+      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT])
       .onAreaChange((_: Area, area: Area) => {
         const width = Math.floor(Number(area.width))
         if (width > 0 && this.widthVp !== width) this.widthVp = width

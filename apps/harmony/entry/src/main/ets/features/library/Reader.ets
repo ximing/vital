@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
 import { LengthMetrics } from '@kit.ArkUI'
 import { ReportImage } from './ReportImage'
@@ -253,6 +254,7 @@ export struct ReadingBlock {
         }, (_row: MarkedText[][], rowIndex: number) => rowIndex.toString())
       }.alignItems(HorizontalAlign.Start)
     }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+      .edgeEffect(VScroll.edge, VScroll.nested)
       .borderRadius(VRadius.control).clip(true).scrollBar(BarState.Auto)
       .onAreaChange((_: Area, area: Area) => {
         const width = parseFloat(String(area.width))
@@ -280,6 +282,7 @@ export struct ReadingBlock {
         Scroll() {
           this.words(this.block.parts, false, 'left')
         }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+          .edgeEffect(VScroll.edge, VScroll.nested)
         .padding(VSpace.md).backgroundColor($r('app.color.field')).borderRadius(VRadius.control)
       } else if (this.block.quote) {
         Column() {

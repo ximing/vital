@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { api } from '../../core/Api'
@@ -367,7 +368,7 @@ export struct AssistantPanel {
             }
           }.padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).width('100%').constraintSize({ maxWidth: 760 })
             .alignItems(HorizontalAlign.Start).enabled(!this.phase.saving)
-        }.height('100%').width('100%').align(Alignment.Top)
+        }.height('100%').width('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
       }.layoutWeight(1).width('100%').pullToRefresh(!this.editing && !this.phase.saving)
         .onRefreshing(() => this.load())
     }.width('100%').height('100%')

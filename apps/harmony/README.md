@@ -94,6 +94,9 @@ bash scripts/build.sh
 node scripts/preview.mjs app /tmp/vital-entry.jpg 360x780
 node scripts/preview.mjs login /tmp/vital-login.jpg 280x620 360x780 840x780
 node scripts/preview.mjs privacy /tmp/vital-consent.jpg 360x780
+node scripts/preview.mjs policy /tmp/vital-policy.jpg 280x620 360x780 720x900 840x780 1200x800
+DARK=1 VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs policyFold /tmp/vital-policy-fold.jpg 720x900
+node scripts/preview.mjs support /tmp/vital-support.jpg 360x780 840x780 1200x800
 node scripts/preview.mjs navigation /tmp/vital-nav.jpg 360x780 720x900 1200x800
 node scripts/preview.mjs quickFold /tmp/vital-quick-fold.jpg 720x900
 VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs today /tmp/vital-today-lg.jpg 280x620 720x900
@@ -109,6 +112,8 @@ DARK=1 node scripts/preview.mjs article /tmp/vital-reader.jpg 1024x768
 
 `app` 使用已编译的原入口。`navigation` 在隔离预览工程中依次点击收集、加号、详细编辑、进行中和紧急，输出五帧，包括进入编辑时及切换两组选项后的截图。`navigation` 读取测试副本的状态标记，验证编辑器已接收标题、状态和优先级。`quickFold` 在 720 vp 下模拟竖向折痕坐标。`VITAL_TEXT_SCALE` 在工程副本放大文字和行高，系统字号切换需要另行实测。除 `app` 外，所有预览都在临时副本注入示例数据并隔离实际业务请求。用 `resize` 在同一会话模拟 360 → 840 → 600 → 360 vp。预览只给第一个编辑器实例写入「未保存 · 改走山脊线」，检查四帧应始终看到该标题。窄窗右侧的空白是预览器保留的画布。此项覆盖窗口重排，物理铰链和系统进程重建须在真机单独测试。
 
+`policy` 从首次提示打开政策全文，测量越过上下边界后的滚动偏移，并点击关闭。`policyFold` 在 720 vp 下加上竖向折痕。`support` 从登录页依次打开并关闭联系反馈、注销说明。三个场景只检查页面操作。预览器无法验证真机状态栏的图标和挖孔位置。实际设备的检查步骤见[验收清单](PARITY.md#尚需验收的场景)。
+
 集成测试需要同仓服务端依赖和 PostgreSQL 的 `initdb`、`pg_ctl`。在仓库根目录执行以下命令。若 PostgreSQL 工具不在 PATH 内，可通过 `PG_BIN` 指定目录。
 
 ```bash
@@ -122,7 +127,7 @@ bash apps/harmony/scripts/test-server.sh
 ### 本次验收记录
 
 - Debug 和 Release 构建、HAP 清单、字节码、主入口、权限、通知跳转与手机/平板声明均通过检查。
-- 本轮鸿蒙客户端 166 项测试通过，含 6 项设计规范校验和 3 项预览隔离测试。临时 PostgreSQL 和 Fastify 通过了 67 次进程内请求。此前基线中共享 DTO 120 项、安卓客户端 157 项、服务端 1,184 项测试通过。服务端已有 1 条假期建议用例标记为跳过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
-- DevEco 原生预览检查了登录、今天、任务、日程、阅读、复盘、习惯和账号页。连续调整宽度后保留了未保存标题和任务选择。延迟保存场景显示第二次输入和 v3，冲突场景保留本机输入并显示两个解决选项。
+- 本轮鸿蒙客户端 170 项测试通过，含 9 项设计规范校验和 4 项预览隔离测试。临时 PostgreSQL 和 Fastify 通过了 67 次进程内请求。此前基线中共享 DTO 120 项、安卓客户端 157 项、服务端 1,184 项测试通过。服务端已有 1 条假期建议用例标记为跳过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
+- DevEco 原生预览检查了隐私与支持、登录、今天、任务、日程、阅读、复盘、习惯和账号页。连续调整宽度后保留了未保存标题和任务选择。延迟保存场景显示第二次输入和 v3，冲突场景保留本机输入并显示两个解决选项。
 - 改版前的 [MatePad 真机验收](PARITY.md#平板真机验证)覆盖登录、任务、精力、Markdown 收集转待办、合成日历文件导入、推送登记、单条实发收件与点击任务跳转。
 - 物理折叠和旋转、系统日历真实授权与读取、扫码、相册与上传、通知权限拒绝后恢复、角标和应用市场更新仍需分别验收。外部模型、天气和 Inwit 需要具备相应服务的账号。

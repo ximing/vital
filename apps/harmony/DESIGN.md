@@ -49,6 +49,7 @@
 | [Rows.ets](entry/src/main/ets/design/Rows.ets) | 用 `VMenuRow` 表达可进入的整行设置。头像用 `VAvatar`，无法加载时回退到名字首字符 |
 | [Brand.ets](entry/src/main/ets/design/Brand.ets) | `VBrand` 引用与[共享标志](../../packages/tokens/src/logo.svg)同路径的明暗两份 SVG |
 | [EntryFrame.ets](entry/src/main/ets/design/EntryFrame.ets) | 隐私提示、登录和引导共用入口布局。宽窗口并排展示品牌与表单，折痕优先于宽度断点 |
+| [Scrolling.ets](entry/src/main/ets/design/Scrolling.ets) | 滚动页和列表共用原生回弹效果。独立页面用 `VScroll.page`，嵌套横排、小时格和新建面板用 `VScroll.nested` |
 | [Navigation.ets](entry/src/main/ets/design/Navigation.ets) | 统一底部导航与侧栏图标、选中状态及点击处理。页面栈与会话由 [Index.ets](entry/src/main/ets/pages/Index.ets) 管理 |
 
 新增业务页优先组合现有控件。数据请求、页面跳转和草稿保存在业务组件中，通用控件接收状态与回调。下面的按钮由页面给出禁用条件和提交动作。
@@ -70,12 +71,23 @@ VAction({
 
 文字变大时把标签和统计数字视作一个整体，按组换行。时间列预留至少 44 vp，允许随字宽增长。日程块的高度表示时长，按实际行高决定能显示几行。高度不足 24 vp 的短时段用 12 vp 单行摘要，完整标题可在下方列表、任务详情或通过无障碍描述查看。示例见[放大文字后的双栏](../../docs/screenshots/harmony-typography.jpg)。
 
+## 系统栏与滚动
+
+窗口使用 [ArkUI 组件安全区](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/arkts-develop-apply-immersive-effects/)。用 `expandSafeArea` 延伸背景，标题、正文和点击区域留在安全区内。状态栏透明，图标和时间随应用实际配色使用黑色或白色。不要给页面写死状态栏高度。
+
+隐私政策、联系反馈和注销说明共用[全屏模态页面](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/ts-universal-attributes-modal-transition/)，显式打开 `enableSafeArea`。标题和关闭按钮放在滚动区域外，避免阅读长文时丢失退出入口。
+
+`Scroll` 与 `List` 统一使用[原生边缘反馈](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-container-scrollable-common/)。独立页面即使内容较短也可以回弹。横排筛选、日程时间格和快速新建面板只在内容超过容器时启用，避免抢占外层手势。
+
 ## 更改后的检查
 
 在 `apps/harmony` 运行以下命令。预览在临时工程使用示例数据，输出图片仅用于布局与交互检查。
 
 ```bash
 node --test tests/*.test.mjs
+node scripts/preview.mjs policy /tmp/vital-policy.jpg 280x620 360x780 720x900 840x780 1200x800
+DARK=1 VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs policyFold /tmp/vital-policy-fold.jpg 720x900
+node scripts/preview.mjs support /tmp/vital-support.jpg 360x780 840x780 1200x800
 node scripts/preview.mjs task /tmp/vital-task.jpg 280x620 360x780 840x780 1200x800
 DARK=1 node scripts/preview.mjs task /tmp/vital-dark.jpg 360x780 840x780
 node scripts/preview.mjs navigation /tmp/vital-path.jpg 360x780 720x900 1200x800

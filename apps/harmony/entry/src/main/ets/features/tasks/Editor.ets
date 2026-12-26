@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize, VSegmentMetrics } from '../../design/Tokens'
 import { VAction, VSegment } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
@@ -746,6 +747,7 @@ export struct TaskEditor {
             }
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: VSpace.lg, right: VSpace.lg, top: VSpace.xs, bottom: VSpace.xxl })
         }.layoutWeight(1).width('100%').align(Alignment.Top).enabled(!this.busy)
+          .edgeEffect(VScroll.edge, VScroll.page)
         Divider().strokeWidth(0.5).color($r('app.color.line'))
       } else if (!this.error) {
         LoadingProgress().color($r('app.color.accent')).width(40)

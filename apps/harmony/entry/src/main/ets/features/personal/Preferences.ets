@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { api } from '../../core/Api'
@@ -477,7 +478,7 @@ export struct Preferences {
               }
             }.width('100%').constraintSize({ maxWidth: 660 }).alignItems(HorizontalAlign.Start)
               .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).enabled(!this.phase.saving && !this.refreshing)
-          }.height('100%').width('100%').align(Alignment.Top)
+          }.height('100%').width('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
         }.layoutWeight(1).width('100%').pullToRefresh(!this.phase.saving && !this.phase.loading)
           .onRefreshing(() => this.refresh())
       }

@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment } from '../../design/Controls'
 import { api, origin } from '../../core/Api'
@@ -788,7 +789,7 @@ export struct Routines {
           }.padding({ left: this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg, right: this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg,
               top: VSpace.sm, bottom: VSpace.xxl }).alignItems(HorizontalAlign.Start)
             .width('100%').constraintSize({ maxWidth: this.editing || this.showCatalog || this.route === 'energy' ? 680 : 1040 }).enabled(!this.phase.saving)
-        }.height('100%').width('100%').align(Alignment.Top)
+        }.height('100%').width('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
       }.layoutWeight(1).width('100%').pullToRefresh(!this.editing && !this.phase.saving && !this.showCatalog)
         .onRefreshing(() => this.load())
     }.width('100%').height('100%')

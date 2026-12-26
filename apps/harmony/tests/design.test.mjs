@@ -110,3 +110,45 @@ test('system font scaling is enabled and time blocks only show complete lines', 
     }
   }
 })
+
+test('the system bar contrasts with each window surface at launch and after a theme change', () => {
+  const ability = read('ets/entryability/EntryAbility.ets')
+  assert.doesNotMatch(ability, /setWindowLayoutFullScreen\(/)
+  assert.match(ability, /styleStatusBar\(this\.context\.config\.colorMode\)/)
+  assert.match(ability, /onConfigurationUpdate\([^)]*\)[^}]*styleStatusBar\(config\.colorMode\)/)
+  assert.match(ability, /statusBarColor: '#00000000'/)
+  const match = ability.match(/statusBarContentColor: dark \? '#FF(\w{6})' : '#FF(\w{6})'/)
+  assert.ok(match)
+  for (const [mode, content] of [['dark', match[1]], ['base', match[2]]]) {
+    const palette = { ...colors(mode), bar: '#' + content }
+    for (const surface of ['canvas', 'surface', 'secondarySurface', 'elevated']) {
+      assert.ok(contrast(palette, 'bar', surface) >= 7, mode + ' ' + surface)
+    }
+  }
+  for (const view of ['pages/Index.ets', 'design/EntryFrame.ets', 'design/Navigation.ets']) {
+    assert.match(read('ets/' + view), /\.expandSafeArea\(\[SafeAreaType\.SYSTEM/, view)
+  }
+})
+
+test('full-screen readers inset the header and close action and keep the text scrollable', () => {
+  const reader = read('ets/features/Privacy.ets')
+  assert.match(reader, /bindContentCover\([\s\S]*?enableSafeArea: true,[\s\S]*?backgroundColor: \$r\('app\.color\.canvas'\)/)
+  const close = reader.indexOf("label: '关闭'")
+  assert.ok(close > 0 && close < reader.indexOf('Scroll()'))
+  assert.match(reader, /\.edgeEffect\(VScroll\.edge, VScroll\.page\)/)
+})
+
+test('pages and lists share spring feedback and fitting nested strips yield gestures', () => {
+  const edges = read('ets/design/Scrolling.ets')
+  assert.match(edges, /edge: EdgeEffect = EdgeEffect\.Spring/)
+  assert.match(edges, /page: EdgeEffectOptions = \{ alwaysEnabled: true \}/)
+  assert.match(edges, /nested: EdgeEffectOptions = \{ alwaysEnabled: false \}/)
+  const rootDir = new URL('ets/', root)
+  for (const file of readdirSync(rootDir, { recursive: true }).filter(name => name.endsWith('.ets'))) {
+    const view = read('ets/' + file)
+    const count = expr => Array.from(view.matchAll(expr)).length
+    assert.equal(count(/^\s*(?:Scroll|List)\(/gm), count(/\.edgeEffect\(VScroll\.edge, VScroll\.(?:page|nested)\)/g), file)
+    const strips = count(/scrollable\(ScrollDirection\.Horizontal\)/g)
+    assert.ok(count(/\.edgeEffect\(VScroll\.edge, VScroll\.nested\)/g) >= strips, file)
+  }
+})

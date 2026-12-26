@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { common } from '@kit.AbilityKit'
@@ -96,6 +97,7 @@ export struct TaskNotes {
           }, (name: string) => name)
         }
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
+        .edgeEffect(VScroll.edge, VScroll.nested)
     } else {
       TextInput({ text: this.href, placeholder: 'https://…' }).type(InputType.URL)
         .fontColor($r('app.color.ink')).backgroundColor($r('app.color.field')).height(VSize.field).borderRadius(VRadius.field)

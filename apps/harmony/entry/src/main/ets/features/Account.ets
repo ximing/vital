@@ -1,3 +1,4 @@
+import { VScroll } from '../design/Scrolling'
 import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
 import { VAction, VSegment } from '../design/Controls'
 import { VAvatar, VMenuRow } from '../design/Rows'
@@ -383,6 +384,7 @@ export struct Account {
           .padding({ top: VSpace.sm, bottom: VSpace.xxl, left: VSpace.lg, right: VSpace.lg })
           .alignItems(HorizontalAlign.Start).enabled(!this.busy)
       }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+        .edgeEffect(VScroll.edge, VScroll.page)
     }.height('100%').width('100%').backgroundColor($r('app.color.canvas'))
   }
 }

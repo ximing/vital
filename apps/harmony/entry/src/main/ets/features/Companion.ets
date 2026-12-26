@@ -1,3 +1,4 @@
+import { VScroll } from '../design/Scrolling'
 import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
 import { VMenuRow } from '../design/Rows'
 import { api } from '../core/Api'
@@ -103,5 +104,6 @@ export struct Companion {
       }.width('100%').padding({ left: VSpace.lg, right: VSpace.lg, bottom: VSpace.xxl })
         .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.secondarySurface'))
+      .edgeEffect(VScroll.edge, VScroll.page)
   }
 }

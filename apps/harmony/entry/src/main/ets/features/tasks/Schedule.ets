@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize, VEventText } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment } from '../../design/Controls'
 import { api, ApiError } from '../../core/Api'
@@ -531,6 +532,7 @@ export struct Schedule {
         })
       }
     }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+      .edgeEffect(VScroll.edge, VScroll.nested)
       .initialOffset({ xOffset: this.monthOffset(), yOffset: 0 })
       .onAreaChange((from: Area, to: Area) => {
         if (Number(from.width) !== Number(to.width)) this.revealMonth()
@@ -653,10 +655,12 @@ export struct Schedule {
             })
           }
         }.width(40 + this.days.length * (this.columnWidth() + 1)).height(this.chartHeight)
+          .edgeEffect(VScroll.edge, VScroll.nested)
           .initialOffset({ xOffset: 0, yOffset: Math.floor(this.nowMinute / 60) * HOUR_HEIGHT })
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       }
     }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+      .edgeEffect(VScroll.edge, VScroll.nested)
       .initialOffset({ xOffset: this.initialColumn(), yOffset: 0 })
       .onAppear(() => this.scrollX = this.initialColumn())
       .onDidScroll(() => this.scrollX = this.columns.currentOffset().xOffset)
@@ -778,7 +782,7 @@ export struct Schedule {
           this.agenda()
         }
       }.width('100%').padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSize.denseHit }).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
       .onAreaChange((_: Area, area: Area) => {
         this.chartHeight = Math.max(240, Math.min(760, Number(area.height) - (this.paneWidth < 510 ? 320 : 264)))
       })

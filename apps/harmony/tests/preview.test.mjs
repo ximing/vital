@@ -22,7 +22,7 @@ function fixture(scene, textScale = 1) {
     assert.match(entry, /api\.user = JSON\.parse\(/)
     assert.doesNotMatch(entry, /device\.init\(|this\.restore\(/)
     assert.match(read('core/Api.ets'), /async request\([\s\S]+?return fixtures\[path\.split/)
-    return { entry, controls: read('design/Controls.ets'), login: read('features/Login.ets'),
+    return { entry, privacy: read('features/Privacy.ets'), controls: read('design/Controls.ets'), login: read('features/Login.ets'),
       tokens: read('design/Tokens.ts'), today: read('features/tasks/Today.ets'), editor: read('features/tasks/Editor.ets') }
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -67,4 +67,24 @@ test('the large-type preview scales text and line heights while leaving all vp s
   const omitText = text => text.replace(/export class VType \{[^}]+\}/, '')
   assert.equal(omitText(scaled.tokens), omitText(base.tokens))
   assert.throws(() => fixture('today', 99), /VITAL_TEXT_SCALE/)
+})
+
+test('the reader preview taps real controls without consenting, sending mail or persisting a session', () => {
+  for (const screen of ['policy', 'policyFold']) {
+    const { entry, privacy } = fixture(screen)
+    assert.match(entry, /this\.state = 'privacy'/)
+    assert.equal(entry.includes('new FoldGap(354, 12, 720)'), screen === 'policyFold')
+    const taps = Array.from(privacy.matchAll(/sendEventByKey\('([^']+)'/g), match => match[1]).sort()
+    assert.deepEqual(taps, ['preview-policy-close', 'preview-policy-open'])
+    assert.match(privacy, /VITAL_EDGE:top/)
+    assert.match(privacy, /VITAL_EDGE:bottom/)
+    assert.match(privacy, /VITAL_SAMPLE:closed/)
+    assert.doesNotMatch(entry, /acceptPrivacy|\.accept\(|\.compose\(|\.consent\(/)
+  }
+  const support = fixture('support')
+  assert.match(support.entry, /this\.state = 'login'/)
+  assert.deepEqual(Array.from(support.privacy.matchAll(/sendEventByKey\('([^']+)'/g), match => match[1]),
+    ['preview-link-联系反馈', 'preview-close', 'preview-link-注销账号', 'preview-close'])
+  const shipped = readFileSync(new URL('features/Privacy.ets', production), 'utf8')
+  assert.doesNotMatch(shipped, /preview-policy-|sendEventByKey|VITAL_EDGE|VITAL_SAMPLE/)
 })

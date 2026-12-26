@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
 import { VAction, VSegment } from '../../design/Controls'
 import { api } from '../../core/Api'
@@ -155,7 +156,7 @@ export struct SearchPanel {
             }
           }.width('100%').justifyContent(FlexAlign.Center).padding({ top: VSpace.sm, bottom: VSpace.md })
         }
-      }.layoutWeight(1).width('100%')
+      }.layoutWeight(1).width('100%').edgeEffect(VScroll.edge, VScroll.page)
     }.width('100%').height(this.kind ? 260 : '100%')
     .padding(this.kind ? 0 : this.paneWidth < 320 ? VSpace.sm : VSpace.lg)
   }

@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
@@ -311,6 +312,7 @@ export struct Article {
             }, (tag: Obj) => str(tag, 'id') + str(tag, 'name'))
           }
         }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
+          .edgeEffect(VScroll.edge, VScroll.nested)
       }
       if (this.similar.length) {
         RelatedTasks({ rows: this.similar, close: () => { this.similar = [] },
@@ -375,7 +377,7 @@ export struct Article {
           ListItem() {
             Row().width('100%').height(VSpace.xxl)
           }
-        }.layoutWeight(1).width('100%')
+        }.layoutWeight(1).width('100%').edgeEffect(VScroll.edge, VScroll.page)
         Divider().color($r('app.color.line'))
         this.footer()
       } else if (!this.error) {

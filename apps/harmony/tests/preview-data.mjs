@@ -24,10 +24,95 @@ function stressText(base, scale) {
   }
 }
 
+// Exercise both account support covers without clicking a mail or copy action.
+function supportFlow(base) {
+  const file = join(base, 'features/Privacy.ets')
+  const source = readFileSync(file, 'utf8')
+    .replace("tap: () => { this.showing = false } })", "tap: () => { this.showing = false } }).id('preview-close')")
+    .replace('Color.Transparent).accessibilityText(label).onClick(() => this.open(label))',
+      "Color.Transparent).id('preview-link-' + label).accessibilityText(label).onClick(() => this.open(label))")
+    .replace('export struct PrivacyLinks {', `export struct PrivacyLinks {
+  aboutToAppear(): void {
+    setTimeout(() => { sendEventByKey('preview-link-联系反馈', 10, '') }, 1000)
+    setTimeout(() => {
+      if (this.showing && this.topic === FEEDBACK) console.info('VITAL_SAMPLE:feedback')
+    }, 1950)
+    setTimeout(() => { sendEventByKey('preview-close', 10, '') }, 2950)
+    setTimeout(() => { if (!this.showing) console.info('VITAL_SAMPLE:back') }, 3800)
+    setTimeout(() => { sendEventByKey('preview-link-注销账号', 10, '') }, 4800)
+    setTimeout(() => {
+      if (this.showing && this.topic === DELETION) console.info('VITAL_SAMPLE:deletion')
+    }, 5700)
+    setTimeout(() => { sendEventByKey('preview-close', 10, '') }, 6700)
+    setTimeout(() => { if (!this.showing) console.info('VITAL_SAMPLE:closed') }, 7650)
+  }`)
+  assert.ok(source.includes(".id('preview-link-'") && source.includes(".id('preview-close')") &&
+    source.includes('VITAL_SAMPLE:deletion'))
+  writeFileSync(file, source)
+}
+
+// Exercise the real full-screen cover in Previewer. The temporary Scroller
+// also verifies the view goes beyond each edge and returns to that edge.
+function policyFlow(base) {
+  const privacy = join(base, 'features/Privacy.ets')
+  const content = readFileSync(privacy, 'utf8')
+    .replace("tap: () => { this.showing = false } })", "tap: () => { this.showing = false } }).id('preview-policy-close')")
+    .replace(".accessibilityText('查看完整隐私政策')", ".id('preview-policy-open').accessibilityText('查看完整隐私政策')")
+    .replace('export struct PrivacyLinks {', `export struct PrivacyLinks {
+  aboutToAppear(): void {
+    setTimeout(() => { if (!this.showing && this.placement === 'gate') console.info('VITAL_SAMPLE:gate') }, 600)
+    setTimeout(() => { sendEventByKey('preview-policy-open', 10, '') }, 1850)
+    setTimeout(() => { if (!this.showing) console.info('VITAL_SAMPLE:closed') }, 9000)
+  }`)
+    .replace('        Scroll() {', '        Scroll(this.probe) {')
+    .replace('.edgeEffect(VScroll.edge, VScroll.page)', `.edgeEffect(VScroll.edge, VScroll.page)
+          .onDidScroll(() => {
+            const y = this.probe.currentOffset().yOffset
+            this.low = Math.min(this.low, y)
+            this.high = Math.max(this.high, y)
+          })`)
+    .replace('  private open(topic: string): void {', `  private open(topic: string): void {
+    this.sampleReader()`)
+    .replace('  private folded(): boolean {', `
+  private probe: Scroller = new Scroller()
+  private low: number = 0
+  private high: number = 0
+  private bottom: number = 0
+  private overshoot(y: number): void {
+    this.probe.scrollTo({ xOffset: 0, yOffset: y, animation: { duration: 350, canOverScroll: true } })
+  }
+  private sampleReader(): void {
+    setTimeout(() => { if (this.topic === POLICY) console.info('VITAL_SAMPLE:policy') }, 800)
+    setTimeout(() => this.overshoot(-100), 1500)
+    setTimeout(() => {
+      const y = this.probe.currentOffset().yOffset
+      console.info('VITAL_EDGE top ' + this.low + ' -> ' + y)
+      if (this.low < -1 && Math.abs(y) < 1) console.info('VITAL_EDGE:top')
+      this.probe.scrollTo({ xOffset: 0, yOffset: 100000, animation: false })
+    }, 3200)
+    setTimeout(() => {
+      this.bottom = this.probe.currentOffset().yOffset
+      if (this.bottom > 1 && this.probe.isAtEnd()) console.info('VITAL_SAMPLE:end')
+    }, 3740)
+    setTimeout(() => this.overshoot(this.bottom + 100), 4550)
+    setTimeout(() => {
+      const y = this.probe.currentOffset().yOffset
+      console.info('VITAL_EDGE bottom ' + this.high + ' -> ' + y + ' expected ' + this.bottom)
+      if (this.high > this.bottom + 1 && Math.abs(y - this.bottom) < 1) console.info('VITAL_EDGE:bottom')
+      sendEventByKey('preview-policy-close', 10, '')
+    }, 6120)
+  }
+  private folded(): boolean {`)
+  for (const marker of ['preview-policy-open', 'preview-policy-close', 'Scroll(this.probe)', 'this.high =', 'VITAL_SAMPLE:closed', 'VITAL_EDGE:bottom']) {
+    assert.ok(content.includes(marker), marker)
+  }
+  writeFileSync(privacy, content)
+}
+
 export function seed(root, screen, textScale = 1) {
   const base = join(root, 'entry/src/main/ets')
   const routes = {
-    navigation: ['today'], quickFold: ['inbox'], autosave: ['todos', 'task'], conflict: ['todos', 'task'],
+    support: ['today'], policy: ['today'], policyFold: ['today'], navigation: ['today'], quickFold: ['inbox'], autosave: ['todos', 'task'], conflict: ['todos', 'task'],
     fold: ['todos', 'task'], resize: ['todos', 'task'], quick: ['inbox'], weekly: ['reports'], reports: ['reports'], notes: ['todos', 'task'],
     energy: ['me', 'energy'], threads: ['me', 'threads'], memory: ['me', 'memory'], today: ['today'], todos: ['todos'], schedule: ['schedule'], me: ['me'], inbox: ['inbox'],
     article: ['inbox', 'article'], task: ['todos', 'task'], report: ['reports', 'report'],
@@ -112,6 +197,14 @@ export function seed(root, screen, textScale = 1) {
     setTimeout(() => { this.quickText = '明早九点去取胶卷'; this.quick() }, 700)`)
     assert.ok(page.includes("this.quickText = '明早九点去取胶卷'; this.quick()"))
   }
+  if (screen === 'support') {
+    page = page.replace("this.state = 'ready'", "this.state = 'login'")
+    supportFlow(base)
+  }
+  if (screen === 'policy' || screen === 'policyFold') {
+    page = page.replace("this.state = 'ready'", "this.state = 'privacy'")
+    policyFlow(base)
+  }
   if (['welcome', 'login', 'privacy', 'signup'].includes(screen)) {
     page = page.replace("this.state = 'ready'", "this.state = '" + (screen === 'signup' ? 'login' : screen) + "'")
     if (screen === 'signup') {
@@ -127,7 +220,7 @@ export function seed(root, screen, textScale = 1) {
     assert.ok(preview.includes('private mode: number = 2'))
     writeFileSync(reportFile, preview)
   }
-  if (screen === 'fold' || screen === 'quickFold') {
+  if (['fold', 'quickFold', 'policyFold'].includes(screen)) {
     page = page.replace('    this.seq = 2', `    this.seq = 2
     AppStorage.setOrCreate('vital.crease', new FoldGap(354, 12, 720))`)
     assert.ok(page.includes("AppStorage.setOrCreate('vital.crease', new FoldGap(354, 12, 720))"))
@@ -179,8 +272,8 @@ export function seed(root, screen, textScale = 1) {
     // Change the actual width of the workspace in one live ArkUI session. A new editor
     // would read the original title, since the fixture only edits the first instance.
     page = page.replace('struct Index {', 'struct Index {\n  @State private previewWidth: number = 360')
-      .replace("}.width('100%').height('100%').backgroundColor($r('app.color.canvas'))\n      .bindSheet",
-        "}.width(this.previewWidth).height('100%').backgroundColor($r('app.color.canvas'))\n      .bindSheet")
+      .replace("}.width('100%').height('100%').backgroundColor($r('app.color.canvas'))\n      .expandSafeArea",
+        "}.width(this.previewWidth).height('100%').backgroundColor($r('app.color.canvas'))\n      .expandSafeArea")
       .replace("    this.seq = 2", `    this.seq = 2
     setTimeout(() => { this.previewWidth = 840 }, 2900)
     setTimeout(() => { this.previewWidth = 600 }, 5400)

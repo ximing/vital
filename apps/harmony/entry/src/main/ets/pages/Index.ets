@@ -1,3 +1,4 @@
+import { VScroll } from '../design/Scrolling'
 import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
 import { VAction, VIconButton } from '../design/Controls'
 import { VBrand } from '../design/Brand'
@@ -358,7 +359,7 @@ struct Index {
           }.width(this.layout.side).padding(VSpace.lg).alignItems(HorizontalAlign.Start)
         }
       }.width('100%')
-    }.width('100%').scrollBar(BarState.Off)
+    }.width('100%').scrollBar(BarState.Off).edgeEffect(VScroll.edge, VScroll.nested)
   }
 
   @Builder
@@ -436,6 +437,7 @@ struct Index {
         page.key === this.stack[Math.max(0, this.stack.length - 2)].key ? this.layout.gap : 0 })
       .visibility(this.layout.widthFor(this.stack, page) > 0 ? Visibility.Visible : Visibility.None)
       .backgroundColor(page.key === this.stack[0].key ? $r('app.color.canvas') : $r('app.color.surface'))
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
   @Builder
@@ -490,6 +492,7 @@ struct Index {
         }.padding(22).width('100%').height('100%').justifyContent(FlexAlign.Center)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT])
       .bindSheet($$this.quickOpen, this.quickComposer(), {
         height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
         // Center sheets on API 20–22 clamp FIT_CONTENT to at least 320 vp.

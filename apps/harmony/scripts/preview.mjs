@@ -12,6 +12,13 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const ide = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
 const binary = join(ide, 'sdk/default/openharmony/previewer/common/bin/Previewer')
 const [screen = 'app', output = 'preview.jpg', ...sizes] = process.argv.slice(2)
+const policySteps = ['gate', 'policy', 'end', 'closed']
+const flows = new Map([
+  ['resize', ['outer', 'inner', 'split', 'outer-again']],
+  ['navigation', ['today', 'inbox', 'quick', 'edit', 'selection']],
+  ['policy', policySteps], ['policyFold', policySteps],
+  ['support', ['feedback', 'back', 'deletion', 'closed']]
+])
 const textScale = Number(process.env.VITAL_TEXT_SCALE || 1)
 assert.ok([1, 1.15, 1.3].includes(textScale), 'Supported preview text scales are 1, 1.15, 1.3')
 assert.ok(screen !== 'app' || textScale === 1, 'Text stress tests require an isolated fixture')
@@ -78,12 +85,12 @@ async function frame(base, vp, height, file) {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
     if (!image) throw new Error('No frame received. See ' + folder)
-    if (screen === 'resize' || screen === 'navigation') {
+    const steps = flows.get(screen)
+    if (steps) {
       if (screen === 'resize') assert.equal(vp, 840)
       let last
-      const steps = screen === 'resize' ? ['outer', 'inner', 'split', 'outer-again'] : ['today', 'inbox', 'quick', 'edit', 'selection']
       for (const step of steps) {
-        if (screen === 'navigation') {
+        if (screen !== 'resize') {
           // Startup may send an empty frame before ArkUI mounts. Only capture a
           // screen after the isolated view confirms the route or edited values.
           const marker = 'VITAL_SAMPLE:' + step
@@ -104,11 +111,21 @@ async function frame(base, vp, height, file) {
         console.log('Saved', dest)
         last = image
       }
+      if (steps === policySteps) {
+        const log = read(logPath)
+        for (const edge of ['top', 'bottom']) {
+          assert.ok(log.includes('VITAL_EDGE:' + edge), 'Missing ' + edge + ' bounce in ' + logPath)
+        }
+        console.log('Verified top and bottom bounce', vp, height)
+      }
     } else {
       await new Promise(resolve => setTimeout(resolve, ['conflict', 'autosave'].includes(screen) ? 3650 : 2150))
       writeFileSync(file, image)
       console.log('Saved', file, vp, height)
     }
+    // A component can occupy space without rendering or receiving input.
+    const lost = read(logPath).match(/View [^\r\n]+ is already in process of destruction/)
+    if (lost) throw new Error(lost[0] + ' in ' + logPath)
   } finally {
     done = true
     socket?.close()

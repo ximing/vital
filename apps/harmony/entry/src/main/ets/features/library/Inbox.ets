@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
 import { VAction, VSegment, VIconButton } from '../../design/Controls'
 import { common } from '@kit.AbilityKit'
@@ -285,7 +286,7 @@ export struct Inbox {
               }
             }.width('100%').padding({ top: VSpace.lg, left: VSpace.lg, right: VSpace.lg, bottom: this.paneWidth < 600 ? VSpace.lg : VSpace.xl })
           }
-        }.width('100%').height('100%')
+        }.width('100%').height('100%').edgeEffect(VScroll.edge, VScroll.page)
       }.layoutWeight(1).width('100%').onRefreshing(() => this.refresh())
     }.width('100%').height('100%').padding({ left: this.paneWidth >= 530 ? VSpace.lg : VSpace.sm,
       right: this.paneWidth >= 530 ? VSpace.lg : VSpace.sm, top: VSpace.xs })
@@ -444,7 +445,7 @@ export struct Capture {
             Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger'))
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: VSpace.lg })
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
       Divider().color($r('app.color.line'))
       Row({ space: VSpace.sm }) {
         VAction({ label: '取消', mode: 'plain', disabled: this.busy, tap: () => this.back() })

@@ -1,3 +1,4 @@
+import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
 import { VAction, VSegment, VIconButton } from '../../design/Controls'
 import { api } from '../../core/Api'
@@ -312,7 +313,7 @@ export struct Reports {
         }
       }.width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start)
       .padding({ top: VSpace.xs, bottom: this.paneWidth < 600 ? VSpace.lg : VSpace.xxl })
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
     .scrollBar(this.paneWidth < 304 ? BarState.Off : BarState.Auto)
   }
 

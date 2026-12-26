@@ -1,3 +1,4 @@
+import { VScroll } from './Scrolling'
 import { bottomTabs, tabs, titles } from '../core/Workspace'
 import { VBrand } from './Brand'
 import { VRadius, VSize, VSpace, VType } from './Tokens'
@@ -61,7 +62,9 @@ export struct VNavigation {
           }, (route: string) => route)
         }.width('100%').padding({ left: VSpace.md, right: VSpace.md, bottom: VSpace.lg })
       }.height('100%').width(this.rail).align(Alignment.Top).backgroundColor($r('app.color.secondarySurface'))
+        .edgeEffect(VScroll.edge, VScroll.page)
         .scrollBar(BarState.Auto)
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     } else {
       Column() {
         Divider().strokeWidth(0.5).color($r('app.color.line'))
@@ -74,6 +77,7 @@ export struct VNavigation {
           this.strip(bottomTabs, 0)
         }
       }.width('100%').backgroundColor($r('app.color.surface'))
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
   }
 }
