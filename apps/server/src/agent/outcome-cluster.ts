@@ -9,6 +9,7 @@ import { recordAgentAction } from './action-ledger.js';
 import { resolveClusterTarget } from './cluster.js';
 import { executionResult, skipExecution } from './executions.service.js';
 import { loadAgentMemory, runWithCritic } from './harness.js';
+import { claimFreshMaterial, materialFingerprint, modelConfigured } from './material-fingerprint.js';
 import { enqueueOutcomeRefresh } from './jobs.js';
 import { withAgentJobEffects } from './job-runtime.js';
 import { finishUnchangedSchedule, iso } from './processor-shared.js';
@@ -124,11 +125,25 @@ export async function processOutcomeCluster(
     return 'done';
   }
 
-  executionResult({ inputSummary: `仅当前用户：${String(unassigned.length)} 项未归属任务` });
   const existing = await db
     .select({ id: outcomes.id, name: outcomes.name })
     .from(outcomes)
     .where(and(eq(outcomes.userId, user.id), eq(outcomes.status, 'open')));
+  const fingerprint = materialFingerprint({
+    tasks: [...unassigned]
+      .map((task) => ({ id: task.id, title: task.title, dueAt: task.dueAt?.toISOString() ?? null }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    outcomes: [...existing]
+      .map((row) => ({ id: row.id, name: row.name }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  });
+  if (!(await modelConfigured(user.id, 'agent.cluster'))) return 'skipped:no-llm';
+  if (!(await claimFreshMaterial(user.id, 'outcome.cluster', fingerprint, now))) {
+    skipExecution('UNCHANGED_INPUT');
+    await finishUnchangedSchedule(job, user.id, 'outcome.cluster', now);
+    return 'done';
+  }
+  executionResult({ inputSummary: `仅当前用户：${String(unassigned.length)} 项未归属任务` });
   const memory = await loadAgentMemory(user.id, 'cluster');
   const suggestedGroups = await suggestClusterGroups(user.id, unassigned);
   const prompt = buildClusterPrompt({

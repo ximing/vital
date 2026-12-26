@@ -8,6 +8,7 @@ import {
   agentMemory,
   agentMemoryFeedback,
   agentMemoryHistory,
+  agentMaterialFingerprints,
   agentMemoryMaintenance,
   agentChatBudgets,
   agentChatConversations,
@@ -109,6 +110,7 @@ export async function resetDb(): Promise<void> {
     await db.delete(agentMemoryFeedback);
     await db.delete(agentMemoryHistory);
     await db.delete(agentMemoryMaintenance);
+    await db.delete(agentMaterialFingerprints);
     await db.delete(agentEditFeedback);
     await db.delete(agentEditEvents);
     await db.delete(agentJobs);

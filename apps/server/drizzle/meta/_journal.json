@@ -484,6 +484,13 @@
       "when": 1792512000000,
       "tag": "0068_harmony_push",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1792598400000,
+      "tag": "0069_material_fingerprint",
+      "breakpoints": true
     }
   ]
 }

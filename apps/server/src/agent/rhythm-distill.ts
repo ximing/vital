@@ -16,6 +16,7 @@ import {
 import { logger } from '../utils/logger.js';
 import { DeferredAgentJobError, LostAgentJobLeaseError, withAgentJobEffects } from './job-runtime.js';
 import { runProposalPass } from './harness.js';
+import { claimFreshMaterial, materialFingerprint, modelConfigured } from './material-fingerprint.js';
 import { indexMemory, trackIndexJob } from '../retrieval/pipeline.js';
 import {
   acceptRhythmEntries,
@@ -120,6 +121,19 @@ export async function runRhythmDistill(user: User, job: AgentJobRow, now: Date):
     const suppressed = suppressedFacets(sample.drops);
     const prompt = buildRhythmPrompt(facts, suppressed);
     if (!prompt) return 'skipped';
+    if (!(await modelConfigured(user.id, 'agent.distill'))) return 'no-model';
+    const fingerprint = materialFingerprint({
+      sampleCount: facts.sampleCount,
+      spanDays: facts.spanDays,
+      hourCounts: facts.hourCounts,
+      weekdayCounts: facts.weekdayCounts,
+      peak: facts.peak,
+      lowWeekday: facts.lowWeekday,
+      avgEstimateMinutes: facts.avgEstimateMinutes,
+      deferTheme: facts.deferTheme,
+      suppressed: [...suppressed].sort(),
+    });
+    if (!(await claimFreshMaterial(user.id, 'rhythm', fingerprint, now))) return 'skipped';
     const result = await runProposalPass<SubmitRhythmArgs>({
       user,
       capability: 'agent.distill',

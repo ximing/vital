@@ -24,6 +24,7 @@ export * from './schema/api-tokens.js';
 export * from './schema/agent-budget.js';
 export * from './schema/agent-chat.js';
 export * from './schema/agent-scheduling.js';
+export * from './schema/agent-material.js';
 export * from './schema/agent-memory-history.js';
 export * from './schema/agent-edit-events.js';
 export * from './schema/today-layouts.js';

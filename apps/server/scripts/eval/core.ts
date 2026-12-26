@@ -10,6 +10,7 @@ import {
   agentChatConversations,
   agentChatMessages,
   agentChatPreviews,
+  agentMaterialFingerprints,
   agentMemory,
   agentUsage,
   continuityContractRevisions,
@@ -127,6 +128,7 @@ export async function buildSnapshot(opts: { tamper?: boolean } = {}): Promise<Ag
   await db.delete(userInwitConfig).where(eq(userInwitConfig.userId, FIXTURE_USER_ID));
   await db.delete(inboxExtractJobs).where(eq(inboxExtractJobs.userId, FIXTURE_USER_ID));
   await db.delete(todayLayouts).where(eq(todayLayouts.userId, FIXTURE_USER_ID));
+  await db.delete(agentMaterialFingerprints).where(eq(agentMaterialFingerprints.userId, FIXTURE_USER_ID));
   await db.delete(oidcIdentities).where(eq(oidcIdentities.userId, FIXTURE_USER_ID));
   await db.delete(users).where(eq(users.id, FIXTURE_USER_ID));
   await seedFixture(db, opts);

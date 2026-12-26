@@ -10,11 +10,12 @@ import {
   type TodayLayoutFacts,
 } from '@vital/dto';
 import { getDb } from '../db/index.js';
-import { habits, todayLayouts, users, type User } from '../db/schema.js';
+import { agentMemory, habits, todayLayouts, users, type User } from '../db/schema.js';
 import { isOverdue } from '../outcomes/rule-engine.js';
 import { listTasks } from '../tasks/tasks.read.js';
-import { executionResult } from './executions.service.js';
+import { executionResult, skipExecution } from './executions.service.js';
 import { loadAgentMemory, runProposalPass } from './harness.js';
+import { claimFreshMaterial, materialFingerprint, modelConfigured } from './material-fingerprint.js';
 import { enqueueTodayLayout } from './jobs.js';
 import { loadRhythmProfileSafe } from './rhythm-distill.js';
 import { orderModulesForRhythm, rhythmPromptLine } from './rhythm-profile.js';
@@ -134,10 +135,51 @@ export async function saveTodayLayoutContext(userId: string, context: TodayLayou
   );
 }
 
+/** Clock and quiet hours stay out. Those only reorder modules locally. */
+export function todayLayoutMaterial(
+  facts: TodayLayoutFacts,
+  memory: { id: string; content: string; scope: readonly string[] }[],
+  rhythm: string,
+) {
+  const byText = (a: string, b: string) => a.localeCompare(b, 'zh');
+  return {
+    timezone: facts.timezone,
+    openTasks: [...facts.openTasks].sort(
+      (a, b) => byText(a.title, b.title) || byText(a.due ?? '', b.due ?? ''),
+    ),
+    upcoming: [...facts.upcoming].sort(
+      (a, b) => byText(a.title, b.title) || byText(a.when, b.when),
+    ),
+    holidayName: facts.holidayName,
+    holidayDate: facts.holidayDate,
+    weather: facts.weather,
+    recommendations: [...facts.recommendations].sort(byText),
+    habits: [...facts.habits].sort(byText),
+    memory: [...memory]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((row) => ({ id: row.id, content: row.content, scope: [...row.scope].sort() })),
+    rhythm,
+  };
+}
+
 export async function processTodayLayout(user: User, now: Date): Promise<'done'> {
   const facts = await loadFacts(user, now);
   const profile = await loadRhythmProfileSafe(user.id);
   const rhythm = rhythmPromptLine(profile);
+  const memoryRows = await getDb()
+    .select({ id: agentMemory.id, content: agentMemory.content, scope: agentMemory.scope })
+    .from(agentMemory)
+    .where(eq(agentMemory.userId, user.id));
+  const fingerprint = materialFingerprint(todayLayoutMaterial(facts, memoryRows, rhythm ?? ''));
+  if (!(await modelConfigured(user.id, 'default'))) {
+    executionResult({ resultSummary: '没有可用模型，沿用现有排布', inputSummary: '今天页模块' });
+    return 'done';
+  }
+  if (!(await claimFreshMaterial(user.id, 'today.layout', fingerprint, now))) {
+    skipExecution('UNCHANGED_INPUT');
+    executionResult({ resultSummary: '材料未变，沿用现有排布', inputSummary: '今天页模块' });
+    return 'done';
+  }
   const memory = await loadAgentMemory(user.id, 'all', facts.openTasks.map((task) => task.title).join(' '));
   const result = await runProposalPass({
     user,

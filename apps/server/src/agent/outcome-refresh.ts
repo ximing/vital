@@ -20,6 +20,7 @@ import { isOverdue } from '../outcomes/rule-engine.js';
 import { recordAgentAction, retireOlderPending } from './action-ledger.js';
 import { executionResult, skipExecution } from './executions.service.js';
 import { loadAgentMemory, runWithCritic } from './harness.js';
+import { claimFreshMaterial, materialFingerprint, modelConfigured } from './material-fingerprint.js';
 import { withAgentJobEffects } from './job-runtime.js';
 import { iso } from './processor-shared.js';
 import type { AgentJobResult } from './processors.js';
@@ -169,6 +170,60 @@ export async function processOutcomeRefresh(
   }
   if (!(await realTaskChangedSinceWording(user.id, outcomeId, outcome.agentUpdatedAt))) {
     await settleQuietRefresh(job, user.id, outcomeId, now, milestone.total);
+    skipExecution('UNCHANGED_INPUT');
+    return 'done';
+  }
+  const headlineMaterial = {
+    name: outcome.name,
+    headline: outcome.agentHeadline,
+    suggestion: outcome.agentSuggestion,
+    completedLast7d: doneRow?.n ?? 0,
+    milestone,
+    openTasks: openTasks
+      .map((task) => ({
+        title: task.title,
+        dueAt: task.dueAt?.toISOString() ?? null,
+        estimateMinutes: task.estimateMinutes,
+        overdue: isOverdue(task.dueAt, task.isAllDay, now, user.timezone),
+      }))
+      .sort((a, b) => a.title.localeCompare(b.title, 'zh') || (a.dueAt ?? '').localeCompare(b.dueAt ?? '')),
+    linkedHabits: [...linkedHabits]
+      .map((habit) => ({
+        id: habit.id,
+        name: habit.name,
+        kind: habit.kind,
+        daysDoneLast7d: habit.daysDoneLast7d,
+        todayDone: habit.todayDone,
+        todayTarget: habit.todayTarget,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    unlinkedHabits: [...unlinkedHabits]
+      .map((habit) => ({
+        id: habit.id,
+        name: habit.name,
+        kind: habit.kind,
+        daysDoneLast7d: habit.daysDoneLast7d,
+        todayDone: habit.todayDone,
+        todayTarget: habit.todayTarget,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  };
+  if (!(await modelConfigured(user.id, 'agent.headline'))) {
+    await withAgentJobEffects(job, async (tx) => {
+      await tx
+        .update(outcomes)
+        .set({ agentState: 'idle' })
+        .where(and(eq(outcomes.userId, user.id), eq(outcomes.id, outcomeId), eq(outcomes.agentState, 'pending')));
+    });
+    return 'skipped:no-llm';
+  }
+  if (!(await claimFreshMaterial(user.id, 'outcome.headline', materialFingerprint(headlineMaterial), now, outcomeId))) {
+    await withAgentJobEffects(job, async (tx) => {
+      await tx
+        .update(outcomes)
+        .set({ agentState: 'idle', agentUpdatedAt: now, updatedAt: now })
+        .where(and(eq(outcomes.userId, user.id), eq(outcomes.id, outcomeId)));
+    });
     skipExecution('UNCHANGED_INPUT');
     return 'done';
   }
