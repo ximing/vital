@@ -1,12 +1,15 @@
+import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
+import { VAction, VSegment } from '../../design/Controls'
 import { api } from '../../core/Api'
 import { Obj, obj, rows, str } from '../../core/Json'
-import { Chip, ChoiceStrip, Issue } from './Controls'
+import { Issue } from './Controls'
 import { captureSource, periodNames, periods, searchPage } from './Model'
 
 const filters: string[] = ['', 'task', 'inbox', 'report']
 
 @Component
 export struct SearchPanel {
+  @Prop paneWidth: number = 360
   @Prop selectedId: string = ''
   @Prop kind: string = ''
   @Prop @Watch('refresh') revision: number = 0
@@ -88,49 +91,72 @@ export struct SearchPanel {
     return obj(hit, str(hit, 'type'))
   }
 
+  private icon(kind: string): Resource {
+    if (kind === 'task') return $r('sys.symbol.checkmark_square')
+    return kind === 'inbox' ? $r('sys.symbol.bookmark') : $r('sys.symbol.book')
+  }
+
+  @Builder
+  private result(hit: Obj) {
+    Column() {
+      Row({ space: VSpace.md }) {
+        SymbolGlyph(this.icon(str(hit, 'type'))).fontSize(VSize.icon).fontColor([$r('app.color.deep')])
+        Column({ space: VSpace.xs }) {
+          Text(str(this.item(hit), 'title')).fontSize(VType.body).lineHeight('22fp')
+            .fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.describe(hit)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        SymbolGlyph(this.kind ? $r('sys.symbol.plus') : $r('sys.symbol.chevron_right'))
+          .fontSize(this.kind ? VSize.icon : VType.caption).fontColor([$r('app.color.subtle')])
+      }.width('100%').constraintSize({ minHeight: VSize.hit })
+      .padding({ left: VSpace.sm, right: VSpace.sm, top: VSpace.md, bottom: VSpace.md })
+      .backgroundColor(this.selectedId === str(this.item(hit), 'id') ? $r('app.color.selected') : Color.Transparent)
+      .borderRadius(VRadius.control)
+      Divider().color($r('app.color.line'))
+    }.width('100%')
+  }
+
   build() {
-    Column({ space: 10 }) {
-      Search({ value: this.query, placeholder: this.kind ? '搜索要插入的' + this.label(this.kind) : '搜索待办、收集箱和复盘' })
-        .textFont({ size: 16 }).fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated'))
-        .maxLength(200).height(48).searchButton('搜索', { fontColor: $r('app.color.accent'), fontSize: 15 })
+    Column({ space: VSpace.sm }) {
+      Search({ value: this.query, placeholder: this.kind ? '搜索要插入的' + this.label(this.kind) :
+        this.filter ? '搜索' + this.label(filters[this.filter]) : '搜索待办、收集和复盘' })
+        .textFont({ size: VType.body }).fontColor($r('app.color.ink')).backgroundColor($r('app.color.field'))
+        .placeholderColor($r('app.color.subtle')).borderRadius(VRadius.field)
+        .maxLength(200).height(VSize.field).searchButton('搜索', { fontColor: $r('app.color.deep'), fontSize: VType.label })
         .onChange((value: string) => this.edit(value, false)).onSubmit((value: string) => this.edit(value, true))
       if (!this.kind) {
-        ChoiceStrip({ labels: ['全部', '待办', '收集', '复盘'], selected: this.filter,
+        VSegment({ labels: ['全部', '待办', '收集', '复盘'], selected: this.filter,
           select: (index: number) => this.select(index) })
       }
-      if (!this.query.trim() && !this.kind) {
-        Text('输入关键词查找' + (this.filter ? this.label(filters[this.filter]) : '待办、收集箱和复盘'))
-          .fontColor($r('app.color.muted')).fontSize(14).margin({ top: 16 })
-      } else if (!this.query.trim() && this.kind) {
-        Text('输入关键词，点按结果插入当前位置').fontColor($r('app.color.muted')).fontSize(14)
+      if (!this.query.trim()) {
+        Text(this.kind ? '输入关键词，点按结果插入当前位置' : '输入关键词后会自动搜索')
+          .fontColor($r('app.color.subtle')).fontSize(VType.control).margin({ top: VSpace.md })
       }
       if (this.error) {
         Issue({ message: this.error, retry: () => this.load(this.cursor !== '') })
       }
       if (!this.busy && !this.error && this.found.length === 0 && this.query.trim()) {
-        Text('没有找到相关内容').fontSize(15).fontColor($r('app.color.muted')).margin({ top: 16 })
+        Text('没有找到相关内容').fontSize(VType.label).fontColor($r('app.color.muted')).margin({ top: VSpace.lg })
       }
-      List({ space: 5 }) {
+      List() {
         ForEach(this.found, (hit: Obj) => {
           ListItem() {
-            Column({ space: 4 }) {
-              Text(this.describe(hit)).fontSize(13).fontColor($r('app.color.deep'))
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(str(this.item(hit), 'title')).fontSize(16).fontColor($r('app.color.ink')).maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
-            .backgroundColor(this.selectedId === str(this.item(hit), 'id') ? $r('app.color.accentSoft') : $r('app.color.surface'))
-            .borderRadius(14)
-          }.accessibilityGroup(true).onClick(() => this.choose(str(hit, 'type'), str(this.item(hit), 'id'), this.item(hit)))
+            this.result(hit)
+          }.accessibilityGroup(true).accessibilitySelected(this.selectedId === str(this.item(hit), 'id'))
+          .onClick(() => this.choose(str(hit, 'type'), str(this.item(hit), 'id'), this.item(hit)))
         }, (hit: Obj) => str(hit, 'type') + str(this.item(hit), 'id') + str(this.item(hit), 'title') + this.describe(hit))
         ListItem() {
-          if (this.busy) {
-            LoadingProgress().width(32).height(32).color($r('app.color.accent'))
-          } else if (this.cursor) {
-            Chip({ label: '更多结果', action: () => this.load(true) })
-          }
+          Row() {
+            if (this.busy) {
+              LoadingProgress().width(26).height(26).color($r('app.color.accent'))
+            } else if (this.cursor) {
+              VAction({ label: '更多结果', mode: 'plain', tap: () => this.load(true) })
+            }
+          }.width('100%').justifyContent(FlexAlign.Center).padding({ top: VSpace.sm, bottom: VSpace.md })
         }
       }.layoutWeight(1).width('100%')
-    }.width('100%').height(this.kind ? 260 : '100%').padding(this.kind ? 0 : 16)
+    }.width('100%').height(this.kind ? 260 : '100%')
+    .padding(this.kind ? 0 : this.paneWidth < 320 ? VSpace.sm : VSpace.lg)
   }
 }

@@ -1,3 +1,5 @@
+import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
@@ -5,11 +7,12 @@ import { pasteboard } from '@kit.BasicServicesKit'
 import { api } from '../../core/Api'
 import { Obj, obj, rows, str } from '../../core/Json'
 import { articleOpenPatch, captureSource, renewArticleAssets, webUrl } from './Model'
-import { notice, Chip, Issue, RelatedTasks, shareOriginal } from './Controls'
+import { notice, Issue, RelatedTasks, shareOriginal } from './Controls'
 import { Block, ReaderSource, ReadingBlock } from './Reader'
 
 @Component
 export struct Article {
+  @Prop paneWidth: number = 360
   @Prop itemId: string
   @Prop @Watch('refresh') revision: number
   go: (route: string, id: string) => void = () => {}
@@ -235,125 +238,149 @@ export struct Article {
 
   @Builder
   private organize() {
-    Column({ space: 10 }) {
-      Text('标签').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+    Column({ space: VSpace.md }) {
+      if (webUrl(str(this.item, 'originalUrl'))) {
+        Text('原文 ↗  ' + str(this.item, 'originalUrl')).fontSize(VType.control).fontColor($r('app.color.deep'))
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ minHeight: VSize.hit })
+          .onClick(() => this.follow(str(this.item, 'originalUrl')))
+        Divider().color($r('app.color.line'))
+      }
+      Text('标签').fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(VSpace.xs) } }) {
         ForEach(this.tags, (tag: Obj) => {
-          Chip({ label: '#' + str(tag, 'name'), active: this.tagIds().includes(str(tag, 'id')),
-            action: () => this.updateTag(str(tag, 'id')) })
+          VAction({ label: '#' + str(tag, 'name'), mode: 'choice', active: this.tagIds().includes(str(tag, 'id')),
+            tap: () => this.updateTag(str(tag, 'id')) })
         }, (tag: Obj) => str(tag, 'id'))
       }
-      Row({ space: 8 }) {
-        TextInput({ text: this.newTag, placeholder: '新标签' }).layoutWeight(1).fontSize(15)
-          .backgroundColor($r('app.color.surface')).fontColor($r('app.color.ink'))
+      Row({ space: VSpace.sm }) {
+        TextInput({ text: this.newTag, placeholder: '新标签' }).layoutWeight(1).fontSize(VType.body).height(VSize.field).borderRadius(VRadius.field)
+          .placeholderColor($r('app.color.subtle')).backgroundColor($r('app.color.field')).fontColor($r('app.color.ink'))
           .onChange((v: string) => { this.newTag = v }).onSubmit(() => this.updateTag(''))
-        Chip({ label: '添加', disabled: !this.newTag.trim(), action: () => this.updateTag('') })
+        VAction({ label: '添加', mode: 'plain', disabled: !this.newTag.trim(), tap: () => this.updateTag('') })
       }.width('100%')
       if (str(this.item, 'status') === 'converted') {
-        Text('这篇收集已转为待办，请在待办中关联线程。').fontSize(14).fontColor($r('app.color.muted'))
+        Text('这篇收集已转为待办，请在待办中关联线程。').fontSize(VType.label).fontColor($r('app.color.muted'))
       } else {
-        Text('所属线程').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-          Chip({ label: '未关联', active: !str(this.item, 'outcomeId'), action: () => this.change('patch', { outcomeId: null }) })
+        Text('所属线程').fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(VSpace.xs) } }) {
+          VAction({ label: '未关联', mode: 'choice', active: !str(this.item, 'outcomeId'), tap: () => this.change('patch', { outcomeId: null }) })
           ForEach(this.threads, (thread: Obj) => {
-            Chip({ label: str(thread, 'name'), active: str(this.item, 'outcomeId') === str(thread, 'id'),
-              action: () => this.change('patch', { outcomeId: str(thread, 'id') }) })
+            VAction({ label: str(thread, 'name'), mode: 'choice', active: str(this.item, 'outcomeId') === str(thread, 'id'),
+              tap: () => this.change('patch', { outcomeId: str(thread, 'id') }) })
           }, (thread: Obj) => str(thread, 'id'))
         }
       }
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(VSpace.xs) } }) {
         if (webUrl(str(this.item, 'originalUrl'))) {
-          Chip({ label: '复制链接', action: () => this.linkAction(false) })
-          Chip({ label: '分享', action: () => this.linkAction(true) })
+          VAction({ label: '复制链接', mode: 'plain', tap: () => this.linkAction(false) })
+          VAction({ label: '分享', mode: 'plain', tap: () => this.linkAction(true) })
         }
-        Chip({ label: str(this.item, 'readAt') ? '标为未读' : '标为已读',
-          action: () => this.change('patch', { readAt: str(this.item, 'readAt') ? null : new Date().toISOString() }) })
-        Chip({ label: '删除', danger: true, action: () => this.remove() })
+        VAction({ mode: 'plain', label: str(this.item, 'readAt') ? '标为未读' : '标为已读',
+          tap: () => this.change('patch', { readAt: str(this.item, 'readAt') ? null : new Date().toISOString() }) })
+        VAction({ label: '删除', danger: true, tap: () => this.remove() })
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14)
-    .backgroundColor($r('app.color.elevated')).enabled(!this.busy)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: VSpace.md }).enabled(!this.busy)
   }
 
   @Builder
   private header() {
-    Column({ space: 12 }) {
-      Text(str(this.item, 'title')).fontSize(25).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-        .lineHeight(34).copyOption(CopyOptions.LocalDevice)
-      Text([captureSource(str(this.item, 'source')), str(this.item, 'siteName'), str(this.item, 'byline'),
+    Column({ space: VSpace.sm }) {
+      Text(str(this.item, 'title')).fontSize(this.paneWidth < 380 ? VType.title : VType.hero)
+        .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        .lineHeight(this.paneWidth < 380 ? '29fp' : '34fp').copyOption(CopyOptions.LocalDevice)
+      Text([str(this.item, 'siteName') || captureSource(str(this.item, 'source')), str(this.item, 'byline'),
         (str(this.item, 'capturedAt') || str(this.item, 'createdAt')).slice(0, 10)]
-        .filter((v: string) => v.length > 0).join(' · ')).fontSize(13).fontColor($r('app.color.muted'))
-      if (webUrl(str(this.item, 'originalUrl'))) {
-        Text('原文 ↗  ' + str(this.item, 'originalUrl')).fontColor($r('app.color.accent')).fontSize(14)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ minHeight: 44 })
-          .onClick(() => this.follow(str(this.item, 'originalUrl')))
-      }
+        .filter((v: string) => v.length > 0).join('  ·  ')).fontSize(VType.control).lineHeight('20fp')
+        .fontColor($r('app.color.subtle'))
       if (this.expanded) {
         this.organize()
       } else {
         Scroll() {
-          Row({ space: 6 }) {
-            Chip({ label: str(this.item, 'status') === 'converted' ? '管理标签' : '标签与线程', action: () => this.toggleMore() })
-            Chip({ label: this.errandQueued ? '已请助手阅读' : '请助手阅读', disabled: this.busy || this.errandQueued,
-              action: () => this.change('errand') })
+          Row({ space: VSpace.xs }) {
+            if (webUrl(str(this.item, 'originalUrl'))) {
+              VAction({ label: '查看原文 ↗', mode: 'plain', tap: () => this.follow(str(this.item, 'originalUrl')) })
+            }
+            VAction({ label: this.errandQueued ? '已请助手阅读' : '请 AI 助手阅读', mode: 'plain',
+              disabled: this.busy || this.errandQueued, tap: () => this.change('errand') })
             if (str(this.item, 'outcomeId')) {
-              Chip({ label: this.threadName(), action: () => this.go('thread', str(this.item, 'outcomeId')) })
+              VAction({ label: this.threadName(), tap: () => this.go('thread', str(this.item, 'outcomeId')) })
             }
             ForEach(this.tags.filter((tag: Obj) => this.tagIds().includes(str(tag, 'id'))), (tag: Obj) => {
-              Chip({ label: '#' + str(tag, 'name'), active: true, disabled: this.busy,
-                action: () => this.updateTag(str(tag, 'id')) })
+              VAction({ label: '#' + str(tag, 'name'), mode: 'choice', active: true, disabled: this.busy,
+                tap: () => this.updateTag(str(tag, 'id')) })
             }, (tag: Obj) => str(tag, 'id') + str(tag, 'name'))
           }
-        }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Auto)
+        }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
       }
       if (this.similar.length) {
         RelatedTasks({ rows: this.similar, close: () => { this.similar = [] },
           choose: (id: string) => this.go('task', id) })
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 14, bottom: 12 })
+      Divider().color($r('app.color.line'))
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: VSpace.md, bottom: VSpace.sm })
+  }
+
+  private gutter(): number {
+    return this.paneWidth < 340 ? VSpace.md : VSpace.xl
+  }
+
+  @Builder
+  private tools() {
+    Row({ space: VSpace.xs }) {
+      VAction({ label: 'Aa  ' + this.fontPx.toString(), mode: 'choice', tap: () => this.changeSize() })
+      Blank()
+      if (str(this.item, 'status') !== 'converted') {
+        VAction({ label: str(this.item, 'status') === 'later' ? '已收藏' : '收藏', mode: 'choice',
+          active: str(this.item, 'status') === 'later', disabled: this.busy,
+          tap: () => this.change('patch', { status: str(this.item, 'status') === 'later' ? 'unread' : 'later' }) })
+        VAction({ label: str(this.item, 'status') === 'archived' ? '取消归档' : '归档',
+          mode: 'choice', active: str(this.item, 'status') === 'archived', disabled: this.busy,
+          tap: () => this.change('patch', { status: str(this.item, 'status') === 'archived' ? 'unread' : 'archived' }) })
+      }
+      VAction({ label: this.expanded ? '收起' : '整理', mode: 'choice', active: this.expanded, tap: () => this.toggleMore() })
+    }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
+  }
+
+  @Builder
+  private footer() {
+    Row({ space: VSpace.sm }) {
+      VAction({ label: this.exporting ? '转存中…' : str(this.item, 'inwitDocumentId') ? '已转存 Inwit' : '转存 Inwit',
+        mode: 'plain', disabled: this.busy || !!str(this.item, 'inwitDocumentId'), tap: () => this.change('export-inwit') })
+      Blank()
+      if (str(this.item, 'convertedTaskId')) {
+        VAction({ label: '查看待办', mode: 'soft', tap: () => this.go('task', str(this.item, 'convertedTaskId')) })
+      } else if (str(this.item, 'status') !== 'converted') {
+        VAction({ label: '转为待办', mode: 'primary', disabled: this.busy, tap: () => this.change('convert') })
+      }
+    }.width('100%').padding({ top: VSpace.xs, bottom: VSpace.sm, left: this.gutter(), right: this.gutter() })
   }
 
   build() {
-    Column({ space: 6 }) {
+    Column() {
       if (this.error) {
         Issue({ message: this.error, retry: () => this.refresh() })
       }
       if (str(this.item, 'id')) {
-        Scroll() {
-          Row({ space: 6 }) {
-            Chip({ label: 'Aa ' + this.fontPx.toString(), action: () => this.changeSize() })
-            if (str(this.item, 'status') !== 'converted') {
-              Chip({ label: str(this.item, 'status') === 'later' ? '已收藏' : '收藏',
-                active: str(this.item, 'status') === 'later', disabled: this.busy,
-                action: () => this.change('patch', { status: str(this.item, 'status') === 'later' ? 'unread' : 'later' }) })
-              Chip({ label: str(this.item, 'status') === 'archived' ? '取消归档' : '归档', disabled: this.busy,
-                action: () => this.change('patch', { status: str(this.item, 'status') === 'archived' ? 'unread' : 'archived' }) })
-            }
-            Chip({ label: this.expanded ? '收起' : '更多', active: this.expanded, action: () => this.toggleMore() })
-          }
-        }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
-        List({ space: 6, scroller: this.scroller }) {
+        this.tools()
+        List({ space: VSpace.xs, scroller: this.scroller }) {
           ListItem() {
             this.header()
-          }
+          }.padding({ left: this.gutter(), right: this.gutter() })
           LazyForEach(this.reader, (block: Block) => {
             ListItem() {
               ReadingBlock({ block: block, fontPx: this.fontPx, follow: (url: string) => this.follow(url),
                 openFile: (url: string, id: string) => this.openAttachment(url, id) })
-            }
+            }.padding({ left: this.gutter(), right: this.gutter() })
           }, (_block: Block, index: number) => this.reader.key(index))
-        }.layoutWeight(1).width('100%')
-        Row({ space: 8 }) {
-          Chip({ label: this.exporting ? '转存中…' : str(this.item, 'inwitDocumentId') ? '已转存 Inwit' : '转存 Inwit',
-            disabled: this.busy || !!str(this.item, 'inwitDocumentId'), action: () => this.change('export-inwit') })
-          if (str(this.item, 'convertedTaskId')) {
-            Chip({ label: '查看待办', active: true, action: () => this.go('task', str(this.item, 'convertedTaskId')) })
-          } else if (str(this.item, 'status') !== 'converted') {
-            Chip({ label: '转为待办', active: true, disabled: this.busy, action: () => this.change('convert') })
+          ListItem() {
+            Row().width('100%').height(VSpace.xxl)
           }
-        }.width('100%').justifyContent(FlexAlign.End)
+        }.layoutWeight(1).width('100%')
+        Divider().color($r('app.color.line'))
+        this.footer()
       } else if (!this.error) {
-        LoadingProgress().width(38).height(38).color($r('app.color.accent'))
+        LoadingProgress().width(30).height(30).color($r('app.color.accent'))
       }
-    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 6, bottom: 10 }).backgroundColor($r('app.color.surface'))
+    }.width('100%').height('100%').constraintSize({ maxWidth: 712 })
   }
 }

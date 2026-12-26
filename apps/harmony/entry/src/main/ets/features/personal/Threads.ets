@@ -1,7 +1,9 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction, VIconButton } from '../../design/Controls'
 import { api } from '../../core/Api'
 import { Obj, str, num, flag, obj, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
-import { allowLeave, Segment, ProposalText, Action, Caption, Heading, InputLine, Feedback, RequestState, confirmChange, stamp } from './Controls'
+import { allowLeave, Segment, ProposalText, Caption, Heading, SectionTitle, InputLine, Feedback, RequestState, confirmChange, stamp } from './Controls'
 
 import { markTask, toggleTask } from '../tasks/Controls'
 import { LABELS } from './Copy'
@@ -181,19 +183,19 @@ export struct Threads {
 
   @Builder
   Controls(row: Obj) {
-    Flex({ wrap: FlexWrap.Wrap }) {
-      Action({ label: '改名', tap: () => this.beginEdit(row) })
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
+      VAction({ mode: 'plain', label: '改名', tap: () => this.beginEdit(row) })
       if (this.detail) {
-        Action({
+        VAction({
           label: '刷新建议',
           tap: () => {
             this.phase.save(async () => { await api.post('/outcomes/' + this.entity + '/refresh') }, '已请求更新')
           }
         })
       }
-      Action({ label: str(row, 'status') === 'open' ? '归档' : '重新打开', tap: () => this.toggle(row) })
+      VAction({ mode: 'plain', label: str(row, 'status') === 'open' ? '归档' : '重新打开', tap: () => this.toggle(row) })
       if (str(row, 'createdBy') === 'agent' && Date.parse(str(row, 'undoUntil')) > Date.now()) {
-        Action({
+        VAction({
           label: '撤销创建',
           tap: () => {
             if (Date.parse(str(row, 'undoUntil')) <= Date.now()) {
@@ -212,11 +214,11 @@ export struct Threads {
               })
             })
           },
-          active: false,
+          mode: 'plain',
           danger: true
         })
       }
-    }
+    }.width('100%')
   }
 
   @Builder
@@ -224,25 +226,35 @@ export struct Threads {
     Heading({ label: this.renameId ? '修改线程名称' : '新建线程' })
     InputLine({ label: '线程名称', value: this.title, write: (v: string) => { this.title = v } })
     Row() {
-      Action({ label: '保存', tap: () => this.saveName(), active: true })
-      Action({ label: '取消', tap: () => { this.editing = false; this.phase.clear() } })
-    }
+      Blank()
+      VAction({ mode: 'plain', label: '取消', tap: () => { this.editing = false; this.phase.clear() } })
+      VAction({ label: '保存', tap: () => this.saveName(), mode: 'primary' })
+    }.width('100%')
   }
 
   @Builder
   Overview(row: Obj) {
-    Column({ space: 9 }) {
-      Column({ space: 7 }) {
-        Heading({ label: str(row, 'name') })
-        Caption({ label: signal(row) + '  ·  ' + summary(row) })
+    Column({ space: VSpace.xs }) {
+      Column({ space: VSpace.sm }) {
+        Row({ space: VSpace.sm }) {
+          Column() {
+            Heading({ label: str(row, 'name') })
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Text(signal(row)).fontSize(VType.control).fontColor(str(row, 'ruleSignal') === 'alert' ?
+            $r('app.color.amber') : str(row, 'status') === 'closed' ? $r('app.color.subtle') : $r('app.color.deep'))
+          if (!this.detail) {
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(VType.control).fontColor([$r('app.color.subtle')])
+          }
+        }.width('100%')
+        Caption({ label: summary(row) })
         if (str(row, 'agentState') === 'pending') {
           Caption({ label: '助手正在整理进展…' })
         } else if (str(row, 'agentHeadline').trim()) {
           AiNotice()
-          Text(str(row, 'agentHeadline')).fontSize(15).lineHeight(23)
+          Text(str(row, 'agentHeadline')).fontSize(VType.body).lineHeight('23fp')
             .fontColor($r('app.color.deep'))
         } else if (!this.detail && str(row, 'ruleNextStep')) {
-          Text(str(row, 'ruleNextStep')).fontSize(15).lineHeight(23)
+          Text(str(row, 'ruleNextStep')).fontSize(VType.body).lineHeight('23fp')
             .fontColor($r('app.color.deep'))
         }
         if (str(row, 'lastActivityAt') || str(row, 'createdBy') === 'agent') {
@@ -252,15 +264,16 @@ export struct Threads {
         if (!this.detail && num(row, 'milestoneTotal')) {
           Caption({ label: '里程碑  ' + num(row, 'milestoneDone') + ' / ' + num(row, 'milestoneTotal') })
         }
-      }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(HorizontalAlign.Start).focusable(!this.detail)
         .onClick(() => { if (!this.detail) this.go('thread', str(row, 'id')) })
       this.Controls(row)
-    }.width('100%').padding(16).backgroundColor($r('app.color.elevated')).borderRadius(18)
+      Divider().color($r('app.color.line'))
+    }.width('100%')
   }
 
   @Builder
   AttachList() {
-    Action({ label: '取消关联选择', tap: () => { this.attaching = false } })
+    VAction({ mode: 'plain', label: '取消关联选择', tap: () => { this.attaching = false } })
     InputLine({ label: '在最近 50 条收集中搜索', value: this.query, write: (v: string) => { this.query = v } })
     if (!this.filterMaterials().length) {
       Caption({ label: '没有可关联的资料' })
@@ -268,26 +281,28 @@ export struct Threads {
     ForEach(this.filterMaterials(), (item: Obj) => {
       Row({ space: 10 }) {
         Column({ space: 5 }) {
-          Text(str(item, 'title')).fontColor($r('app.color.ink'))
+          Text(str(item, 'title')).fontColor($r('app.color.ink')).fontSize(VType.body).wordBreak(WordBreak.BREAK_WORD)
           Caption({ label: this.materialLabel(item) })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Action({ label: '关联', tap: () => this.attach(item, false) })
-      }.width('100%').padding(12).backgroundColor($r('app.color.surface')).borderRadius(14)
+        VAction({ mode: 'plain', label: '关联', tap: () => this.attach(item, false) })
+      }.width('100%').constraintSize({ minHeight: VSize.hit })
     })
   }
 
   @Builder
   TaskList(done: boolean) {
     if (this.taskRows(done).length) {
-      Heading({ label: (done ? '已完成' : '待办') + '  ' + this.taskRows(done).length })
+      SectionTitle({ label: (done ? '已完成' : '待办') + '  ' + this.taskRows(done).length, icon: $r('sys.symbol.checkmark_square') })
       ForEach(this.taskRows(done), (item: Obj) => {
-        Row({ space: 8 }) {
-          Action({ label: done ? '重开' : '完成', tap: () => this.toggleTask(item) })
-          Text((flag(item, 'isMilestone') ? '里程碑 · ' : '') + str(item, 'title')).fontSize(16)
+        Row({ space: VSpace.sm }) {
+          VIconButton({ glyph: done ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'),
+            label: (done ? '重开' : '完成') + str(item, 'title'), tap: () => this.toggleTask(item) })
+          Text((flag(item, 'isMilestone') ? '里程碑 · ' : '') + str(item, 'title')).fontSize(VType.body)
             .fontColor(done ? $r('app.color.muted') : $r('app.color.ink'))
             .decoration({ type: done ? TextDecorationType.LineThrough : TextDecorationType.None })
-            .layoutWeight(1).onClick(() => this.go('task', str(item, 'id')))
-        }.width('100%').padding(10).backgroundColor($r('app.color.surface')).borderRadius(14)
+            .layoutWeight(1).constraintSize({ minHeight: VSize.hit }).wordBreak(WordBreak.BREAK_WORD)
+            .focusable(true).onClick(() => this.go('task', str(item, 'id')))
+        }.width('100%')
       })
     }
   }
@@ -308,8 +323,8 @@ export struct Threads {
     Heading({ label: str(this.outcome, 'status') === 'closed' ? '最近的下一步' : '下一步' })
     if (this.taskRows(false).length) {
       ForEach(this.taskRows(false).slice(0, 1), (task: Obj) => {
-        Text(str(task, 'title')).fontSize(17).lineHeight(25).fontColor($r('app.color.deep'))
-          .width('100%').padding(14).backgroundColor($r('app.color.accentSoft')).borderRadius(14)
+        Text(str(task, 'title')).fontSize(VType.body).lineHeight('23fp').fontColor($r('app.color.deep'))
+          .width('100%').padding(VSpace.md).backgroundColor($r('app.color.selected')).borderRadius(VRadius.field)
           .onClick(() => this.go('task', str(task, 'id')))
       })
     } else if (str(this.outcome, 'ruleNextStep')) {
@@ -324,14 +339,14 @@ export struct Threads {
       Heading({ label: this.milestoneSummary() })
       ForEach(this.milestones(), (item: Obj) => {
         Row({ space: 10 }) {
-          Text(str(item, 'status') === 'done' ? '已完成' : '待办').fontSize(14).fontColor($r('app.color.deep'))
-          Text(str(item, 'title')).fontSize(16).layoutWeight(1).fontColor($r('app.color.ink'))
+          Text(str(item, 'status') === 'done' ? '已完成' : '待办').fontSize(VType.label).fontColor($r('app.color.deep'))
+          Text(str(item, 'title')).fontSize(VType.body).layoutWeight(1).fontColor($r('app.color.ink'))
             .decoration({ type: str(item, 'status') === 'done' ? TextDecorationType.LineThrough : TextDecorationType.None })
-        }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+        }.width('100%').constraintSize({ minHeight: VSize.hit })
           .onClick(() => this.go('task', str(item, 'id')))
       })
     }
-    Row({ space: 8 }) {
+    Row({ space: VSpace.sm }) {
       Column() {
         InputLine({
           label: '添加到此线程',
@@ -340,25 +355,27 @@ export struct Threads {
           limit: 500
         })
       }.layoutWeight(1)
-      Action({ label: '新建任务', tap: () => this.createTask(), active: true })
+      VAction({ label: '新建任务', tap: () => this.createTask() })
     }.width('100%')
     this.TaskList(false)
-    Heading({ label: '关联习惯  ' + rows(this.data, 'habits').length })
+    Divider().color($r('app.color.line'))
+    SectionTitle({ label: '关联习惯  ' + rows(this.data, 'habits').length, icon: $r('sys.symbol.checkmark_circle') })
     if (rows(this.data, 'habits').length) {
       ForEach(rows(this.data, 'habits'), (h: Obj) => {
         Row() {
-          Text(str(h, 'name')).fontColor($r('app.color.ink')).layoutWeight(1)
+          Text(str(h, 'name')).fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
           Caption({ label: num(h, 'todayDone') + ' / ' + (num(h, 'targetCount') || num(h, 'todayTotal') || 1) })
-        }.padding(12).backgroundColor($r('app.color.surface')).borderRadius(12).width('100%')
+        }.constraintSize({ minHeight: VSize.hit }).width('100%')
           .onClick(() => this.go('habits', str(h, 'id')))
       })
     } else {
       Caption({ label: '在习惯编辑页关联到此线程后，可在这里查看打卡进度。' })
     }
+    Divider().color($r('app.color.line'))
     Row() {
-      Heading({ label: '资料  ' + rows(this.data, 'materials').length })
+      SectionTitle({ label: '资料  ' + rows(this.data, 'materials').length, icon: $r('sys.symbol.bookmark') })
       Blank()
-      Action({ label: '关联收集箱', tap: () => this.pickMaterial() })
+      VAction({ label: '关联收集箱', tap: () => this.pickMaterial() })
     }.width('100%')
     if (!rows(this.data, 'materials').length) {
       Caption({ label: '从收集箱选取资料，集中查看相关内容。' })
@@ -366,16 +383,17 @@ export struct Threads {
     ForEach(rows(this.data, 'materials'), (item: Obj) => {
       Row({ space: 10 }) {
         Column({ space: 5 }) {
-          Text(str(item, 'title')).fontColor($r('app.color.ink'))
+          Text(str(item, 'title')).fontColor($r('app.color.ink')).fontSize(VType.body).wordBreak(WordBreak.BREAK_WORD)
           Caption({ label: this.materialLabel(item) })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           .onClick(() => this.go('article', str(item, 'id')))
-        Action({ label: '解除', tap: () => this.attach(item, true) })
-      }.width('100%').padding(12).backgroundColor($r('app.color.surface')).borderRadius(14)
+        VAction({ mode: 'plain', label: '解除', tap: () => this.attach(item, true) })
+      }.width('100%').constraintSize({ minHeight: VSize.hit })
     })
     this.TaskList(true)
     if (rows(this.data, 'agentActions').length) {
-      Heading({ label: '助手活动' })
+      Divider().color($r('app.color.line'))
+      SectionTitle({ label: '助手活动', icon: $r('sys.symbol.wand_and_stars') })
       ForEach(rows(this.data, 'agentActions'), (item: Obj) => {
         Column({ space: 6 }) {
           Caption({ label: stamp(str(item, 'createdAt')) + '  ' + (LABELS[str(item, 'feedback')] || '') })
@@ -383,7 +401,7 @@ export struct Threads {
             AiNotice({ label: proposalNotice(item) })
           }
           ProposalText({ body: proposalBody(item) || LABELS[str(item, 'actionType')] || str(item, 'actionType') })
-        }.alignItems(HorizontalAlign.Start).padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+        }.width('100%').alignItems(HorizontalAlign.Start)
       })
     }
   }
@@ -393,7 +411,7 @@ export struct Threads {
       Feedback({ phase: this.phase, retry: () => this.load() })
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroll) {
-          Column({ space: 14 }) {
+          Column({ space: VSpace.md }) {
             if (this.attaching) {
               this.AttachList()
             } else if (this.editing) {
@@ -403,9 +421,13 @@ export struct Threads {
                 this.DetailView()
               }
             } else {
-              Segment({ labels: ['进行中', '已归档'], selected: this.archived ? '已归档' : '进行中',
-                choose: (area: string) => { this.archived = area === '已归档' } })
-              Action({ label: '新建线程', tap: () => this.beginEdit({}), active: true })
+              Row({ space: VSpace.md }) {
+                Column() {
+                  Segment({ labels: ['进行中', '已归档'], selected: this.archived ? '已归档' : '进行中',
+                    choose: (area: string) => { this.archived = area === '已归档' } })
+                }.layoutWeight(1).constraintSize({ maxWidth: 320 })
+                VAction({ label: '新建线程', tap: () => this.beginEdit({}) })
+              }.width('100%').justifyContent(FlexAlign.SpaceBetween)
               if (!this.phase.loading && !this.phase.loadError && !this.list().length) {
                 Caption({ label: this.archived ? '没有已归档的线程' : '新建线程，把相关的任务、习惯和资料放在一起。' })
               }
@@ -413,12 +435,13 @@ export struct Threads {
                 ForEach(this.list(), (row: Obj) => {
                   Column() {
                     this.Overview(row)
-                  }.width(this.paneWidth >= 600 ? '50%' : '100%').padding(this.paneWidth >= 600 ? 6 : { bottom: 12 })
+                  }.width(this.paneWidth >= 560 ? '50%' : '100%')
+                    .padding({ right: this.paneWidth >= 560 ? VSpace.md : 0, bottom: VSpace.md })
                 })
               }.width('100%')
             }
           }.width('100%').constraintSize({ maxWidth: this.detail || this.editing ? 760 : 1100 }).alignItems(HorizontalAlign.Start)
-            .padding(this.paneWidth >= 620 ? 24 : 14).enabled(!this.phase.saving)
+            .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).enabled(!this.phase.saving)
         }.height('100%').width('100%').align(Alignment.Top)
       }.layoutWeight(1).width('100%').pullToRefresh(!this.editing && !this.phase.saving && !this.attaching)
         .onRefreshing(() => this.load())

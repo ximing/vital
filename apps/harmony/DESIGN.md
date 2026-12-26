@@ -1,0 +1,84 @@
+# Vital 鸿蒙端界面规范
+
+应用以内容为主。列表中先看到标题与时间，打开详情后再展示编辑操作。一个区域只突出一个提交动作，能在一行表达的设置保持一行。对齐和留白先于分隔线，连续的内容共用背景。
+
+| 待办 | 编辑 | 快速新建 |
+| --- | --- | --- |
+| ![按日期分组的待办](../../docs/screenshots/harmony-todos.jpg) | ![标题、状态与时间](../../docs/screenshots/harmony-editor.jpg) | ![快速新建面板](../../docs/screenshots/harmony-quick.jpg) |
+
+## 尺寸与层级
+
+从 [Tokens.ts](entry/src/main/ets/design/Tokens.ts) 取值。尺寸使用 vp，字体使用 fp。字号随系统文字设置调整。下表中的可见高度是默认字体下的最小值。长文案和大字号需要额外空间时允许控件增高。
+
+| 控件 | 可见部分 | 最小触控范围 | 用法 |
+| --- | --- | --- | --- |
+| 主操作与次操作 | 36 高，圆角 9 | 44 高 | 完成编辑、保存、返回上一步 |
+| 轻量操作 | 30 高，圆角 9 | 40 × 40 | 筛选、编辑、切换日期 |
+| 互斥选项 | 选中面 28 高，底轨 34 高 | 每项 40 × 40 | 任务状态、优先级、复盘周期 |
+| 图标按钮 | 图标 18，主操作底色直径 36 | 44 × 44 | 添加、查找、关闭、提交 |
+| 设置行 | 图标 18，标题 15 fp | 整行至少 46 高 | 导航、当前值、次要说明 |
+
+可点击区域由外层原生按钮占位，内层绘制文字和底色。相邻操作各自占位，避免扩大响应区域导致重叠。触控尺寸取舍可参阅[华为关于点击热区的说明](https://developer.huawei.com/consumer/cn/forum/topic/0203202123897851534?fid=0102104600515103427)。
+
+- **字体**　24 用于重点日期，20 用于页面标题，17 用于分组标题，15 用于正文，14 用于操作标签，13 用于紧凑控件，12 和 11 用于时间与辅助信息。阅读页按正文阅读场景调整字级和行距。
+- **间距**　4 用于组件内部微调，8 用于相关项，12 用于图标与文字，16 用于手机页边，20 和 24 用于大区块。控件所在的透明热区本身已经包含部分间距。
+- **圆角**　小标识 6，操作 9，输入框 10，容器 14。圆形留给头像、完成状态、单图标提交按钮。连续表单按字段分组，避免每项单独包卡。
+
+## 颜色与状态
+
+浅色与深色共用资源名。调整时同时更新[浅色](entry/src/main/resources/base/element/color.json)和[深色](entry/src/main/resources/dark/element/color.json)，业务视图通过 `$r('app.color.…')` 读取。
+
+| 语义 | 资源 | 浅色 | 深色 |
+| --- | --- | --- | --- |
+| 窗口背景 | canvas | #F5F7F7 | #101616 |
+| 内容表面 | surface | #FFFFFF | #171F20 |
+| 正文 | ink | #172626 | #EFF5F4 |
+| 辅助文字 | muted | #506060 | #B3C3C1 |
+| 主要操作 | accent / onAccent | #00776A / #FFFFFF | #63D9BB / #08261E |
+| 列表选中 | selected | #E7F5F0 | #1C3731 |
+| 警示与错误 | danger | #B73842 | #FF959D |
+
+优先级、异常与选中状态需要配合文字、形状或无障碍描述。选中态使用浅底、字重及 `accessibilitySelected`。正在提交时禁用重复触发。错误保留在相应输入附近，保留已有草稿。阅读示例见[深色双栏](../../docs/screenshots/harmony-reader-dark.jpg)。
+
+## 复用组件
+
+| 模块 | 约定 |
+| --- | --- |
+| [Controls.ets](entry/src/main/ets/design/Controls.ets) | 用 `VAction` 表达文字操作。主要提交用 `primary`，同组次要提交用 `secondary`，普通工具用 `soft`，局部切换用 `choice`，低强调文字用 `plain`。危险动作显式传 `danger` |
+| [Controls.ets](entry/src/main/ets/design/Controls.ets) | `VIconButton` 必填动作名称。互斥选择用 `VSegment`，按 `VSegmentMetrics` 计算最小宽度。四项至少占 176 vp，更窄的容器需把标签移到选择器上方 |
+| [Rows.ets](entry/src/main/ets/design/Rows.ets) | 用 `VMenuRow` 表达可进入的整行设置。头像用 `VAvatar`，无法加载时回退到名字首字符 |
+| [Brand.ets](entry/src/main/ets/design/Brand.ets) | `VBrand` 引用与[共享标志](../../packages/tokens/src/logo.svg)同路径的明暗两份 SVG |
+| [EntryFrame.ets](entry/src/main/ets/design/EntryFrame.ets) | 隐私提示、登录和引导共用入口布局。宽窗口并排展示品牌与表单，折痕优先于宽度断点 |
+| [Navigation.ets](entry/src/main/ets/design/Navigation.ets) | 统一底部导航与侧栏图标、选中状态及点击处理。页面栈与会话由 [Index.ets](entry/src/main/ets/pages/Index.ets) 管理 |
+
+新增业务页优先组合现有控件。数据请求、页面跳转和草稿保存在业务组件中，通用控件接收状态与回调。下面的按钮由页面给出禁用条件和提交动作。
+
+```ts
+VAction({
+  label: '保存',
+  mode: 'primary',
+  disabled: this.saving,
+  tap: () => { this.save() }
+})
+```
+
+## 窗口与折痕
+
+以[可用窗口](entry/src/main/ets/core/Workspace.ts)判断布局。小于 600 vp 时显示单栏，600 vp 起并排列表与详情，840 vp 起使用紧凑侧栏，1200 vp 起显示带文字的侧栏。列表和编辑区按各自可用宽度排版。展开、收起或拖动分隔线时，保留页面标识、选中项和正在输入的内容。
+
+[快速新建](../../docs/screenshots/harmony-quick.jpg)使用 ArkUI [半模态面板](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-universal-attributes-sheet-transition/)，普通窗口最大宽度 480 vp。遇到有效竖向折痕时，[输入与提交置于左栏，附加选项置于右栏](../../docs/screenshots/harmony-quick-fold.jpg)。侧栏和底栏都应在内容区之外占位。
+
+## 更改后的检查
+
+在 `apps/harmony` 运行以下命令。预览在临时工程使用示例数据，输出图片仅用于布局与交互检查。
+
+```bash
+node --test tests/*.test.mjs
+node scripts/preview.mjs task /tmp/vital-task.jpg 280x620 360x780 840x780 1200x800
+DARK=1 node scripts/preview.mjs task /tmp/vital-dark.jpg 360x780 840x780
+node scripts/preview.mjs navigation /tmp/vital-path.jpg 360x780 720x900 1200x800
+node scripts/preview.mjs resize /tmp/vital-resize.jpg
+node scripts/preview.mjs quickFold /tmp/vital-crease.jpg 720x900
+```
+
+[设计测试](tests/design.test.mjs)检查明暗主题常用文字组合的对比度、控件最小尺寸、分段选项宽度、组件复用与标志路径。[预览隔离测试](tests/preview.test.mjs)验证各入口只在副本使用示例账号与模拟点击。再逐帧核对任务草稿和选中状态，检查主要操作在窄窗下能否完整展示。正式发布前按[真机清单](PARITY.md#尚需验收的场景)复核软键盘、大字号、物理折叠和分屏。

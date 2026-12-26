@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import test from 'node:test'
+import { VSize, VType, VRadius, VSegmentMetrics } from '../entry/src/main/ets/design/Tokens.ts'
+
+const root = new URL('../entry/src/main/', import.meta.url)
+const read = path => readFileSync(new URL(path, root), 'utf8')
+
+function colors(theme) {
+  const entries = JSON.parse(read('resources/' + theme + '/element/color.json')).color
+  const palette = Object.fromEntries(entries.map(({ name, value }) => [name, value]))
+  assert.equal(Object.keys(palette).length, entries.length, theme + ' has a duplicate resource')
+  return palette
+}
+
+// Relative luminance of opaque sRGB design colors. Translucent effects such as
+// disabled buttons and image content still need checking on a rendered device.
+function luminance(hex) {
+  assert.match(hex, /^#[0-9a-f]{6}$/i)
+  const [r, g, b] = hex.slice(1).match(/../g).map(pair => Number.parseInt(pair, 16) / 255)
+    .map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+function contrast(palette, text, surface) {
+  const a = luminance(palette[text])
+  const b = luminance(palette[surface])
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+test('design surfaces keep readable text in both color modes', () => {
+  assert.deepEqual(Object.keys(colors('base')).sort(), Object.keys(colors('dark')).sort())
+  for (const mode of ['base', 'dark']) {
+    const palette = colors(mode)
+    for (const surface of ['canvas', 'surface', 'secondarySurface', 'elevated', 'field', 'mutedSurface', 'accentSoft', 'selected']) {
+      for (const text of ['ink', 'muted', 'subtle', 'accent', 'deep', 'danger', 'amber', 'blue']) {
+        assert.ok(contrast(palette, text, surface) >= 4.5, mode + ' ' + text + ' on ' + surface)
+      }
+    }
+    assert.ok(contrast(palette, 'onAccent', 'accent') >= 4.5)
+    assert.ok(contrast(palette, 'deep', 'segmentFace') >= 4.5)
+    assert.notEqual(palette.segmentFace, palette.mutedSurface)
+  }
+})
+
+test('small painted controls leave room for touch, labels and body text', () => {
+  assert.ok(VSize.action <= 32 && VSize.primary <= 38)
+  assert.ok(VSize.denseHit >= 40 && VSize.hit >= 44 && VSize.field >= 40)
+  assert.ok(VSize.action < VSize.denseHit && VSize.primary < VSize.hit)
+  assert.ok(VSize.nav >= VSize.hit && VSize.icon < VSize.action)
+  assert.ok(VSegmentMetrics.track - VSegmentMetrics.face === 2 * VSegmentMetrics.inset)
+  assert.ok(VType.body >= 15 && VType.body > VType.control && VType.control > VType.micro)
+  assert.ok(VRadius.control < VSize.action / 2)
+})
+
+test('status and priority fit on a 280 vp outer screen with separate 40 vp tap targets', () => {
+  for (let width = 280; width <= 1440; width++) {
+    const group = VSegmentMetrics.editorWidth(width, 4)
+    // Two 16 vp page insets, an 8 vp gap and the 3-character field title.
+    assert.ok(group + 2 * 16 + 8 + 3 * VType.label <= width)
+    for (const n of [3, 4]) {
+      const available = group - 2 * VSegmentMetrics.inset - (n - 1) * VSegmentMetrics.gap
+      assert.ok(available / n >= 40, 'width ' + width + ', count ' + n)
+    }
+  }
+})
+
+test('native screens share selection and action controls instead of defining feature-specific buttons', () => {
+  const features = new URL('ets/features/', root)
+  const paths = readdirSync(features, { recursive: true }).filter(name => name.endsWith('.ets'))
+  for (const path of paths) {
+    const view = readFileSync(new URL(path, features), 'utf8')
+    assert.doesNotMatch(view, /struct\s+(?:Action|Chip|ChoiceStrip)\s*\{|ButtonType\.Capsule/, path)
+    assert.doesNotMatch(view, /sendEventByKey\(/, path + ' should not contain test clicks')
+  }
+  for (const path of ['tasks/Editor.ets', 'library/Inbox.ets', 'personal/Controls.ets', 'Account.ets']) {
+    assert.match(readFileSync(new URL(path, features), 'utf8'), /VSegment\(/, path)
+  }
+  const controls = read('ets/design/Controls.ets')
+  assert.match(controls, /accessibilitySelected\(this\.selected === index\)/)
+  assert.match(controls, /enabled\(!this\.disabled && !this\.busy\)/)
+})
+
+test('the in-app vector and the shared Vital mark use identical paths', () => {
+  const paths = svg => Array.from(svg.matchAll(/\sd="([^"]+)"/g), match => match[1])
+  const reference = paths(readFileSync(new URL('../../../packages/tokens/src/logo.svg', import.meta.url), 'utf8'))
+  assert.ok(reference.length > 0)
+  for (const theme of ['base', 'dark']) {
+    const svg = read('resources/' + theme + '/media/vital_mark.svg')
+    assert.deepEqual(paths(svg), reference)
+    assert.ok(svg.includes(colors(theme).accent))
+  }
+})

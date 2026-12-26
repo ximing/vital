@@ -11,7 +11,6 @@ export struct Library {
   @Prop revision: number
   @Prop selectedId: string = ''
   @Prop paneWidth: number
-  @Prop compact: boolean = true
   @Prop reportPeriod: string = ''
   @Prop reportDate: string = ''
   rememberReport: (period: string, at: string) => void = () => {}
@@ -21,19 +20,20 @@ export struct Library {
   build() {
     Column() {
       if (this.route === 'inbox') {
-        Inbox({ compact: this.compact && !this.selectedId, revision: this.revision, go: this.go, selectedId: this.selectedId })
+        Inbox({ paneWidth: this.paneWidth, revision: this.revision, go: this.go, selectedId: this.selectedId })
       } else if (this.route === 'article') {
-        Article({ itemId: this.entityId, go: this.go, back: this.back, revision: this.revision })
+        Article({ paneWidth: this.paneWidth, itemId: this.entityId, go: this.go, back: this.back, revision: this.revision })
       } else if (this.route === 'capture') {
-        Capture({ initial: this.entityId, back: this.back, go: this.go })
+        Capture({ paneWidth: this.paneWidth, initial: this.entityId, back: this.back, go: this.go })
       } else if (this.route === 'reports') {
-        Reports({ initialPeriod: this.reportPeriod || this.entityId, initialAt: this.reportDate,
-          remember: this.rememberReport, compact: this.compact && !this.selectedId, revision: this.revision, go: this.go, selectedId: this.selectedId })
+        Reports({ paneWidth: this.paneWidth, initialPeriod: this.reportPeriod || this.entityId, initialAt: this.reportDate,
+          remember: this.rememberReport, revision: this.revision, go: this.go, selectedId: this.selectedId })
       } else if (this.route === 'report') {
         ReportEditor({ reportId: this.entityId, revision: this.revision, go: this.go, paneWidth: this.paneWidth })
       } else {
-        SearchPanel({ revision: this.revision, selectedId: this.selectedId, choose: (kind: string, id: string) => this.go(kind === 'inbox' ? 'article' : kind, id) })
+        SearchPanel({ paneWidth: this.paneWidth, revision: this.revision, selectedId: this.selectedId,
+          choose: (kind: string, id: string) => this.go(kind === 'inbox' ? 'article' : kind, id) })
       }
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor($r('app.color.surface'))
   }
 }

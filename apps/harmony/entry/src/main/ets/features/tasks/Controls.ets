@@ -1,3 +1,5 @@
+import { VType, VSpace, VSize } from '../../design/Tokens'
+import { VAction, VIconButton } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
 import { Obj, flag, num, obj, str, ymd } from '../../core/Json'
@@ -20,22 +22,6 @@ export async function toggleTask(task: Obj): Promise<Obj> {
   const result = await api.post(path + '/complete', {})
   markTask('completedTask')
   return result
-}
-
-@Component
-export struct Chip {
-  @Prop label: string
-  @Prop active: boolean = false
-  @Prop danger: boolean = false
-  tap: () => void = () => {}
-
-  build() {
-    Button(this.label, { type: ButtonType.Capsule })
-      .height(44).constraintSize({ minWidth: 44 }).padding({ left: 12, right: 12 }).fontSize(14)
-      .fontColor(this.danger ? $r('app.color.danger') : (this.active ? $r('app.color.onAccent') : $r('app.color.ink')))
-      .backgroundColor(this.active ? $r('app.color.accent') : $r('app.color.mutedSurface'))
-      .onClick(() => this.tap())
-  }
 }
 
 @Component
@@ -72,17 +58,21 @@ export struct DateField {
   }
 
   build() {
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(4) } }) {
-      Text(this.label).fontSize(14).fontColor($r('app.color.muted')).width(44)
-      Chip({ label: this.stamp ? this.stamp.slice(0, 10) : '选日期', tap: () => this.pickDate() })
-      if (!this.dayOnly) {
-        Chip({ label: this.stamp ? this.stamp.slice(11) : '时间', tap: () => this.pickTime() })
-      }
-      if (this.stamp) {
-        Button('×').padding(0).fontSize(18).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
-          .width(44).height(44).accessibilityText('清除' + this.label).onClick(() => this.change(''))
-      }
-    }
+    Row({ space: VSpace.xs }) {
+      Text(this.label).fontSize(VType.label).fontColor($r('app.color.muted'))
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(0) } }) {
+        VAction({ mode: this.stamp ? 'soft' : 'plain', label: this.stamp ? this.stamp.slice(0, 10) : '选日期',
+          tap: () => this.pickDate() })
+        if (!this.dayOnly) {
+          VAction({ mode: this.stamp ? 'soft' : 'plain', label: this.stamp ? this.stamp.slice(11) : '时间',
+            tap: () => this.pickTime() })
+        }
+        if (this.stamp) {
+          VIconButton({ glyph: $r('sys.symbol.xmark'), label: '清除' + this.label, tap: () => this.change('') })
+        }
+      }.layoutWeight(1)
+    }.width('100%').constraintSize({ minHeight: VSize.hit })
   }
 }
 
@@ -90,6 +80,7 @@ export struct DateField {
 export struct TaskLine {
   @Prop task: Obj
   @Prop selected: boolean = false
+  @Prop inToday: boolean = false
   @Prop showMenu: boolean = false
   @Prop zone: string
   @Prop tags: Obj[] = []
@@ -161,8 +152,11 @@ export struct TaskLine {
     if (str(this.task, 'status') === 'doing') items.push('进行中')
     if (str(this.task, 'status') === 'canceled') items.push('已放弃')
     const due = localStamp(str(this.task, 'dueAt') || str(this.task, 'startAt'), this.zone)
-    if (due) items.push((overdue(this.task, this.zone) ? '逾期 ' : '') +
-      due.slice(5, 10) + (flag(this.task, 'isAllDay') ? '' : ' ' + due.slice(11)))
+    if (due) {
+      const date = due.slice(0, 10) === todayIn(this.zone) ? '今天' : due.slice(5, 10).replace('-', '/')
+      items.push((overdue(this.task, this.zone) ? '逾期 ' : '') +
+        (this.inToday && date === '今天' ? '' : date + ' ') + (flag(this.task, 'isAllDay') ? '全天' : due.slice(11)))
+    }
     if (str(this.task, 'calendarKey')) items.push('来自' + calendarSource(this.task))
     if (str(this.task, 'recurrence') || str(this.task, 'recurrenceKind')) items.push('重复')
     if (num(this.task, 'estimateMinutes')) items.push(num(this.task, 'estimateMinutes') + ' 分钟')
@@ -184,32 +178,34 @@ export struct TaskLine {
   }
 
   build() {
-    Row({ space: 4 }) {
-      Stack() {
-        Text(this.done() ? '✓' : (str(this.task, 'status') === 'canceled' ? '−' : ''))
-          .width(22).height(22).textAlign(TextAlign.Center).fontSize(14)
-          .fontColor($r('app.color.onAccent')).borderRadius(11)
-          .backgroundColor(this.done() ? $r('app.color.accent') : $r('app.color.surface'))
-          .border({ width: 1.5, color: this.done() ? $r('app.color.accent') : this.tint() })
-      }.height(48).width(44).accessibilityText((this.done() ? '撤销完成 ' : '完成 ') + str(this.task, 'title'))
+    Row() {
+      Button({ type: ButtonType.Normal }) {
+        SymbolGlyph(this.done() ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
+          .fontSize(VSize.icon).fontColor([this.done() ? $r('app.color.accent') : this.tint()])
+      }.height(VSize.hit).width(VSize.hit).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText((this.done() ? '撤销完成 ' : '完成 ') + str(this.task, 'title'))
         .enabled(str(this.task, 'status') !== 'canceled').onClick(() => this.check(this.task))
-      Column({ space: 5 }) {
-        Text(str(this.task, 'title')).fontSize(16).lineHeight('23fp').maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontColor(this.done() ? $r('app.color.muted') : $r('app.color.ink'))
+      Column({ space: 2 }) {
+        Text(str(this.task, 'title')).fontSize(VType.body).lineHeight('21fp')
+          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor(this.done() ? $r('app.color.subtle') : $r('app.color.ink'))
           .decoration({ type: this.done() ? TextDecorationType.LineThrough : TextDecorationType.None })
         if (this.meta()) {
-          Text(this.meta()).fontSize(13).lineHeight('19fp')
-            .fontColor(overdue(this.task, this.zone) ? $r('app.color.danger') : $r('app.color.muted'))
+          Text(this.meta()).fontSize(VType.caption).lineHeight('17fp')
+            .fontColor(overdue(this.task, this.zone) ? $r('app.color.danger') : $r('app.color.subtle'))
         }
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1).padding({ top: 12, bottom: 12, right: 8 })
-        .onClick(() => this.open(str(this.task, 'id')))
+      }.alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center).layoutWeight(1)
+        .padding({ top: VSpace.sm, bottom: VSpace.sm, right: VSpace.sm })
+        .constraintSize({ minHeight: 56 }).onClick(() => this.open(str(this.task, 'id')))
       if (this.showMenu && this.shortcut) {
-        Button('···', { type: ButtonType.Circle }).width(44).height(44)
-          .fontSize(18).backgroundColor(Color.Transparent).fontColor($r('app.color.muted'))
+        Button({ type: ButtonType.Normal }) {
+          Text('⋯').fontSize(VType.title).fontColor($r('app.color.subtle'))
+        }.width(VSize.hit).height(VSize.hit).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText('任务操作 ' + str(this.task, 'title')).bindMenu(this.quickMenu)
       }
-    }.width('100%').padding({ left: str(this.task, 'parentId') ? 24 : 4 })
-      .backgroundColor(this.selected ? $r('app.color.accentSoft') : $r('app.color.surface')).borderRadius(16)
+    }.width('100%').padding({ left: str(this.task, 'parentId') ? VSpace.xxl : 0 })
+      .backgroundColor(this.selected ? $r('app.color.selected') : $r('app.color.surface'))
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.line') })
       .bindContextMenu(this.quickMenu, ResponseType.LongPress)
   }
 }

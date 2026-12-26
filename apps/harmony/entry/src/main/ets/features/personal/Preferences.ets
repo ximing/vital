@@ -1,7 +1,9 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { api } from '../../core/Api'
 import { Obj, obj, str, num, flag, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
-import { allowLeave, Segment, stamp, Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, confirmChange } from './Controls'
+import { allowLeave, Segment, stamp, Caption, Heading, SectionTitle, InputLine, TimeChoice, Feedback, RequestState, confirmChange } from './Controls'
 import { NOTIFICATIONS, TIMES, ZONES } from './Copy'
 import { notificationChanges, notificationDraft, withTime, preferredSection, executionCount } from './Models'
 import { changedFields, inwitSettings, mergeFields, preferencePayload, profileFields } from './Settings'
@@ -281,10 +283,10 @@ export struct Preferences {
 
   @Builder
   Profile() {
-    Heading({ label: '日期与清单' })
-    Row({ space: 8 }) {
-      Text('时区').fontColor($r('app.color.ink')).layoutWeight(1)
-      Action({ label: '常用时区', tap: () => this.chooseZone() })
+    SectionTitle({ label: '日期与清单', icon: $r('sys.symbol.calendar') })
+    Row({ space: VSpace.sm }) {
+      Text('时区').fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
+      VAction({ mode: 'plain', label: '常用时区', tap: () => this.chooseZone() })
     }.width('100%')
     InputLine({
       label: '例如 Asia/Shanghai',
@@ -292,64 +294,92 @@ export struct Preferences {
       write: (v: string) => { this.timezone = v },
       limit: 64
     })
-    Caption({ label: '每周开始于' })
-    Segment({ labels: ['周一', '周日'], selected: this.start ? '周一' : '周日',
-      choose: (day: string) => { this.start = day === '周一' ? 1 : 0; this.saveField(false, 'weekStartsOn') } })
-    Row({ space: 12 }) {
-      Text('完成任务时归档对应的收集条目').fontColor($r('app.color.ink')).layoutWeight(1)
+    Row({ space: VSpace.sm }) {
+      Text('每周开始于').fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
+      Column() {
+        Segment({ labels: ['周一', '周日'], selected: this.start ? '周一' : '周日',
+          choose: (day: string) => { this.start = day === '周一' ? 1 : 0; this.saveField(false, 'weekStartsOn') } })
+      }.width(134)
+    }.width('100%')
+    Row({ space: VSpace.md }) {
+      Text('完成任务时归档对应的收集条目').fontSize(VType.body).lineHeight('22fp')
+        .fontColor($r('app.color.ink')).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.archive }).selectedColor($r('app.color.accent'))
         .accessibilityText('完成任务时归档对应的收集条目').onChange((v: boolean) => {
           if (this.archive !== v) { this.archive = v; this.saveField(false, 'convertArchiveOnComplete') }
         })
+    }.width('100%').constraintSize({ minHeight: VSize.hit })
+    Divider().color($r('app.color.line')).margin({ bottom: VSpace.sm })
+    SectionTitle({ label: '助手', icon: $r('sys.symbol.wand_and_stars') })
+    Row({ space: VSpace.sm }) {
+      Text(this.daily < 0 ? '执行记录' : '今天执行 ' + this.daily + ' 次').fontSize(VType.body)
+        .fontColor($r('app.color.ink')).layoutWeight(1)
+      VAction({ mode: 'plain', label: '查看记录', tap: () => this.go('activity', 'runs') })
     }.width('100%')
-    Heading({ label: '助手' })
-    Row({ space: 8 }) {
-      Text(this.daily < 0 ? '执行记录' : '今天执行 ' + this.daily + ' 次').fontColor($r('app.color.ink')).layoutWeight(1)
-      Action({ label: '查看记录', tap: () => this.go('activity', 'runs') })
+    Row({ space: VSpace.md }) {
+      Column({ space: VSpace.xs }) {
+        Text('每日后台模型调用上限').fontSize(VType.body).fontColor($r('app.color.ink'))
+        Caption({ label: '手动调用不计入' })
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Column() {
+        InputLine({ label: '1 至 10000', numeric: true, value: this.limit, write: (v: string) => { this.limit = v },
+          commit: () => this.saveField(false, 'dailyModelCallLimit'), limit: 5 })
+      }.width(102)
     }.width('100%')
-    Caption({ label: '每日后台模型调用上限，手动调用不计入' })
-    InputLine({ label: '1 至 10000', numeric: true, value: this.limit, write: (v: string) => { this.limit = v },
-      commit: () => this.saveField(false, 'dailyModelCallLimit'), limit: 5 })
-    Flex({ wrap: FlexWrap.Wrap }) {
-      Action({ label: '保存偏好', tap: () => this.saveField(false), active: true })
-      Action({ label: '账号与设备', tap: () => this.go('account', '') })
-    }
+    Divider().color($r('app.color.line')).margin({ top: VSpace.sm })
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+      VAction({ mode: 'plain', label: '账号与设备', tap: () => this.go('account', '') })
+      VAction({ label: '保存偏好', tap: () => this.saveField(false), mode: 'primary' })
+    }.width('100%')
   }
 
   @Builder
   Notifications() {
-    Heading({ label: '通知内容' })
-    ForEach(Object.keys(NOTIFICATIONS), (key: string) => {
-      Row({ space: 12 }) {
-        Text(NOTIFICATIONS[key]).fontColor($r('app.color.ink')).fontSize(16).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: flag(this.notifications, key, true) })
-          .selectedColor($r('app.color.accent')).accessibilityText(NOTIFICATIONS[key]).onChange((v: boolean) => {
-            if (flag(this.notifications, key) !== v) {
-              this.notifications[key] = v
+    SectionTitle({ label: '通知内容', icon: $r('sys.symbol.bell') })
+    Column() {
+      ForEach(Object.keys(NOTIFICATIONS), (key: string) => {
+        Row({ space: VSpace.md }) {
+          Text(NOTIFICATIONS[key]).fontColor($r('app.color.ink')).fontSize(VType.body).layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: flag(this.notifications, key, true) })
+            .selectedColor($r('app.color.accent')).accessibilityText(NOTIFICATIONS[key]).onChange((v: boolean) => {
+              if (flag(this.notifications, key, true) !== v) {
+                this.notifications[key] = v
+                this.saveField(true, key)
+              }
+            })
+        }.width('100%').constraintSize({ minHeight: VSize.hit })
+      })
+    }.width('100%')
+    Divider().color($r('app.color.line')).margin({ bottom: VSpace.sm })
+    SectionTitle({ label: '通知与工作时间', icon: $r('sys.symbol.calendar') })
+    Caption({ label: '按账号时区，24 小时制。免打扰时间可同时留空。' })
+    Column() {
+      ForEach(Object.keys(TIMES), (key: string) => {
+        Column() {
+          TimeChoice({
+            label: TIMES[key], value: str(this.notifications, key), optional: key.startsWith('quietHours'),
+            write: (v: string) => {
+              this.notifications = withTime(this.notifications, key, v)
               this.saveField(true, key)
             }
           })
-      }.width('100%')
-    })
-    Heading({ label: '通知与工作时间' })
-    Caption({ label: '按账号时区，24 小时制。免打扰时间可同时留空。' })
-    ForEach(Object.keys(TIMES), (key: string) => {
+        }.width('100%').enabled(this.timeEnabled(key)).opacity(this.timeEnabled(key) ? 1 : 0.5)
+      })
+    }.width('100%')
+    Row({ space: VSpace.sm }) {
+      Text('每日排程上限（分钟）').fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
       Column() {
-        TimeChoice({
-          label: TIMES[key], value: str(this.notifications, key), optional: key.startsWith('quietHours'),
-          write: (v: string) => {
-            this.notifications = withTime(this.notifications, key, v)
-            this.saveField(true, key)
-          }
-        })
-      }.width('100%').enabled(this.timeEnabled(key)).opacity(this.timeEnabled(key) ? 1 : 0.5)
-    })
-    Caption({ label: '每日排程上限（分钟）' })
-    InputLine({ label: '30 至 1440', numeric: true, value: str(this.notifications, 'scheduleDayCapMinutes'),
-      write: (v: string) => { this.notifications['scheduleDayCapMinutes'] = v },
-      commit: () => this.saveField(true, 'scheduleDayCapMinutes'), limit: 4 })
-    Action({ label: '保存通知设置', tap: () => this.saveField(true), active: true })
+        InputLine({ label: '30 至 1440', numeric: true, value: str(this.notifications, 'scheduleDayCapMinutes'),
+          write: (v: string) => { this.notifications['scheduleDayCapMinutes'] = v },
+          commit: () => this.saveField(true, 'scheduleDayCapMinutes'), limit: 4 })
+      }.width(104)
+    }.width('100%')
+    Row() {
+      Blank()
+      VAction({ label: '保存通知设置', tap: () => this.saveField(true), mode: 'primary' })
+    }.width('100%')
     if (this.channelLoaded) {
+      Divider().color($r('app.color.line'))
       Row() {
         Heading({ label: '喵提醒' })
         Blank()
@@ -361,10 +391,10 @@ export struct Preferences {
       }
       InputLine({ label: '喵提醒昵称', value: this.nickname, write: (v: string) => { this.nickname = v }, limit: 64 })
       Row() {
-        Action({ label: '保存渠道', tap: () => this.saveChannel(), active: true })
+        VAction({ label: '保存渠道', tap: () => this.saveChannel() })
         if (this.channel) {
-          Action({
-            label: '测试渠道',
+          VAction({
+            label: '测试渠道', mode: 'plain',
             tap: () => {
               this.phase.save(async () => {
                 if (this.channelKey() !== this.firstChannel) throw new Error('请先保存渠道配置')
@@ -380,7 +410,7 @@ export struct Preferences {
 
   @Builder
   Inwit() {
-    Heading({ label: '导出到 Inwit' })
+    SectionTitle({ label: '导出到 Inwit', icon: $r('sys.symbol.link') })
     Caption({ label: '服务地址' })
     InputLine({
       label: 'https://inwit.aimo.plus',
@@ -392,18 +422,19 @@ export struct Preferences {
       Caption({ label: '切换服务地址后需要重新选择默认主题。' })
     }
     Caption({ label: this.connected ? '访问令牌已配置，留空保持不变' : '访问令牌' })
-    TextInput({ text: this.accessKey, placeholder: 'Inwit 访问令牌' }).type(InputType.Password).height(48)
-      .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink'))
-      .borderRadius(12).onChange((v: string) => { this.accessKey = v })
+    TextInput({ text: this.accessKey, placeholder: 'Inwit 访问令牌' }).type(InputType.Password).height(VSize.field)
+      .fontSize(VType.body).placeholderColor($r('app.color.subtle'))
+      .backgroundColor($r('app.color.field')).fontColor($r('app.color.ink'))
+      .borderRadius(VRadius.field).onChange((v: string) => { this.accessKey = v })
     if (this.tested && this.base.trim() === this.previousBase && !this.accessKey.trim()) {
       Caption({ label: this.topics.length ? '默认主题' : '当前账号没有可选主题' })
       Flex({ wrap: FlexWrap.Wrap }) {
-        Action({ label: '不指定', tap: () => { this.topic = '' }, active: !this.topic })
+        VAction({ label: '不指定', tap: () => { this.topic = '' }, mode: 'choice', active: !this.topic })
         ForEach(this.topics, (row: Obj) => {
-          Action({
+          VAction({
             label: str(row, 'title'),
             tap: () => { this.topic = str(row, 'id') },
-            active: this.topic === str(row, 'id')
+            mode: 'choice', active: this.topic === str(row, 'id')
           })
         })
       }
@@ -411,9 +442,9 @@ export struct Preferences {
       Caption({ label: '保存后测试连接以选择默认主题。' })
     }
     Flex({ wrap: FlexWrap.Wrap }) {
-      Action({ label: '保存连接', tap: () => this.saveInwit(), active: true })
+      VAction({ label: '保存连接', tap: () => this.saveInwit(), mode: 'primary' })
       if (this.connected) {
-        Action({ label: '测试连接', tap: () => this.testInwit() })
+        VAction({ mode: 'plain', label: '测试连接', tap: () => this.testInwit() })
       }
     }
   }
@@ -423,7 +454,8 @@ export struct Preferences {
       Column() {
         Segment({ labels: ['偏好', '通知', 'AI 模型', 'Inwit'], selected: this.section,
           choose: (section: string) => this.open(section) })
-      }.padding({ top: 10, left: 14, right: 14, bottom: 6 }).width('100%').constraintSize({ maxWidth: 700 })
+      }.padding({ top: VSpace.sm, left: VSpace.lg, right: VSpace.lg, bottom: VSpace.xs }).width('100%')
+        .constraintSize({ maxWidth: 660 })
         .enabled(!this.phase.saving && !this.phase.loading)
       Feedback({ phase: this.phase, retry: () => this.refresh() })
       if (this.providersVisited) {
@@ -435,7 +467,7 @@ export struct Preferences {
       if (this.section !== 'AI 模型') {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll(this.scroll) {
-            Column({ space: 14 }) {
+            Column({ space: VSpace.sm }) {
               if (this.section === '偏好') {
                 this.Profile()
               } else if (this.section === '通知') {
@@ -443,8 +475,8 @@ export struct Preferences {
               } else if (this.inwitLoaded) {
                 this.Inwit()
               }
-            }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)
-              .padding(this.paneWidth >= 620 ? 24 : 16).enabled(!this.phase.saving && !this.refreshing)
+            }.width('100%').constraintSize({ maxWidth: 660 }).alignItems(HorizontalAlign.Start)
+              .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).enabled(!this.phase.saving && !this.refreshing)
           }.height('100%').width('100%').align(Alignment.Top)
         }.layoutWeight(1).width('100%').pullToRefresh(!this.phase.saving && !this.phase.loading)
           .onRefreshing(() => this.refresh())

@@ -1,3 +1,4 @@
+import { VRadius, VSpace, VSize } from '../../design/Tokens'
 import { Obj } from '../../core/Json'
 import { previewLines, ReportLine } from './Model'
 import { ReadingBlock, reportBlock } from './Reader'
@@ -25,25 +26,25 @@ export struct Markdown {
 
   @Builder
   private token(line: ReportLine) {
-    Row({ space: 8 }) {
+    Row({ space: VSpace.sm }) {
       if (line.kind === 'task' && !line.done) {
         Row().width(16).height(16).borderRadius(5)
           .border({ width: 1.5, color: line.gone ? $r('app.color.muted') : $r('app.color.deep') })
       } else {
         SymbolGlyph(line.kind === 'task' ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.bookmark'))
-          .fontSize(18).fontColor([line.gone ? $r('app.color.muted') : $r('app.color.deep')])
+          .fontSize(VSize.icon).fontColor([line.gone ? $r('app.color.muted') : $r('app.color.deep')])
       }
-      Text(line.text + (line.gone ? '（已删除）' : '')).fontSize(this.fontPx - 1).lineHeight(this.fontPx + 8)
+      Text(line.text + (line.gone ? '（已删除）' : '')).fontSize(this.fontPx - 1).lineHeight((this.fontPx + VSpace.sm).toString() + 'fp')
         .fontColor(line.gone ? $r('app.color.muted') : $r('app.color.deep')).layoutWeight(1)
         .decoration({ type: line.done || line.gone ? TextDecorationType.LineThrough : TextDecorationType.None })
-    }.width('100%').constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8, left: 12, right: 12 })
-    .backgroundColor($r('app.color.accentSoft')).borderRadius(14).enabled(!line.gone)
+    }.width('100%').constraintSize({ minHeight: VSize.hit }).padding({ top: VSpace.sm, bottom: VSpace.sm, left: VSpace.md, right: VSpace.md })
+    .backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.control).enabled(!line.gone)
     .accessibilityGroup(true).accessibilityText((line.kind === 'task' ? (line.done ? '已完成任务 ' : '未完成任务 ') :
       '收集 ') + line.text + (line.gone ? ' 已删除' : '')).onClick(() => this.reference(line))
   }
 
   build() {
-    Column({ space: 6 }) {
+    Column({ space: VSpace.xs }) {
       ForEach(this.lines, (line: ReportLine) => {
         if (line.kind === 'image') {
           ReportImage({ imageId: line.id, label: line.text })

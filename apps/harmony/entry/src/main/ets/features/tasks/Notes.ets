@@ -1,7 +1,8 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { common } from '@kit.AbilityKit'
 import { formats, formatSelection, webUrl } from '../library/Model'
 import { Markdown } from '../library/Markdown'
-import { Chip } from './Controls'
 
 // Keep the selection in UTF-16 units. Focusing the URL field must not collapse the original range.
 @Component
@@ -89,43 +90,44 @@ export struct TaskNotes {
   markupBar() {
     if (!this.linkOpen) {
       Scroll() {
-        Row({ space: 6 }) {
+        Row({ space: VSpace.xs }) {
           ForEach(formats, (name: string, index: number) => {
-            Chip({ label: name, tap: () => this.apply(index) })
+            VAction({ mode: 'choice', label: name, tap: () => this.apply(index) })
           }, (name: string) => name)
         }
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off)
     } else {
       TextInput({ text: this.href, placeholder: 'https://…' }).type(InputType.URL)
-        .fontColor($r('app.color.ink')).backgroundColor($r('app.color.mutedSurface')).height(48)
+        .fontColor($r('app.color.ink')).backgroundColor($r('app.color.field')).height(VSize.field).borderRadius(VRadius.field)
         .maxLength(2048).onChange((s: string) => { this.href = s }).onSubmit(() => this.apply(9))
-      Row({ space: 8 }) {
-        Chip({ label: '取消', tap: () => {
+      Row({ space: VSpace.sm }) {
+        VAction({ label: '取消', tap: () => {
           this.href = ''
           this.problem = ''
           this.linkOpen = false
           this.focus(this.start, this.end)
         } })
-        Chip({ label: '插入链接', active: true, tap: () => this.apply(9) })
+        VAction({ mode: 'plain', label: '插入链接', tap: () => this.apply(9) })
       }
     }
   }
 
   build() {
-    Column({ space: 6 }) {
-      Row() {
-        Text('备注').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted')).layoutWeight(1)
-        Button(this.editing ? '完成编辑' : '编辑').height(44).fontSize(14).fontColor($r('app.color.deep'))
-          .backgroundColor(Color.Transparent).onClick(() => {
+    Column({ space: VSpace.xs }) {
+      if (this.editing || this.value.trim()) {
+        Row() {
+          Text('备注').fontSize(VType.control).fontColor($r('app.color.subtle')).layoutWeight(1)
+          VAction({ mode: 'plain', label: this.editing ? '预览' : '编辑', tap: () => {
             if (this.editing) this.finish()
             else this.begin()
-          })
-      }.width('100%')
+          } })
+        }.width('100%')
+      }
       if (this.editing) {
         this.markupBar()
         TextArea({ text: this.value, controller: this.controller, placeholder: '输入 Markdown 备注' })
-          .id(this.editorId).fontSize(16).fontColor($r('app.color.ink'))
-          .backgroundColor($r('app.color.elevated')).maxLength(50000)
+          .id(this.editorId).fontSize(VType.body).fontColor($r('app.color.ink'))
+          .backgroundColor($r('app.color.field')).borderRadius(VRadius.field).padding(VSpace.md).maxLength(50000)
           .constraintSize({ minHeight: 130, maxHeight: this.paneWidth >= 540 ? 440 : 270 })
           .onTextSelectionChange((a: number, b: number) => {
             if (!this.linkOpen) {
@@ -142,16 +144,16 @@ export struct TaskNotes {
       } else {
         Column() {
           if (this.value.trim()) {
-            Markdown({ body: this.value, follow: (link: string) => this.follow(link) })
+            Markdown({ body: this.value, fontPx: VType.label, follow: (link: string) => this.follow(link) })
           } else {
-            Text('添加备注').fontSize(16).fontColor($r('app.color.muted')).width('100%')
+            Text('添加备注').fontSize(VType.body).fontColor($r('app.color.muted')).width('100%')
           }
-        }.width('100%').padding({ top: 10, bottom: 12, left: 14, right: 14 }).constraintSize({ minHeight: 52 })
+        }.width('100%').padding({ bottom: VSpace.sm }).constraintSize({ minHeight: VSize.hit })
           .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-          .borderRadius(16).backgroundColor($r('app.color.elevated')).onClick(() => this.begin())
+          .onClick(() => this.begin())
       }
       if (this.problem) {
-        Text(this.problem).fontSize(13).fontColor($r('app.color.danger'))
+        Text(this.problem).fontSize(VType.control).fontColor($r('app.color.danger'))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

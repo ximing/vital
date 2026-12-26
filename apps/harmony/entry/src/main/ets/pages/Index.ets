@@ -1,3 +1,8 @@
+import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
+import { VAction, VIconButton } from '../design/Controls'
+import { VBrand } from '../design/Brand'
+import { VAvatar } from '../design/Rows'
+import { VNavigation } from '../design/Navigation'
 import { common } from '@kit.AbilityKit'
 import { KeyboardAvoidMode as WindowKeyboardMode } from '@kit.ArkUI'
 import { api } from '../core/Api'
@@ -8,7 +13,7 @@ import { checkUpdates, updateForeground } from '../core/Store'
 import { AiNotice } from '../features/AiNotice'
 import { canParseTask, quickCreate } from '../features/tasks/Model'
 import { markTask } from '../features/tasks/Controls'
-import { bottomTabs, quickTabs, navigate, Page, FoldGap, PaneLayout, pushTarget, tabs, titles } from '../core/Workspace'
+import { quickTabs, navigate, Page, FoldGap, PaneLayout, pushTarget, titles } from '../core/Workspace'
 import { sync } from '../core/Sync'
 import { PrivacyGate } from '../features/Privacy'
 import { Login } from '../features/Login'
@@ -18,9 +23,6 @@ import { Account } from '../features/Account'
 import { Tasks } from '../features/Tasks'
 import { Library } from '../features/Library'
 import { Personal } from '../features/Personal'
-
-const glyphs: Resource[] = [$r('sys.symbol.sun_max'), $r('sys.symbol.checkmark_square'),
-  $r('sys.symbol.calendar'), $r('sys.symbol.bookmark'), $r('sys.symbol.book'), $r('sys.symbol.person')]
 
 @Entry
 @Component
@@ -39,7 +41,6 @@ struct Index {
   @State private quickText: string = ''
   @State private quickError: string = ''
   @State private quickBusy: boolean = false
-  @State private avatarError: string = ''
   @State private useModel: boolean = false
   @State private selectionRevision: number = 0
   private previousTab: Page = new Page('today')
@@ -132,7 +133,6 @@ struct Index {
     this.previousTab = new Page('today')
     this.reportPeriod = ''
     this.reportDate = ''
-    this.avatarError = ''
     this.state = 'login'
     this.pending = ''
     this.offline = false
@@ -292,135 +292,114 @@ struct Index {
   }
 
   @Builder
+  quickNotice() {
+    if (this.useModel && canParseTask(api.user)) {
+      AiNotice({ label: 'AI 生成任务，请核对内容和时间' })
+    }
+  }
+
+  @Builder
+  quickField() {
+    Row({ space: 10 }) {
+      TextInput({ text: this.quickText, placeholder: this.useModel ? '明早九点提醒我寄快递' : '想做什么？' })
+        .layoutWeight(1).height(VSize.field).fontSize(VType.body).borderRadius(VRadius.field).fontColor($r('app.color.ink')).defaultFocus(true)
+        .enterKeyType(EnterKeyType.Send).maxLength(this.useModel ? 2000 : Math.max(500, this.quickText.length))
+        .backgroundColor($r('app.color.field')).placeholderColor($r('app.color.subtle'))
+        .enabled(!this.quickBusy).id('quick-title')
+        .onChange((text: string) => { this.quickText = text; this.quickError = '' })
+        .onSubmit(() => { this.submitQuick() })
+      VIconButton({ glyph: $r('sys.symbol.arrow_up'), label: '提交新任务', primary: true, busy: this.quickBusy,
+        disabled: !this.quickText.trim(), tap: () => { this.submitQuick() } })
+    }.width('100%')
+    if (this.quickError) {
+      Text(this.quickError).fontSize(VType.control).fontColor($r('app.color.danger'))
+    }
+  }
+
+  @Builder
+  quickOptions() {
+    Row({ space: 6 }) {
+      if (canParseTask(api.user)) {
+        Toggle({ type: ToggleType.Switch, isOn: this.useModel }).selectedColor($r('app.color.accent'))
+          .accessibilityText('智能解析').onChange((value: boolean) => { this.useModel = value })
+        Text('智能解析').fontSize(VType.control).fontColor($r('app.color.ink')).layoutWeight(1)
+      } else {
+        Text('默认存入收集箱').fontSize(VType.control).fontColor($r('app.color.muted')).layoutWeight(1)
+      }
+      VAction({ label: '详细编辑', mode: 'plain', tap: () => { this.detailedCreate() } })
+    }.width('100%').enabled(!this.quickBusy)
+  }
+
+  @Builder
   quickComposer() {
     Scroll() {
-      Column({ space: 16 }) {
-        Row() {
-          Text('快速新建').fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.xmark')).fontSize(17).fontColor([$r('app.color.ink')])
-          }.width(44).height(44).backgroundColor($r('app.color.mutedSurface')).accessibilityText('关闭并保留输入')
-            .enabled(!this.quickBusy).onClick(() => { this.quickOpen = false })
-        }.width('100%')
-        if (this.useModel && canParseTask(api.user)) {
-          AiNotice({ label: 'AI 生成任务，请核对内容和时间' })
-        }
-        Row({ space: 10 }) {
-          TextInput({ text: this.quickText, placeholder: this.useModel ? '明早九点提醒我寄快递' : '想做什么？' })
-            .layoutWeight(1).height(52).fontSize(17).fontColor($r('app.color.ink')).defaultFocus(true)
-            .enterKeyType(EnterKeyType.Send).maxLength(this.useModel ? 2000 : Math.max(500, this.quickText.length)).backgroundColor($r('app.color.mutedSurface'))
-            .enabled(!this.quickBusy).id('quick-title')
-            .onChange((text: string) => { this.quickText = text; this.quickError = '' })
-            .onSubmit(() => { this.submitQuick() })
-          Button({ type: ButtonType.Circle }) {
-            if (this.quickBusy) {
-              LoadingProgress().width(24).height(24).color($r('app.color.onAccent'))
-            } else {
-              SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(22).fontColor([$r('app.color.onAccent')])
-            }
-          }.width(48).height(48).backgroundColor($r('app.color.accent')).accessibilityText('提交新任务')
-            .enabled(!this.quickBusy && !!this.quickText.trim()).onClick(() => { this.submitQuick() })
-        }.width('100%')
-        if (this.quickError) {
-          Text(this.quickError).fontSize(14).fontColor($r('app.color.danger'))
-        }
-        Row({ space: 6 }) {
-          if (canParseTask(api.user)) {
-            Toggle({ type: ToggleType.Switch, isOn: this.useModel }).selectedColor($r('app.color.accent'))
-              .accessibilityText('智能解析').onChange((value: boolean) => { this.useModel = value })
-            Text('智能解析').fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
-          } else {
-            Text('默认存入收集箱').fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
+      Row({ space: this.layout.gap }) {
+        Column({ space: VSpace.sm }) {
+          Row() {
+            Text('快速新建').fontSize(VType.section).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.ink')).layoutWeight(1)
+            VIconButton({ glyph: $r('sys.symbol.xmark'), label: '关闭并保留输入', disabled: this.quickBusy,
+              tap: () => { this.quickOpen = false } })
+          }.width('100%')
+          if (!this.layout.gap) {
+            this.quickNotice()
           }
-          Button('详细编辑').height(44).padding({ left: 14, right: 14 }).fontSize(15)
-            .fontColor($r('app.color.deep')).backgroundColor($r('app.color.accentSoft'))
-            .onClick(() => { this.detailedCreate() })
-        }.width('100%').enabled(!this.quickBusy)
-      }.width('100%').padding({ left: 20, right: 20, top: 16, bottom: 24 })
-        .alignItems(HorizontalAlign.Start)
+          this.quickField()
+          if (!this.layout.gap) {
+            this.quickOptions()
+          }
+        }.width(this.layout.gap ? this.layout.rail + this.layout.main : '100%')
+          .padding({ left: VSpace.xl, right: VSpace.md, top: VSpace.sm, bottom: VSpace.lg })
+          .alignItems(HorizontalAlign.Start)
+        if (this.layout.gap > 0) {
+          Column({ space: VSpace.sm }) {
+            this.quickNotice()
+            this.quickOptions()
+          }.width(this.layout.side).padding(VSpace.lg).alignItems(HorizontalAlign.Start)
+        }
+      }.width('100%')
     }.width('100%').scrollBar(BarState.Off)
   }
 
   @Builder
-  navItem(route: string, index: number) {
-    Flex({ direction: this.layout.rail > 100 ? FlexDirection.Row : FlexDirection.Column,
-      justifyContent: this.layout.rail > 100 ? FlexAlign.Start : FlexAlign.Center, alignItems: ItemAlign.Center }) {
-      SymbolGlyph(glyphs[index]).fontSize(this.layout.rail > 100 ? 22 : 24)
-        .fontColor([this.stack[0].route === route ? $r('app.color.accent') : $r('app.color.muted')])
-      Text(titles[route]).fontSize(this.layout.rail > 100 ? 16 : 12).maxLines(1)
-        .margin({ top: this.layout.rail > 100 ? 0 : 3, left: this.layout.rail > 100 ? 14 : 0 })
-        .fontWeight(this.stack[0].route === route ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.stack[0].route === route ? $r('app.color.deep') : $r('app.color.muted'))
-    }.width('100%').height(this.layout.rail === 80 ? 66 : 52)
-      .padding({ left: this.layout.rail > 100 ? 16 : 0 })
-      .backgroundColor(this.layout.rail && this.stack[0].route === route ? $r('app.color.accentSoft') : Color.Transparent)
-      .borderRadius(18).accessibilityGroup(true).accessibilityText(titles[route]).id('tab-' + route)
-      .accessibilitySelected(this.stack[0].route === route).focusable(true)
-      .onClick(() => this.open(this.stack[0], route))
-  }
-
-  @Builder
-  rail() {
-    Scroll() {
-      Column({ space: 6 }) {
-        Row({ space: 10 }) {
-          Image($r('app.media.logo')).width(40).height(40).borderRadius(13)
-          if (this.layout.rail > 100) {
-            Text('Vital').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-          }
-        }.margin({ top: 12, bottom: 18 })
-        ForEach(tabs, (route: string, index: number) => {
-          this.navItem(route, index)
-        })
-      }.padding(10).width('100%')
-    }.height('100%').width(this.layout.rail).align(Alignment.Top).backgroundColor($r('app.color.surface'))
-      .scrollBar(BarState.Auto)
-  }
-
-  @Builder
   tool(icon: Resource, label: string, action: () => void) {
-    Button({ type: ButtonType.Circle }) {
-      SymbolGlyph(icon).fontSize(21).fontColor([$r('app.color.ink')])
-    }.height(44).width(44).accessibilityText(label).backgroundColor(Color.Transparent).onClick(action)
+    VIconButton({ glyph: icon, label: label, tap: action })
   }
 
   @Builder
   avatar(page: Page) {
     Button({ type: ButtonType.Circle }) {
-      if (str(api.user, 'avatarUrl').startsWith('https://') && this.avatarError !== str(api.user, 'avatarUrl')) {
-        Image(str(api.user, 'avatarUrl')).width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover)
-          .onError(() => { this.avatarError = str(api.user, 'avatarUrl') })
-      } else {
-        SymbolGlyph($r('sys.symbol.person_crop_circle_fill')).fontSize(26).fontColor([$r('app.color.ink')])
-      }
-    }.height(44).width(44).backgroundColor(Color.Transparent).accessibilityText('我的')
+      VAvatar({ name: str(api.user, 'displayName'), url: str(api.user, 'avatarUrl'), small: true })
+    }.padding(0).height(VSize.hit).width(VSize.hit).backgroundColor(Color.Transparent).accessibilityText('我的')
       .id('tab-me').onClick(() => this.open(page, 'me'))
   }
 
   @Builder
   pane(page: Page) {
     Column() {
-      Row({ space: 4 }) {
+      Row() {
         if (page.key !== this.stack[0].key) {
           this.tool($r('sys.symbol.chevron_left'), '返回', () => this.back(page))
         } else if (page.route === 'me' && !this.layout.rail) {
           this.tool($r('sys.symbol.chevron_left'), '返回', () => this.open(page, this.previousTab.route, this.previousTab.id))
         }
         Text(page.route === 'task' && !page.id ? '新建任务' : titles[page.route]).layoutWeight(1)
-          .fontColor($r('app.color.ink')).fontSize(page.key === this.stack[0].key ? 26 : 21)
-          .fontWeight(FontWeight.Bold).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor($r('app.color.ink')).fontSize(page.key === this.stack[0].key ? VType.title : VType.section)
+          .fontWeight(page.key === this.stack[0].key ? FontWeight.Bold : FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (page.key === this.stack[0].key) {
           this.tool($r('sys.symbol.magnifyingglass'), '搜索', () => this.open(page, 'search'))
           if (!quickTabs.includes(page.route)) {
             this.tool($r('sys.symbol.plus'), '新建任务', () => this.open(page, 'task'))
-          } else if (this.widthVp >= 600) {
-            this.tool($r('sys.symbol.plus'), '快速新建任务', () => this.quick())
+          } else {
+            VIconButton({ glyph: $r('sys.symbol.plus'), label: '快速新建任务', tap: () => this.quick() }).id('quick-add')
           }
           if (!this.layout.rail && page.route !== 'me') {
             this.avatar(page)
           }
         }
-      }.height(60).width('100%').padding({ left: page.key === this.stack[0].key ? 16 : 8, right: 10 })
+      }.constraintSize({ minHeight: VSize.nav }).width('100%')
+        .padding({ left: page.key === this.stack[0].key && (this.layout.rail || page.route !== 'me') ? VSpace.lg : 0,
+          right: VSpace.xs })
       Column() {
         if (['today', 'todos', 'schedule', 'task'].includes(page.route)) {
           Tasks({ route: page.route, entityId: page.id, initialTitle: page.initialTitle, revision: this.revision,
@@ -434,7 +413,7 @@ struct Index {
             paneWidth: this.layout.widthFor(this.stack, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         } else if (['inbox', 'capture', 'article', 'reports', 'report', 'search'].includes(page.route)) {
-          Library({ route: page.route, entityId: page.id, revision: this.revision, compact: this.widthVp < 600,
+          Library({ route: page.route, entityId: page.id, revision: this.revision,
             reportPeriod: this.reportPeriod, reportDate: this.reportDate,
             rememberReport: (period: string, at: string) => {
               this.reportPeriod = period
@@ -444,7 +423,7 @@ struct Index {
             paneWidth: this.layout.widthFor(this.stack, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         } else if (page.route === 'me' || page.route === 'account') {
-          Account({ route: page.route, revision: this.revision, compact: this.widthVp < 600,
+          Account({ route: page.route, revision: this.revision,
             go: (route: string, id: string) => this.open(page, route, id) })
         } else {
           Personal({ route: page.route, entityId: page.id, revision: this.revision, selectionRevision: this.selectionRevision,
@@ -456,61 +435,34 @@ struct Index {
       .margin({ right: this.layout.gap > 0 &&
         page.key === this.stack[Math.max(0, this.stack.length - 2)].key ? this.layout.gap : 0 })
       .visibility(this.layout.widthFor(this.stack, page) > 0 ? Visibility.Visible : Visibility.None)
-      .backgroundColor(this.layout.side > 0 && page.key !== this.stack[0].key ?
-        $r('app.color.surface') : $r('app.color.canvas'))
-  }
-
-  @Builder
-  bottomGroup(items: string[], offset: number) {
-    Row() {
-      ForEach(items, (route: string, index: number) => {
-        Column() {
-          this.navItem(route, index + offset)
-        }.layoutWeight(1)
-      })
-    }.height(60).padding({ left: 4, right: 4 }).backgroundColor($r('app.color.surface'))
-      .width(!this.layout.gap ? '100%' : offset > 0 ? this.layout.side : this.layout.main)
+      .backgroundColor(page.key === this.stack[0].key ? $r('app.color.canvas') : $r('app.color.surface'))
   }
 
   @Builder
   workspace() {
     if (this.offline) {
-      Text('同步暂停，点此重试').width('100%').padding(8).textAlign(TextAlign.Center)
-        .fontColor($r('app.color.danger')).fontSize(14).onClick(() => { sync.pull() })
+      Text('同步暂停，点此重试').width('100%').constraintSize({ minHeight: VSize.denseHit })
+        .textAlign(TextAlign.Center).fontColor($r('app.color.danger')).fontSize(VType.control).onClick(() => { sync.pull() })
     }
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      Row() {
-        if (this.layout.rail > 0) {
-          this.rail()
-        }
-        // The keyed subtree stays mounted on both sides of each width breakpoint.
-        ForEach(this.stack, (page: Page) => {
-          this.pane(page)
-        }, (page: Page) => page.key.toString())
-        if (this.stack.length === 1 && this.layout.side > 0) {
-          Column() {
-            Companion({ revision: this.revision,
-              go: (route: string, id: string) => this.open(this.stack[0], route, id) })
-          }.width(this.layout.side).height('100%')
-        }
-      }.height('100%').width('100%')
-      if (this.widthVp < 600 && this.stack.length === 1 && !this.keyboard && quickTabs.includes(this.stack[0].route)) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.plus')).fontSize(25).fontColor([$r('app.color.onAccent')])
-        }.width(56).height(56).backgroundColor($r('app.color.accent'))
-          .shadow(ShadowStyle.OUTER_DEFAULT_MD).margin({ right: 20, bottom: 18 })
-          .accessibilityText('快速新建任务').id('quick-add').onClick(() => this.quick())
+    Row() {
+      if (this.layout.rail > 0) {
+        VNavigation({ current: this.stack[0].route, rail: this.layout.rail,
+          choose: (route: string) => this.open(this.stack[0], route) })
+      }
+      // The keyed subtree stays mounted on both sides of each width breakpoint.
+      ForEach(this.stack, (page: Page) => {
+        this.pane(page)
+      }, (page: Page) => page.key.toString())
+      if (this.stack.length === 1 && this.layout.side > 0) {
+        Column() {
+          Companion({ revision: this.revision,
+            go: (route: string, id: string) => this.open(this.stack[0], route, id) })
+        }.width(this.layout.side).height('100%')
       }
     }.layoutWeight(1).width('100%')
     if (!this.layout.rail && (this.stack.length === 1 || this.layout.side > 0) && !this.keyboard) {
-      if (this.layout.gap > 0) {
-        Row({ space: this.layout.gap }) {
-          this.bottomGroup(bottomTabs.slice(0, 3), 0)
-          this.bottomGroup(bottomTabs.slice(3), 3)
-        }.width('100%').backgroundColor($r('app.color.surface'))
-      } else {
-        this.bottomGroup(bottomTabs, 0)
-      }
+      VNavigation({ current: this.stack[0].route, main: this.layout.main, side: this.layout.side, gap: this.layout.gap,
+        choose: (route: string) => this.open(this.stack[0], route) })
     }
   }
 
@@ -523,25 +475,25 @@ struct Index {
       } else if (this.state === 'welcome') {
         Welcome({ finish: (route: string) => this.ready(route, route === 'reports' ? 'weekly' : '') })
       } else if (this.state === 'login') {
-        Login({ paneWidth: this.widthVp, done: () => this.enter() })
+        Login({ done: () => this.enter() })
       } else {
         Column({ space: 18 }) {
-          Image($r('app.media.logo')).width(72).height(72).borderRadius(19)
+          VBrand()
           if (this.error) {
-            Text(this.error).fontColor($r('app.color.muted'))
-            Button('重新连接').backgroundColor($r('app.color.accent')).onClick(() => { this.restore() })
-            Button('退出当前账号').backgroundColor(Color.Transparent).fontColor($r('app.color.danger'))
-              .onClick(() => { api.logout().catch((err: Error) => this.toast(err.message)) })
+            Text(this.error).fontSize(VType.label).fontColor($r('app.color.muted'))
+            VAction({ label: '重新连接', mode: 'primary', tap: () => { this.restore() } })
+            VAction({ label: '退出当前账号', danger: true,
+              tap: () => { api.logout().catch((err: Error) => this.toast(err.message)) } })
           } else {
-            LoadingProgress().color($r('app.color.accent')).width(36)
+            LoadingProgress().color($r('app.color.accent')).width(24).height(24)
           }
         }.padding(22).width('100%').height('100%').justifyContent(FlexAlign.Center)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
       .bindSheet($$this.quickOpen, this.quickComposer(), {
         height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
-        preferType: this.widthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM,
-        width: Math.min(Math.max(this.widthVp, 280), 480),
+        // Center sheets on API 20–22 clamp FIT_CONTENT to at least 320 vp.
+        preferType: SheetType.BOTTOM, width: this.layout.gap ? this.widthVp : Math.min(this.widthVp, 480),
         backgroundColor: $r('app.color.elevated'),
         keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
         onWillDismiss: (action: DismissSheetAction) => { if (!this.quickBusy) action.dismiss() },

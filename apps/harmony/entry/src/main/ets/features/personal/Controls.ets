@@ -1,4 +1,6 @@
 import { UIContext } from '@kit.ArkUI'
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction, VIconButton, VSegment } from '../../design/Controls'
 
 import { Obj, str } from '../../core/Json'
 import { api } from '../../core/Api'
@@ -87,7 +89,21 @@ export struct Heading {
   @Prop label: string
 
   build() {
-    Text(this.label).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+    Text(this.label).fontSize(VType.section).lineHeight('24fp').fontWeight(FontWeight.Medium)
+      .fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_WORD)
+  }
+}
+
+@Component
+export struct SectionTitle {
+  @Prop label: string
+  icon: Resource = $r('sys.symbol.book')
+
+  build() {
+    Row({ space: VSpace.sm }) {
+      SymbolGlyph(this.icon).fontSize(VSize.icon).fontColor([$r('app.color.accent')])
+      Heading({ label: this.label })
+    }.constraintSize({ minHeight: 28 })
   }
 }
 
@@ -96,24 +112,8 @@ export struct Caption {
   @Prop label: string
 
   build() {
-    Text(this.label).fontSize(14).lineHeight(20).fontColor($r('app.color.muted'))
-  }
-}
-
-@Component
-export struct Action {
-  @Prop label: string
-  @Prop active: boolean = false
-  @Prop danger: boolean = false
-  tap: () => void = () => {}
-
-  build() {
-    Button(this.label, { type: ButtonType.Capsule })
-      .fontSize(14).height(44).accessibilityText(this.label).padding({ left: 13, right: 13 })
-      .constraintSize({ maxWidth: '100%' }).margin({ right: 6, bottom: 6 })
-      .fontColor(this.danger ? $r('app.color.danger') : this.active ? $r('app.color.onAccent') : $r('app.color.deep'))
-      .backgroundColor(this.active ? $r('app.color.accent') : $r('app.color.mutedSurface'))
-      .onClick(() => this.tap())
+    Text(this.label).fontSize(VType.control).lineHeight('20fp')
+      .fontColor($r('app.color.muted')).wordBreak(WordBreak.BREAK_WORD)
   }
 }
 
@@ -124,18 +124,13 @@ export struct Segment {
   choose: (label: string) => void = () => {}
 
   build() {
-    Row({ space: 2 }) {
-      ForEach(this.labels, (label: string) => {
-        Button({ type: ButtonType.Normal }) {
-          Text(label).fontSize(14).maxLines(2).textAlign(TextAlign.Center)
-            .fontWeight(this.selected === label ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(this.selected === label ? $r('app.color.deep') : $r('app.color.muted'))
-        }.layoutWeight(1).height(44).padding(0).borderRadius(12)
-          .backgroundColor(this.selected === label ? $r('app.color.elevated') : Color.Transparent)
-          .accessibilityText(label + (this.selected === label ? '，已选中' : ''))
-          .onClick(() => { if (this.selected !== label) this.choose(label) })
-      })
-    }.padding(4).width('100%').borderRadius(16).backgroundColor($r('app.color.mutedSurface'))
+    VSegment({
+      labels: this.labels,
+      selected: this.labels.indexOf(this.selected),
+      select: (index: number) => {
+        if (this.labels[index] && this.labels[index] !== this.selected) this.choose(this.labels[index])
+      }
+    })
   }
 }
 
@@ -149,11 +144,12 @@ export struct InputLine {
   write: (text: string) => void = () => {}
 
   build() {
-    TextInput({ placeholder: this.label, text: this.value }).maxLength(this.limit).height(48)
+    TextInput({ placeholder: this.label, text: this.value }).maxLength(this.limit).height(VSize.field)
+      .fontSize(VType.body).placeholderColor($r('app.color.subtle'))
       .type(this.numeric ? InputType.Number : InputType.Normal).accessibilityText(this.label)
       .onBlur(() => this.commit())
-      .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink'))
-      .borderRadius(12).onChange((v: string) => this.write(v))
+      .backgroundColor($r('app.color.field')).fontColor($r('app.color.ink'))
+      .borderRadius(VRadius.field).onChange((v: string) => this.write(v))
   }
 }
 
@@ -167,23 +163,21 @@ export struct ProposalText {
     if (width <= 0) return
     const measure = this.getUIContext().getMeasureUtils()
     const full = measure.measureTextSize({
-      textContent: this.body, fontSize: 16, lineHeight: 24, constraintWidth: width
+      textContent: this.body, fontSize: VType.body, lineHeight: '23fp', constraintWidth: width
     })
     const preview = measure.measureTextSize({
-      textContent: this.body, fontSize: 16, lineHeight: 24, constraintWidth: width, maxLines: 2
+      textContent: this.body, fontSize: VType.body, lineHeight: '23fp', constraintWidth: width, maxLines: 2
     })
     this.multiline = Number(full.height) > Number(preview.height)
   }
 
   build() {
     Column() {
-      Text(this.body).width('100%').fontColor($r('app.color.ink')).fontSize(16).lineHeight(24)
+      Text(this.body).width('100%').fontColor($r('app.color.ink')).fontSize(VType.body).lineHeight('23fp').wordBreak(WordBreak.BREAK_WORD)
         .maxLines(this.expanded ? 100000 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
         .onAreaChange((_old: Area, area: Area) => { this.measure(Number(area.width)) })
       if (this.multiline || this.expanded) {
-        Button(this.expanded ? '收起' : '展开全文').fontColor($r('app.color.deep')).height(44)
-          .padding({ left: 4, right: 12 }).backgroundColor(Color.Transparent).fontSize(14)
-          .onClick(() => { this.expanded = !this.expanded })
+        VAction({ label: this.expanded ? '收起' : '展开全文', mode: 'plain', tap: () => { this.expanded = !this.expanded } })
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -198,19 +192,19 @@ export struct Feedback {
     Column() {
       if (this.phase.saving || this.phase.loading) {
         LoadingProgress()
-          .width(21).height(21).color($r('app.color.accent')).margin(6)
+          .width(VSize.icon).height(VSize.icon).color($r('app.color.accent')).margin(VSpace.sm)
       }
       if (this.phase.loadError || this.phase.error || this.phase.notice) {
         Row({ space: 8 }) {
-          Text(this.phase.error || this.phase.loadError || this.phase.notice).fontSize(14)
+          Text(this.phase.error || this.phase.loadError || this.phase.notice).fontSize(VType.label)
             .fontColor(this.phase.error || this.phase.loadError ? $r('app.color.danger') : $r('app.color.deep'))
             .layoutWeight(1)
           if (this.phase.loadError && !this.phase.error) {
-            Action({ label: '重试', tap: this.retry })
+            VAction({ mode: 'plain', label: '重试', tap: this.retry })
           } else {
-            Action({ label: '关闭', tap: () => this.phase.clear() })
+            VAction({ mode: 'plain', label: '关闭', tap: () => this.phase.clear() })
           }
-        }.padding({ left: 16, right: 10, top: 6 })
+        }.padding({ left: VSpace.lg, right: VSpace.sm }).backgroundColor($r('app.color.secondarySurface'))
       }
     }.width('100%').backgroundColor($r('app.color.surface'))
   }
@@ -236,15 +230,13 @@ export struct TimeChoice {
   }
 
   build() {
-    Row({ space: 8 }) {
-      Text(this.label).fontSize(15).fontColor($r('app.color.ink')).layoutWeight(1)
-      Action({ label: this.value || '选择时间', tap: () => this.choose() })
+    Row({ space: VSpace.xs }) {
+      Text(this.label).fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
+      VAction({ label: this.value || '选择时间', mode: this.value ? 'plain' : 'soft', tap: () => this.choose() })
       if (this.optional && this.value) {
-        Button('×').padding(0).fontSize(20).height(44).width(44)
-          .fontColor($r('app.color.muted')).backgroundColor($r('app.color.mutedSurface'))
-          .accessibilityText('清空' + this.label).onClick(() => this.write(''))
+        VIconButton({ glyph: $r('sys.symbol.xmark'), label: '清空' + this.label, tap: () => this.write('') })
       }
-    }.width('100%')
+    }.width('100%').constraintSize({ minHeight: VSize.hit })
   }
 }
 

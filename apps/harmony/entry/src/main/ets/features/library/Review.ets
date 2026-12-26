@@ -1,6 +1,8 @@
+import { VType, VSize, VSpace } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { api } from '../../core/Api'
 import { Obj, rows, str, flag, num } from '../../core/Json'
-import { notice, Chip, Issue } from './Controls'
+import { notice, Issue } from './Controls'
 
 const sections: string[] = ['completed', 'carried', 'captured', 'habitProgress']
 const headings: string[] = ['已完成', '结转', '收集', '习惯']
@@ -74,43 +76,43 @@ export struct Review {
 
   @Builder
   private section(key: string, index: number) {
-    Column({ space: 5 }) {
-      Row({ space: 8 }) {
-        Text(headings[index]).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
-        Text(rows(this.review, key).length.toString()).fontSize(16).fontColor($r('app.color.deep'))
+    Column({ space: VSpace.xs }) {
+      Row({ space: VSpace.sm }) {
+        Text(headings[index]).fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text(rows(this.review, key).length.toString()).fontSize(VType.control).fontColor($r('app.color.muted'))
         SymbolGlyph(this.open.includes(key) ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-          .fontSize(15).fontColor([$r('app.color.muted')])
-      }.width('100%').constraintSize({ minHeight: 48 }).accessibilityGroup(true)
+          .fontSize(VType.caption).fontColor([$r('app.color.subtle')])
+      }.width('100%').constraintSize({ minHeight: VSize.hit }).accessibilityGroup(true)
       .accessibilityText(headings[index] + ' ' + rows(this.review, key).length.toString() +
         (this.open.includes(key) ? '，已展开' : '，已折叠')).onClick(() => this.toggle(key))
       if (this.open.includes(key)) {
         if (!rows(this.review, key).length) {
-          Text('本期没有记录').fontSize(14).fontColor($r('app.color.muted')).margin({ bottom: 6 })
+          Text('本期没有记录').fontSize(VType.label).fontColor($r('app.color.muted')).margin({ bottom: 6 })
         }
         ForEach(rows(this.review, key), (item: Obj) => {
-          Row({ space: 8 }) {
+          Row({ space: VSpace.sm }) {
             if (key === 'completed') {
-              SymbolGlyph($r('sys.symbol.checkmark_circle')).fontColor([$r('app.color.deep')]).fontSize(18)
+              SymbolGlyph($r('sys.symbol.checkmark_circle')).fontColor([$r('app.color.deep')]).fontSize(VSize.icon)
             } else if (key === 'carried' && !flag(item, 'deleted')) {
-              Chip({ label: str(item, 'completionId') ? '撤销' : str(item, 'status') === 'done' ? '已完成' : '完成',
-                disabled: this.sending, action: () => this.change(item) })
+              VAction({ label: str(item, 'completionId') ? '撤销' : str(item, 'status') === 'done' ? '已完成' : '完成',
+                mode: 'plain', disabled: this.sending, tap: () => this.change(item) })
             }
-            Text(str(item, 'title')).fontSize(15).fontColor($r('app.color.ink')).lineHeight(22).layoutWeight(1)
-              .constraintSize({ minHeight: 44 }).enabled(!flag(item, 'deleted'))
+            Text(str(item, 'title')).fontSize(VType.label).fontColor($r('app.color.ink')).lineHeight('21fp').layoutWeight(1)
+              .constraintSize({ minHeight: VSize.hit }).enabled(!flag(item, 'deleted'))
               .decoration({ type: flag(item, 'deleted') || (key === 'carried' && str(item, 'status') === 'done') ?
                 TextDecorationType.LineThrough : TextDecorationType.None })
               .onClick(() => this.openItem(item))
             if (key === 'habitProgress') {
               Text(num(item, 'done').toString() + (num(item, 'target') ? ' / ' + num(item, 'target').toString() : ' 次'))
-                .fontSize(13).fontColor($r('app.color.deep'))
+                .fontSize(VType.control).fontColor($r('app.color.deep'))
             } else if (flag(item, 'deleted')) {
-              Text('已删除').fontSize(13).fontColor($r('app.color.muted'))
+              Text('已删除').fontSize(VType.control).fontColor($r('app.color.muted'))
             } else if (key === 'completed' && str(item, 'completedAt')) {
-              Text(this.clock(str(item, 'completedAt'))).fontSize(13).fontColor($r('app.color.muted'))
+              Text(this.clock(str(item, 'completedAt'))).fontSize(VType.control).fontColor($r('app.color.muted'))
             } else if (key === 'carried' && str(item, 'status') === 'done' && str(item, 'completedAt')) {
-              Text('后续完成').fontSize(13).fontColor($r('app.color.muted'))
+              Text('后续完成').fontSize(VType.control).fontColor($r('app.color.muted'))
             } else if (key === 'captured') {
-              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.muted')])
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(VType.body).fontColor([$r('app.color.muted')])
             }
           }.width('100%')
         }, (item: Obj, i: number) => i.toString() + str(item, 'taskId') + str(item, 'inboxId') + str(item, 'title') +
@@ -125,9 +127,9 @@ export struct Review {
         Issue({ message: this.error, retry: () => this.refresh() })
       }
       ForEach(sections, (key: string, index: number) => {
+        Divider().color($r('app.color.line'))
         this.section(key, index)
       }, (key: string) => key)
-    }.width('100%').padding({ left: 15, right: 15, top: 6, bottom: 6 })
-    .borderRadius(16).backgroundColor($r('app.color.surface'))
+    }.width('100%').padding({ bottom: VSpace.sm })
   }
 }

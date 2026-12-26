@@ -1,9 +1,10 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
 import { Obj, num, rows, str } from '../../core/Json'
 import { AiNotice } from '../AiNotice'
 import { canUndoThread, threadNotice } from './Briefing'
-import { Chip } from './Controls'
 import { localStamp, todayIn } from './Model'
 
 @Component
@@ -74,46 +75,52 @@ export struct EnergyPad {
   }
 
   build() {
-    Column({ space: 6 }) {
-      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-        space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(4) } }) {
-        Text('精力').fontSize(15).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
-        ForEach([1, 2, 3, 4, 5], (level: number) => {
-          Button(String(level), { type: ButtonType.Circle }).width(44).height(44).fontSize(16)
-            .backgroundColor(this.logs.length && num(this.logs[0], 'energy') === level ?
-              $r('app.color.accent') : $r('app.color.surface'))
-            .fontColor(this.logs.length && num(this.logs[0], 'energy') === level ?
-              $r('app.color.onAccent') : $r('app.color.ink'))
-            .accessibilityText('记录精力 ' + level).onClick(() => this.save(level))
-        })
-      }
-      Row({ space: 8 }) {
+    Column() {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
+        Row({ space: VSpace.xs }) {
+          SymbolGlyph($r('sys.symbol.bolt')).fontSize(VType.label).fontColor([$r('app.color.deep')])
+          Text('精力').fontSize(VType.label).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
+        }
+        Row() {
+          ForEach([1, 2, 3, 4, 5], (level: number) => {
+            Button({ type: ButtonType.Normal }) {
+              Text(String(level)).fontSize(VType.label).fontWeight(FontWeight.Medium)
+                .width(VSize.action).height(VSize.action).textAlign(TextAlign.Center).borderRadius(VRadius.control)
+                .backgroundColor(this.logs.length && num(this.logs[0], 'energy') === level ?
+                  $r('app.color.accentSoft') : $r('app.color.surface'))
+                .fontColor(this.logs.length && num(this.logs[0], 'energy') === level ?
+                  $r('app.color.deep') : $r('app.color.muted'))
+            }.width(VSize.denseHit).height(VSize.hit).padding(0).backgroundColor(Color.Transparent)
+              .accessibilityText('记录精力 ' + level).onClick(() => this.save(level))
+          })
+        }
+      }.width('100%')
+      Row({ space: VSpace.sm }) {
         Text(this.busy ? '正在记录…' : this.logs.length ? this.summary(this.logs[0]) : '点按数字记录当前精力')
-          .fontSize(13).fontColor($r('app.color.muted')).layoutWeight(1).maxLines(this.details ? 12 : 2)
+          .fontSize(VType.caption).fontColor($r('app.color.subtle')).layoutWeight(1).maxLines(this.details ? 12 : 2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button(this.details ? '收起' : this.mood || this.note.trim() ? '继续填写' : '补充心情')
-          .height(44).fontSize(14).fontColor($r('app.color.accent')).backgroundColor(Color.Transparent)
-          .onClick(() => this.details = !this.details)
+        VAction({ mode: 'plain', label: this.details ? '收起' : this.mood || this.note.trim() ? '继续填写' : '补充心情',
+          tap: () => this.details = !this.details })
       }.width('100%')
       if (this.details) {
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(4) } }) {
           ForEach(['平静', '疲惫', '专注', '焦虑', '开心'], (word: string) => {
-            Chip({ label: word, active: word === this.mood, tap: () => {
+            VAction({ mode: 'choice', label: word, active: word === this.mood, tap: () => {
               this.mood = word === this.mood ? '' : word
               this.report()
             } })
           })
         }
-        TextInput({ text: this.note, placeholder: '写下感受后，点上方数字保存' }).maxLength(200).height(48)
-          .fontSize(15).fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
+        TextInput({ text: this.note, placeholder: '写下感受后，点上方数字保存' }).maxLength(200).height(VSize.field)
+          .fontSize(VType.body).fontColor($r('app.color.ink')).backgroundColor($r('app.color.field')).borderRadius(VRadius.field)
           .onChange((s: string) => { this.note = s; this.report() })
         ForEach(this.logs.slice(1), (item: Obj) => {
-          Text(this.summary(item)).fontSize(14).fontColor($r('app.color.muted'))
+          Text(this.summary(item)).fontSize(VType.label).fontColor($r('app.color.muted'))
         })
       }
       if (this.error) {
-        Text(this.error + ' · 刷新记录').fontSize(14).fontColor($r('app.color.danger'))
-          .constraintSize({ minHeight: 44 }).onClick(() => this.load())
+        Text(this.error + ' · 刷新记录').fontSize(VType.label).fontColor($r('app.color.danger'))
+          .constraintSize({ minHeight: VSize.hit }).onClick(() => this.load())
       }
     }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
   }
@@ -151,13 +158,13 @@ export struct ThreadCard {
   }
 
   build() {
-    Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        Text(str(this.thread, 'name')).fontSize(16).layoutWeight(1).maxLines(2).fontWeight(FontWeight.Medium)
+    Column({ space: VSpace.sm }) {
+      Row({ space: VSpace.xs }) {
+        Text(str(this.thread, 'name')).fontSize(VType.body).layoutWeight(1).maxLines(2).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ink')).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (str(this.thread, 'ruleSignal')) {
           Text(str(this.thread, 'ruleSignal') === 'alert' ? '需关注' : str(this.thread, 'ruleSignal') === 'up' ? '推进中' : '平稳')
-            .fontSize(12).fontColor(str(this.thread, 'ruleSignal') === 'alert' ?
+            .fontSize(VType.caption).fontColor(str(this.thread, 'ruleSignal') === 'alert' ?
               $r('app.color.danger') : $r('app.color.accent'))
         }
       }.width('100%')
@@ -165,21 +172,21 @@ export struct ThreadCard {
         AiNotice({ label: threadNotice(this.thread) })
       }
       if (str(this.thread, 'agentHeadline')) {
-        Text(str(this.thread, 'agentHeadline')).fontSize(14).maxLines(3)
+        Text(str(this.thread, 'agentHeadline')).fontSize(VType.label).maxLines(3)
           .fontColor($r('app.color.ink')).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       if (str(this.thread, 'ruleNextStep')) {
-        Text('下一步 · ' + str(this.thread, 'ruleNextStep')).fontSize(14).maxLines(3)
+        Text('下一步 · ' + str(this.thread, 'ruleNextStep')).fontSize(VType.label).maxLines(3)
           .fontColor($r('app.color.muted')).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       Text(num(this.thread, 'openTaskCount') + ' 项待办  ·  ' + num(this.thread, 'materialCount') + ' 条资料' +
         (str(this.thread, 'agentState') === 'pending' ? '  ·  更新中' : ''))
-        .fontSize(13).fontColor($r('app.color.muted'))
+        .fontSize(VType.control).fontColor($r('app.color.muted'))
       if (str(this.thread, 'agentState') === 'failed') {
-        Chip({ label: '重试更新', tap: () => this.act(this.thread, 'refresh') })
+        VAction({ label: '重试更新', tap: () => this.act(this.thread, 'refresh') })
       }
-    }.width(this.cardWidth).constraintSize({ minHeight: 110 }).padding(14).alignItems(HorizontalAlign.Start)
-      .backgroundColor($r('app.color.surface')).borderRadius(16)
+    }.width(this.cardWidth).constraintSize({ minHeight: 88 }).padding(VSpace.md).alignItems(HorizontalAlign.Start)
+      .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
       .onClick(() => this.act(this.thread, 'open')).bindContextMenu(this.actions, ResponseType.LongPress)
   }
 }

@@ -1,3 +1,5 @@
+import { VType, VSpace } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs, picker } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
@@ -144,25 +146,19 @@ export struct CalendarImport {
 
   @Builder
   private hint(label: string) {
-    Text(label).width('100%').fontSize(14).fontColor($r('app.color.muted'))
+    Text(label).width('100%').fontSize(VType.control).lineHeight('20fp').fontColor($r('app.color.muted'))
   }
 
   @Builder
   private action(label: string, primary: boolean, tap: () => void) {
-    Button({ type: ButtonType.Normal }) {
-      Text(label).fontSize(15).fontWeight(FontWeight.Medium)
-        .fontColor(primary ? $r('app.color.onAccent') : $r('app.color.deep'))
-    }.padding({ top: 10, bottom: 10, left: 15, right: 15 })
-    .constraintSize({ minHeight: 48, maxWidth: '100%' }).borderRadius(24)
-    .backgroundColor(primary ? $r('app.color.accent') : $r('app.color.mutedSurface'))
-    .accessibilityText(label).enabled(!this.busy).onClick(tap)
+    VAction({ label: label, mode: primary ? 'primary' : 'soft', disabled: this.busy, tap: tap })
   }
 
   @Builder
   private entries() {
     ForEach(this.preview.events.slice(this.page * PAGE, (this.page + 1) * PAGE), (item: FileEvent) => {
-      Column({ space: 4 }) {
-        Text(item.title).fontSize(16).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+      Column({ space: VSpace.xs }) {
+        Text(item.title).fontSize(VType.body).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
         this.hint(this.time(item))
       }.width('100%').alignItems(HorizontalAlign.Start)
       Divider().color($r('app.color.line'))
@@ -184,7 +180,7 @@ export struct CalendarImport {
 
   build() {
     Column({ space: 10 }) {
-      Text('导入日历文件').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text('导入日历文件').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
       this.hint('手动选择 .ics 文件（最多 1 MB），预览后确认导入。文件变动不会自动同步。')
       this.hint('仅导入今天起八天内开始的单次日程，最多 200 项。')
       if (this.preview.day) {
@@ -205,7 +201,7 @@ export struct CalendarImport {
         this.hint(this.preview.day ? '正在导入…' : '正在读取…')
       }
       if (this.error) {
-        Text(this.error).fontSize(14).fontColor($r('app.color.danger'))
+        Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger'))
       }
       if (this.notice) {
         this.hint(this.notice)

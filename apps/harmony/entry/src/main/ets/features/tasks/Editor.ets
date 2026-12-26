@@ -1,3 +1,5 @@
+import { VType, VSpace, VRadius, VSize, VSegmentMetrics } from '../../design/Tokens'
+import { VAction, VSegment } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api, ApiError } from '../../core/Api'
 import { AiNotice } from '../AiNotice'
@@ -5,13 +7,13 @@ import { TaskNotes } from './Notes'
 import { SaveQueue } from './SaveQueue'
 import { guard } from '../../core/Guard'
 import { Obj, flag, obj, rows, str } from '../../core/Json'
-import { Chip, DateField, TaskLine, toggleTask, markTask } from './Controls'
+import { DateField, TaskLine, toggleTask, markTask } from './Controls'
 import { calendarHint, canDraft, editorBody, listPath, newTaskFields, newerVersion, PRIORITY, shiftDay, TaskFields, todayIn, versionedPatch } from './Model'
 
 const REPEAT = ['', 'daily', 'weekly', 'monthly', 'yearly', 'weekdays', 'weekends', 'holidays', 'legal_workdays']
 const REPEAT_LABEL = ['不重复', '每天', '每周', '每月', '每年', '周一至周五', '周末', '节假日', '法定工作日']
 const REMIND = ['none', 'custom', 'due', '5', '15', '30', '60', '1440']
-const REMIND_LABEL = ['无', '自定义', '到期', '提前 5 分', '15 分', '30 分', '1 小时', '1 天']
+const REMIND_LABEL = ['无', '自定义', '到期', '提前 5 分钟', '提前 15 分钟', '提前 30 分钟', '提前 1 小时', '提前 1 天']
 const STATUS = ['todo', 'doing', 'canceled']
 const STATUS_LABEL = ['待办', '进行中', '放弃']
 
@@ -413,73 +415,157 @@ export struct TaskEditor {
 
   @Builder
   caption(text: string) {
-    Text(text).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted')).margin({ top: 8 })
+    Text(text).fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      .margin({ top: VSpace.md, bottom: VSpace.xs })
   }
 
   @Builder
   basics() {
     if (str(this.task, 'parentId')) {
       Text('‹  主任务' + (this.parentTitle ? '  ·  ' + this.parentTitle : '')).width('100%')
-        .fontSize(15).fontColor($r('app.color.accent')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .constraintSize({ minHeight: 44 }).onClick(() => this.go('task', str(this.task, 'parentId')))
+        .fontSize(VType.body).fontColor($r('app.color.accent')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ minHeight: VSize.hit }).onClick(() => this.go('task', str(this.task, 'parentId')))
     }
-    TextArea({ text: this.form.title, placeholder: '任务标题' })
-      .fontColor($r('app.color.ink')).fontSize(20).fontWeight(FontWeight.Medium)
-      .backgroundColor($r('app.color.elevated')).constraintSize({ minHeight: 48 }).maxLength(500).maxLines(5).onChange((s: string) => this.form.title = s)
-      .onBlur(() => { this.flush().catch(() => {}) })
+    Row({ space: VSpace.xs }) {
+      TextArea({ text: this.form.title, placeholder: '任务标题' })
+        .fontColor($r('app.color.ink')).fontSize(VType.title).fontWeight(FontWeight.Medium)
+        .layoutWeight(1).padding({ left: 0, right: 0, top: VSpace.sm, bottom: VSpace.sm }).backgroundColor(Color.Transparent)
+        .constraintSize({ minHeight: VSize.hit }).maxLength(500).maxLines(5).onChange((s: string) => this.form.title = s)
+        .onBlur(() => { this.flush().catch(() => {}) })
+      if (this.form.status !== 'done' && !str(this.task, 'parentId')) {
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph(this.form.pinned ? $r('sys.symbol.pin_fill') : $r('sys.symbol.pin')).fontSize(VSize.icon)
+            .fontColor([this.form.pinned ? $r('app.color.accent') : $r('app.color.subtle')])
+        }.width(VSize.hit).height(VSize.hit).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText(this.form.pinned ? '取消置顶' : '置顶')
+          .onClick(() => this.form.pinned = !this.form.pinned)
+      }
+    }.width('100%').alignItems(VerticalAlign.Top)
     TaskNotes({ value: this.form.notes, editorId: 'task-notes-' + this.entityId, paneWidth: this.paneWidth,
       change: (s: string) => { this.form.notes = s }, commit: () => { this.flush().catch(() => {}) } })
+    this.rule()
     if (this.form.status !== 'done') {
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        ForEach(STATUS, (value: string, index: number) => {
-          Chip({ label: STATUS_LABEL[index], active: value === this.form.status, tap: () => this.form.status = value })
-        })
-        if (!str(this.task, 'parentId')) {
-          Chip({ label: '置顶', active: this.form.pinned, tap: () => this.form.pinned = !this.form.pinned })
-        }
-      }
+      Row({ space: VSpace.sm }) {
+        Text('状态').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
+        Column() {
+          VSegment({ labels: STATUS_LABEL, selected: STATUS.indexOf(this.form.status),
+            select: (index: number) => this.form.status = STATUS[index] })
+        }.width(this.controlWidth())
+      }.width('100%')
     }
-    this.caption('优先级')
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-      ForEach(PRIORITY, (label: string, index: number) => {
-        Chip({ label: label, active: this.form.priority === index, tap: () => this.form.priority = index })
-      })
-    }
-    Row({ space: 12 }) {
-      Text('预计用时').fontSize(14).fontColor($r('app.color.muted'))
-      TextInput({ text: this.form.estimate, placeholder: '分钟' }).type(InputType.Number)
-        .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).maxLength(6)
-        .height(48).layoutWeight(1).onChange((s: string) => this.form.estimate = s)
-    }
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+    Row({ space: VSpace.sm }) {
+      Text('优先级').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
+      Column() {
+        VSegment({ labels: PRIORITY, selected: this.form.priority,
+          select: (index: number) => this.form.priority = index })
+      }.width(this.controlWidth())
+    }.width('100%')
+    Row({ space: VSpace.xs }) {
+      Text('预计用时').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
+      TextInput({ text: this.form.estimate, placeholder: '—' }).type(InputType.Number)
+        .fontSize(VType.label).textAlign(TextAlign.End).padding({ left: VSpace.xs, right: VSpace.xs })
+        .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).maxLength(6)
+        .height(VSize.field).width(96).onChange((s: string) => this.form.estimate = s)
+      Row({ space: VSpace.sm }) {
+        Text('分钟').fontSize(VType.label).fontColor($r('app.color.muted'))
+        this.arrow()
+      }.height(VSize.hit).accessibilityText('选择预设时长').bindMenu(this.estimateMenu)
+    }.width('100%')
+  }
+
+  private controlWidth(): number {
+    return VSegmentMetrics.editorWidth(this.paneWidth, PRIORITY.length)
+  }
+
+  @Builder
+  rule() {
+    Divider().color($r('app.color.line')).strokeWidth(0.5).margin({ top: VSpace.sm, bottom: VSpace.sm })
+  }
+
+  @Builder
+  arrow() {
+    SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(VType.caption).fontColor([$r('app.color.subtle')])
+  }
+
+  @Builder
+  estimateMenu() {
+    Menu() {
       ForEach([15, 30, 60, 120], (minutes: number) => {
-        Chip({ label: minutes + ' 分', active: this.form.estimate === String(minutes),
-          tap: () => this.form.estimate = this.form.estimate === String(minutes) ? '' : String(minutes) })
+        MenuItem({ content: minutes + ' 分钟' }).selected(this.form.estimate === String(minutes))
+          .onClick(() => this.form.estimate = this.form.estimate === String(minutes) ? '' : String(minutes))
       })
       if (this.form.estimate) {
-        Chip({ label: '清除估时', tap: () => this.form.estimate = '' })
+        MenuItem({ content: '清除估时' }).onClick(() => this.form.estimate = '')
       }
     }
   }
 
+  private reminderName(): string {
+    const preset = REMIND.indexOf(this.form.reminder)
+    if (preset >= 0) return REMIND_LABEL[preset]
+    return Number(this.form.reminder) > 0 ? '提前 ' + this.form.reminder + ' 分钟' : '自定义提醒'
+  }
+
+  @Builder
+  remindMenu() {
+    Menu() {
+      ForEach(this.form.due ? REMIND : REMIND.slice(0, 2), (value: string, i: number) => {
+        MenuItem({ content: REMIND_LABEL[i] }).selected(this.form.reminder === value).onClick(() => {
+          this.form.reminder = value
+          if (value === 'custom' && !this.form.remindAt) {
+            this.form.remindAt = this.form.due || todayIn(this.form.zone) + 'T09:00'
+          }
+        })
+      })
+    }
+  }
+
+  @Builder
+  repeatMenu() {
+    Menu() {
+      ForEach(REPEAT, (value: string, i: number) => {
+        MenuItem({ content: REPEAT_LABEL[i] }).selected(this.form.repeat === value).onClick(() => this.form.repeat = value)
+      })
+    }
+  }
+
+  @Builder
+  picker(label: string, value: () => string) {
+    Text(label).fontSize(VType.label).fontColor($r('app.color.muted')).constraintSize({ minWidth: 56 })
+    // Read state inside the text builder so ArkUI observes updates made from a menu.
+    Text(value()).fontSize(VType.label).fontColor($r('app.color.ink')).textAlign(TextAlign.End)
+      .layoutWeight(1).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+    this.arrow()
+  }
+
   @Builder
   schedule() {
-    this.caption('时间  ·  ' + this.form.zone)
+    this.rule()
+    Row({ space: VSpace.sm }) {
+      Text('时间').fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text(this.form.zone).fontSize(VType.caption).fontColor($r('app.color.subtle')).layoutWeight(1)
+      if (!str(this.task, 'calendarKey')) {
+        Text('全天').fontSize(VType.control).fontColor($r('app.color.muted'))
+        Toggle({ type: ToggleType.Switch, isOn: this.form.allDay }).selectedColor($r('app.color.accent'))
+          .accessibilityText('全天').onChange((value: boolean) => {
+            if (value !== this.form.allDay) this.switchAllDay()
+          })
+      }
+    }.width('100%').constraintSize({ minHeight: VSize.denseHit })
     if (str(this.task, 'calendarKey')) {
       if (this.form.start || this.form.due) {
         Text('开始  ·  ' + (this.form.allDay ? (this.form.start || this.form.due).slice(0, 10) + ' 全天' :
-          (this.form.start || this.form.due).replace('T', ' '))).fontColor($r('app.color.ink')).fontSize(16)
+          (this.form.start || this.form.due).replace('T', ' '))).fontColor($r('app.color.ink')).fontSize(VType.body)
       }
-      Text(calendarHint(this.task)).fontColor($r('app.color.muted')).fontSize(14)
+      Text(calendarHint(this.task)).fontColor($r('app.color.muted')).fontSize(VType.label)
     } else {
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        Chip({ label: '全天', active: this.form.allDay, tap: () => this.switchAllDay() })
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(0) } }) {
         ForEach([0, 1, 7], (offset: number, index: number) => {
-          Chip({ label: ['今天', '明天', '下周'][index],
+          VAction({ mode: 'choice', label: ['今天', '明天', '下周'][index],
             active: this.form.due.slice(0, 10) === shiftDay(todayIn(this.form.zone), offset),
             tap: () => this.retime(shiftDay(todayIn(this.form.zone), offset)) })
         })
-        Chip({ label: '不安排', tap: () => {
+        VAction({ mode: 'choice', label: '不安排', active: !this.form.start && !this.form.due, tap: () => {
           this.form.start = ''
           this.changeDue('')
           this.form.allDay = true
@@ -489,17 +575,9 @@ export struct TaskEditor {
         fallback: this.form.due.slice(0, 10) || todayIn(this.form.zone), change: (s: string) => this.form.start = s })
       DateField({ label: '截止', stamp: this.form.due, dayOnly: this.form.allDay,
         fallback: this.form.start.slice(0, 10) || todayIn(this.form.zone), change: (s: string) => this.changeDue(s) })
-      this.caption('提醒')
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        ForEach(this.form.due ? REMIND : REMIND.slice(0, 2), (value: string, i: number) => {
-          Chip({ label: REMIND_LABEL[i], active: this.form.reminder === value, tap: () => {
-            this.form.reminder = value
-            if (value === 'custom' && !this.form.remindAt) {
-              this.form.remindAt = this.form.due || todayIn(this.form.zone) + 'T09:00'
-            }
-          } })
-        })
-      }
+      Row({ space: VSpace.sm }) {
+        this.picker('提醒', () => this.reminderName())
+      }.width('100%').constraintSize({ minHeight: VSize.hit }).bindMenu(this.remindMenu)
       if (this.form.reminder === 'custom') {
         DateField({ label: '时间', stamp: this.form.remindAt, dayOnly: false,
           fallback: todayIn(this.form.zone), change: (s: string) => {
@@ -508,59 +586,76 @@ export struct TaskEditor {
           } })
       }
       if (this.form.due || this.form.repeat) {
-        this.caption('重复')
-        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-          ForEach(REPEAT, (value: string, i: number) => {
-            Chip({ label: REPEAT_LABEL[i], active: this.form.repeat === value, tap: () => this.form.repeat = value })
-          })
-        }
+        Row({ space: VSpace.sm }) {
+          this.picker('重复', () => REPEAT_LABEL[REPEAT.indexOf(this.form.repeat)] || '自定义')
+        }.width('100%').constraintSize({ minHeight: VSize.hit }).bindMenu(this.repeatMenu)
         if (this.form.repeat === 'custom') {
-          Text(str(this.task, 'recurrence')).fontSize(12).fontColor($r('app.color.muted'))
+          Text(str(this.task, 'recurrence')).fontSize(VType.caption).fontColor($r('app.color.muted'))
         }
       }
     }
   }
 
+  private associationName(items: Obj[], id: string, fallback: string): string {
+    const row = items.find((item: Obj) => str(item, 'id') === id)
+    return row ? str(row, 'name') : fallback
+  }
+
   @Builder
-  associations() {
-    if (!str(this.task, 'parentId')) {
-      this.caption('所在清单')
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        ForEach(this.lists, (list: Obj) => {
-          Chip({ label: str(list, 'name'), active: this.form.listId === str(list, 'id'),
-            tap: () => this.form.listId = str(list, 'id') })
-        })
-      }
+  listMenu() {
+    Menu() {
+      ForEach(this.lists, (item: Obj) => {
+        MenuItem({ content: str(item, 'name') }).selected(this.form.listId === str(item, 'id'))
+          .onClick(() => this.form.listId = str(item, 'id'))
+      })
     }
-    this.caption('所属线程')
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-      Chip({ label: '无', active: !this.form.outcomeId, tap: () => {
+  }
+
+  @Builder
+  threadMenu() {
+    Menu() {
+      MenuItem({ content: '无' }).selected(!this.form.outcomeId).onClick(() => {
         this.form.outcomeId = ''
         this.form.isMilestone = false
-      } })
-      ForEach(this.threads, (item: Obj) => {
-        Chip({ label: str(item, 'name'), active: this.form.outcomeId === str(item, 'id'),
-          tap: () => this.form.outcomeId = str(item, 'id') })
       })
-      if (this.entityId && this.form.outcomeId) {
-        Chip({ label: '里程碑', active: this.form.isMilestone, tap: () => this.form.isMilestone = !this.form.isMilestone })
-      }
+      ForEach(this.threads, (item: Obj) => {
+        MenuItem({ content: str(item, 'name') }).selected(this.form.outcomeId === str(item, 'id'))
+          .onClick(() => this.form.outcomeId = str(item, 'id'))
+      })
+    }
+  }
+
+  @Builder
+  associations() {
+    this.rule()
+    if (!str(this.task, 'parentId')) {
+      Row({ space: VSpace.sm }) {
+        this.picker('所在清单', () => this.associationName(this.lists, this.form.listId, '选择清单'))
+      }.width('100%').constraintSize({ minHeight: VSize.hit }).bindMenu(this.listMenu)
+    }
+    Row({ space: VSpace.sm }) {
+      this.picker('所属线程', () => this.associationName(this.threads, this.form.outcomeId, this.form.outcomeId ? '当前线程' : '无'))
+    }.width('100%').constraintSize({ minHeight: VSize.hit }).bindMenu(this.threadMenu)
+    if (this.entityId && this.form.outcomeId) {
+      VAction({ mode: 'choice', label: '里程碑', active: this.form.isMilestone,
+        tap: () => this.form.isMilestone = !this.form.isMilestone })
     }
     this.caption('标签')
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(0) } }) {
       ForEach(this.tags, (tag: Obj) => {
-        Chip({ label: '#' + str(tag, 'name'), active: this.form.tagIds.includes(str(tag, 'id')), tap: () => {
+        VAction({ mode: 'choice', label: '#' + str(tag, 'name'), active: this.form.tagIds.includes(str(tag, 'id')), tap: () => {
           const id = str(tag, 'id')
           this.form.tagIds = this.form.tagIds.includes(id)
             ? this.form.tagIds.filter((item: string) => item !== id) : this.form.tagIds.concat([id])
         } })
       })
     }
-    Row({ space: 8 }) {
-      TextInput({ text: this.tagName, placeholder: '新标签' }).height(48).maxLength(40)
-        .layoutWeight(1).fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
+    Row({ space: VSpace.sm }) {
+      TextInput({ text: this.tagName, placeholder: '新标签' }).height(VSize.field).maxLength(40)
+        .layoutWeight(1).fontSize(VType.body).fontColor($r('app.color.ink'))
+        .backgroundColor($r('app.color.field')).borderRadius(VRadius.field)
         .onChange((s: string) => this.tagName = s).onSubmit(() => this.execute(() => this.addTag()))
-      Chip({ label: '添加', tap: () => this.execute(() => this.addTag()) })
+      VAction({ mode: 'plain', label: '添加', tap: () => this.execute(() => this.addTag()) })
     }
   }
 
@@ -572,7 +667,9 @@ export struct TaskEditor {
   @Builder
   related() {
     if (!str(this.task, 'parentId')) {
-      this.caption(this.childLabel())
+      this.rule()
+      Text(this.childLabel()).fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        .margin({ top: VSpace.md, bottom: VSpace.xs })
       ForEach(this.children, (child: Obj) => {
         TaskLine({ task: child, zone: this.form.zone, open: (id: string) => this.go('task', id),
           check: (row: Obj) => this.execute(async () => {
@@ -581,28 +678,29 @@ export struct TaskEditor {
           }) })
       })
       if (this.childCursor) {
-        Chip({ label: this.loadingChildren ? '正在查找…' : '查找更多子任务', tap: () => {
+        VAction({ label: this.loadingChildren ? '正在查找…' : '查找更多子任务', tap: () => {
           if (!this.loadingChildren) this.loadChildren(this.generation, true)
         } })
       }
-      Row({ space: 8 }) {
-        TextInput({ text: this.subTitle, placeholder: '添加子任务' }).height(48).maxLength(500).layoutWeight(1)
-          .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
+      Row({ space: VSpace.sm }) {
+        TextInput({ text: this.subTitle, placeholder: '添加子任务' }).height(VSize.field).maxLength(500).layoutWeight(1)
+          .fontSize(VType.body).fontColor($r('app.color.ink')).backgroundColor($r('app.color.field')).borderRadius(VRadius.field)
           .onChange((s: string) => this.subTitle = s).onSubmit(() => this.execute(() => this.createSubtask()))
-        Chip({ label: '创建', tap: () => this.execute(() => this.createSubtask()) })
+        VAction({ mode: 'plain', label: '创建', tap: () => this.execute(() => this.createSubtask()) })
       }
     }
     if (this.form.status === 'todo' || this.form.status === 'doing') {
+      this.rule()
       this.caption('智能助手')
       if (this.form.delegable && this.agentStatus !== 'pending') {
         AiNotice({ label: 'AI 生成计划，采纳前请核对' })
       }
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        Chip({ label: '允许 AI 代拟计划', active: this.form.delegable, tap: () => this.form.delegable = !this.form.delegable })
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(0) } }) {
+        VAction({ mode: 'choice', label: '允许 AI 代拟计划', active: this.form.delegable, tap: () => this.form.delegable = !this.form.delegable })
         if (this.form.delegable && this.agentStatus === 'queued') {
           Text('起草中…').fontColor($r('app.color.muted'))
         } else if (this.form.delegable && this.agentStatus !== 'pending') {
-          Chip({ label: this.agentStatus === 'failed' ? '重新起草' : '起草计划', tap: () => this.execute(async () => {
+          VAction({ label: this.agentStatus === 'failed' ? '重新起草' : '起草计划', tap: () => this.execute(async () => {
             await this.save()
             if (!canDraft(this.task)) throw new Error('请先允许代拟计划并保存任务')
             const result = await api.post('/tasks/' + this.entityId + '/draft', {})
@@ -612,79 +710,82 @@ export struct TaskEditor {
         }
       }
       ForEach(this.visibleProposals(), (action: Obj) => {
-        Column({ space: 8 }) {
+        Column({ space: VSpace.sm }) {
           AiNotice({ label: str(action, 'actionType') === 'task.decompose' ?
             'AI 生成子任务，采纳前请核对' : 'AI 生成计划，采纳前请核对' })
           if (str(obj(action, 'payload'), 'draft') || !rows(obj(action, 'payload'), 'subtasks').length) {
             Text(str(obj(action, 'payload'), 'draft') || str(action, 'payloadSummary', '建议子任务'))
-              .fontSize(15).fontColor($r('app.color.ink'))
+              .fontSize(VType.body).fontColor($r('app.color.ink'))
           }
           ForEach(rows(obj(action, 'payload'), 'subtasks'), (item: Obj) => {
             Text('· ' + str(item, 'title') + (typeof item.estimateMinutes === 'number' ?
-              '  ·  ' + item.estimateMinutes + ' 分钟' : '')).fontSize(14).fontColor($r('app.color.muted'))
+              '  ·  ' + item.estimateMinutes + ' 分钟' : '')).fontSize(VType.label).fontColor($r('app.color.muted'))
           })
-          Row({ space: 8 }) {
-            Chip({ label: '采纳', active: true, tap: () => this.execute(() => this.settle(action, 'accepted')) })
-            Chip({ label: '忽略', tap: () => this.execute(() => this.settle(action, 'dismissed')) })
+          Row({ space: VSpace.sm }) {
+            VAction({ mode: 'plain', label: '采纳', tap: () => this.execute(() => this.settle(action, 'accepted')) })
+            VAction({ label: '忽略', tap: () => this.execute(() => this.settle(action, 'dismissed')) })
           }
-        }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.accentSoft')).borderRadius(14)
+        }.width('100%').padding(VSpace.md).alignItems(HorizontalAlign.Start)
+          .backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.field)
       })
     }
-    Chip({ label: '删除任务', danger: true, tap: () => this.confirmDelete() })
+    this.rule()
+    VAction({ label: '删除任务', danger: true, tap: () => this.confirmDelete() })
   }
 
   build() {
-    Column({ space: 8 }) {
+    Column({ space: VSpace.sm }) {
       if (this.ready) {
         Scroll() {
-          Column({ space: 10 }) {
+          Column({ space: VSpace.xs }) {
             this.basics()
             this.schedule()
             this.associations()
             if (this.entityId) {
               this.related()
             }
-          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 24 })
-        }.layoutWeight(1).width('100%').enabled(!this.busy)
+          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: VSpace.lg, right: VSpace.lg, top: VSpace.xs, bottom: VSpace.xxl })
+        }.layoutWeight(1).width('100%').align(Alignment.Top).enabled(!this.busy)
+        Divider().strokeWidth(0.5).color($r('app.color.line'))
       } else if (!this.error) {
         LoadingProgress().color($r('app.color.accent')).width(40)
       }
       if (this.error) {
-        Text(this.error).fontSize(14).fontColor($r('app.color.danger')).padding(8)
+        Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger')).padding(8)
         if (!this.ready) {
-          Chip({ label: '重试', tap: () => this.load() })
+          VAction({ label: '重试', tap: () => this.load() })
         }
       }
       if (this.ready && this.entityId) {
         if (this.saveError) {
-          Text(this.saveError).fontSize(14).fontColor($r('app.color.danger')).padding({ left: 16, right: 16 })
+          Text(this.saveError).fontSize(VType.label).fontColor($r('app.color.danger')).padding({ left: 16, right: 16 })
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center,
             space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
             if (this.conflict) {
-              Chip({ label: '重新加载', tap: () => this.resolve(false) })
-              Chip({ label: '应用本机修改', active: true, tap: () => this.resolve(true) })
+              VAction({ label: '重新加载', tap: () => this.resolve(false) })
+              VAction({ mode: 'primary', label: '应用本机修改', tap: () => this.resolve(true) })
             } else {
-              Chip({ label: '重试保存', active: true, tap: () => { this.flush().catch(() => {}) } })
+              VAction({ mode: 'plain', label: '重试保存', tap: () => { this.flush().catch(() => {}) } })
             }
           }.width('100%').enabled(!this.busy)
         } else {
           Text(this.writing ? '正在保存…' : this.pending ? '等待保存' : this.savedOnce ? '已自动保存' : '修改后自动保存')
-            .fontSize(13).fontColor($r('app.color.muted'))
+            .fontSize(VType.caption).fontColor($r('app.color.subtle'))
         }
       }
       if (this.ready && !this.conflict) {
-        Row({ space: 8 }) {
+        Row({ space: VSpace.sm }) {
           if (this.entityId && this.form.status !== 'canceled') {
-            Chip({ label: this.form.status === 'done' ? '重新打开' : '完成任务', tap: () => this.execute(async () => {
+            VAction({ mode: 'secondary', label: this.form.status === 'done' ? '重新打开' : '完成任务', tap: () => this.execute(async () => {
               await this.save()
               await toggleTask(this.task)
             }, true) })
           }
-          Button(this.busy ? '处理中…' : (this.entityId ? '完成编辑' : '新建任务')).height(48)
-            .backgroundColor($r('app.color.accent')).fontColor($r('app.color.onAccent')).layoutWeight(1)
-            .onClick(() => this.execute(() => this.save(), true))
-        }.padding({ left: 16, right: 16, bottom: 12 }).enabled(!this.busy)
+          Blank()
+          VAction({ mode: 'primary', label: this.busy ? '处理中…' : (this.entityId ? '完成编辑' : '新建任务'),
+            tap: () => this.execute(() => this.save(), true) })
+        }.width('100%').padding({ left: VSpace.lg, right: VSpace.lg, bottom: VSpace.sm }).enabled(!this.busy)
       }
-    }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+    }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.surface'))
   }
 }

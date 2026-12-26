@@ -2,6 +2,10 @@
 
 原生 ArkTS / ArkUI 客户端，使用 Stage 模型。手机、折叠屏和平板共用一个 entry 模块。鸿蒙包名为 `plus.aimo.vitalos`，APP ID 为 `6917625475823718320`，版本为 `0.1.0`，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。[开发计划](PLAN.md)以同仓安卓客户端 `apps/mobile` 为基线。可按[功能对照与真机验收清单](PARITY.md)核对安卓 0.34.6 的入口和交互。
 
+## 界面与交互
+
+[设计规范](DESIGN.md)记录字号、色彩、触控范围、信息层级和响应式方案。导航、分段选择、操作按钮、头像、入口表单和设置行复用同一套 [ArkUI 组件](entry/src/main/ets/design/)。主界面保留轻量色块用于选中状态和关键操作，任务、文章和设置采用连续列表。
+
 ## 在不同屏幕上使用
 
 | 可用窗口宽度 | 导航与内容 |
@@ -15,7 +19,7 @@
 
 布局参考华为的[响应式布局指南](https://developer.huawei.com/consumer/cn/doc/design-guides/design-responsive-layout-structure-0000001748539684/)。当系统提供[折痕区域](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-display/)时，应用按屏幕编号和窗口位置换算竖向折痕。两侧宽度足够时把折痕留在分栏之间，必要时改用底栏，底栏按钮也分组避让。横向折痕、两侧宽度不足和分屏切换中的过期坐标都回到按窗口宽度布局。
 
-以下是 DevEco 在示例账号上的 ArkUI 预览。左图为手机，右图为内屏正在编辑的未保存任务。
+以下是 DevEco 使用示例数据生成的 ArkUI 预览。左图为手机，右图为内屏正在编辑的未保存任务。
 
 | 360 vp | 840 vp |
 | --- | --- |
@@ -35,7 +39,7 @@
 | 复盘 | 日报、周报、月报、年报、历史统计、Markdown 编辑与预览、插入内容、自动保存、版本冲突处理 |
 | 我的与搜索 | 全局搜索、线程、习惯、日子、精力、记忆、Agent 活动、模型与计价、Inwit、通知、外观和应用更新 |
 
-手机的「收集」「复盘」「我的」通过悬浮加号快速新建任务，大屏使用标题栏加号。已配置可用的解析模型时，支持自然语言解析。可把输入带到详细编辑。任务备注与复盘支持标题、嵌套样式、引用、列表、代码、图片和表格，保留 Markdown 源文。复盘中的任务和收集引用也可以在表格内打开。
+在「收集」「复盘」「我的」点标题栏加号快速新建任务，手机和大屏入口一致。已配置可用的解析模型时，支持自然语言解析。可把输入带到详细编辑。任务备注与复盘支持标题、嵌套样式、引用、列表、代码、图片和表格，保留 Markdown 源文。复盘中的任务和收集引用也可以在表格内打开。
 
 ## 构建与签名
 
@@ -87,7 +91,11 @@ bash scripts/sign-release.sh --verify
 ```bash
 node --experimental-strip-types --test tests/*.test.mjs
 bash scripts/build.sh
-node scripts/preview.mjs app /tmp/vital-login.jpg 360x780
+node scripts/preview.mjs app /tmp/vital-entry.jpg 360x780
+node scripts/preview.mjs login /tmp/vital-login.jpg 280x620 360x780 840x780
+node scripts/preview.mjs privacy /tmp/vital-consent.jpg 360x780
+node scripts/preview.mjs navigation /tmp/vital-nav.jpg 360x780 720x900 1200x800
+node scripts/preview.mjs quickFold /tmp/vital-quick-fold.jpg 720x900
 node scripts/preview.mjs today /tmp/vital-today.jpg 360x780 1280x800
 node scripts/preview.mjs resize /tmp/vital-resize.jpg
 node scripts/preview.mjs fold /tmp/vital-fold.jpg 720x800
@@ -98,7 +106,7 @@ node scripts/preview.mjs conflict /tmp/vital-conflict.jpg 720x780
 DARK=1 node scripts/preview.mjs article /tmp/vital-reader.jpg 1024x768
 ```
 
-`app` 使用已编译的原入口。其他预览在临时工程副本注入示例数据，屏蔽实际业务请求。用 `resize` 在同一会话模拟 360 → 840 → 600 → 360 vp。预览只给第一个编辑器实例写入「未保存 · 改走山脊线」，检查四帧应始终看到该标题。窄窗右侧的空白是预览器保留的画布。此项覆盖窗口重排，物理铰链和系统进程重建须在真机单独测试。
+`app` 使用已编译的原入口。`navigation` 在隔离预览工程中依次点击收集、加号、详细编辑、进行中和紧急，输出五帧，包括进入编辑时及切换两组选项后的截图。`quickFold` 在 720 vp 下模拟竖向折痕坐标。除 `app` 外，所有预览都在临时副本注入示例数据并隔离实际业务请求。用 `resize` 在同一会话模拟 360 → 840 → 600 → 360 vp。预览只给第一个编辑器实例写入「未保存 · 改走山脊线」，检查四帧应始终看到该标题。窄窗右侧的空白是预览器保留的画布。此项覆盖窗口重排，物理铰链和系统进程重建须在真机单独测试。
 
 集成测试需要同仓服务端依赖和 PostgreSQL 的 `initdb`、`pg_ctl`。在仓库根目录执行以下命令。若 PostgreSQL 工具不在 PATH 内，可通过 `PG_BIN` 指定目录。
 
@@ -113,7 +121,7 @@ bash apps/harmony/scripts/test-server.sh
 ### 本次验收记录
 
 - Debug 和 Release 构建、HAP 清单、字节码、主入口、权限、通知跳转与手机/平板声明均通过检查。
-- 客户端 140 项、共享 DTO 120 项、安卓客户端 157 项、服务端 1,184 项测试通过。服务端已有 1 条假期建议用例标记为跳过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
+- 本轮鸿蒙客户端 164 项测试通过，含 5 项设计规范校验和 2 项预览隔离测试。临时 PostgreSQL 和 Fastify 通过了 67 次进程内请求。此前基线中共享 DTO 120 项、安卓客户端 157 项、服务端 1,184 项测试通过。服务端已有 1 条假期建议用例标记为跳过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
 - DevEco 原生预览检查了登录、今天、任务、日程、阅读、复盘、习惯和账号页。连续调整宽度后保留了未保存标题和任务选择。延迟保存场景显示第二次输入和 v3，冲突场景保留本机输入并显示两个解决选项。
-- [MatePad 真机验收](PARITY.md#平板真机验证)覆盖登录、任务、精力、Markdown 收集转待办、合成日历文件导入、推送登记、单条实发收件与点击任务跳转。
+- 改版前的 [MatePad 真机验收](PARITY.md#平板真机验证)覆盖登录、任务、精力、Markdown 收集转待办、合成日历文件导入、推送登记、单条实发收件与点击任务跳转。
 - 物理折叠和旋转、系统日历真实授权与读取、扫码、相册与上传、通知权限拒绝后恢复、角标和应用市场更新仍需分别验收。外部模型、天气和 Inwit 需要具备相应服务的账号。

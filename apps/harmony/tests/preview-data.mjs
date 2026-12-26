@@ -6,11 +6,11 @@ import assert from 'node:assert/strict'
 export function seed(root, screen) {
   const base = join(root, 'entry/src/main/ets')
   const routes = {
-    autosave: ['todos', 'task'], conflict: ['todos', 'task'],
+    navigation: ['today'], quickFold: ['inbox'], autosave: ['todos', 'task'], conflict: ['todos', 'task'],
     fold: ['todos', 'task'], resize: ['todos', 'task'], quick: ['inbox'], weekly: ['reports'], reports: ['reports'], notes: ['todos', 'task'],
     energy: ['me', 'energy'], threads: ['me', 'threads'], memory: ['me', 'memory'], today: ['today'], todos: ['todos'], schedule: ['schedule'], me: ['me'], inbox: ['inbox'],
     article: ['inbox', 'article'], task: ['todos', 'task'], report: ['reports', 'report'],
-    welcome: ['today'], markdown: ['reports', 'report'], settings: ['me', 'settings'], account: ['me', 'account'], habits: ['me', 'habits']
+    login: ['today'], privacy: ['today'], signup: ['today'], welcome: ['today'], markdown: ['reports', 'report'], settings: ['me', 'settings'], account: ['me', 'account'], habits: ['me', 'habits']
   }
   assert.ok(Object.hasOwn(routes, screen))
   const zone = 'Asia/Shanghai'
@@ -72,7 +72,8 @@ export function seed(root, screen) {
     ] }
   }
   const profile = { id: 'sample', displayName: '山野', email: 'sample@example.test', timezone: zone, onboarding: { dismissed: true } }
-  if (screen === 'quick') {
+  const openQuick = screen === 'quick' || screen === 'quickFold'
+  if (openQuick) {
     profile.llm = { routing: { default: { providerId: 'test', model: 'local' } },
       providers: [{ id: 'test', models: ['local'], apiKeySet: true }] }
   }
@@ -85,20 +86,30 @@ export function seed(root, screen) {
     "    this.state = 'ready'\n    this.seq = 2\n    this.display([" + stack.join(', ') + '])')
   assert.ok(page.includes('api.user = JSON.parse('))
   page = page.replace('if (context && this.foreground && !this.quickOpen) checkUpdates(context as common.UIAbilityContext, false)', '')
-  if (screen === 'quick') {
+  if (openQuick) {
     page = page.replace('    this.seq = 2', `    this.seq = 2
     setTimeout(() => { this.quickText = '明早九点去取胶卷'; this.quick() }, 700)`)
+    assert.ok(page.includes("this.quickText = '明早九点去取胶卷'; this.quick()"))
   }
-  if (screen === 'welcome') page = page.replace("this.state = 'ready'", "this.state = 'welcome'")
+  if (['welcome', 'login', 'privacy', 'signup'].includes(screen)) {
+    page = page.replace("this.state = 'ready'", "this.state = '" + (screen === 'signup' ? 'login' : screen) + "'")
+    if (screen === 'signup') {
+      const file = join(base, 'features/Login.ets')
+      const source = readFileSync(file, 'utf8').replace('signup: boolean = false', 'signup: boolean = true')
+      assert.ok(source.includes('signup: boolean = true'))
+      writeFileSync(file, source)
+    }
+  }
   if (screen === 'markdown') {
     const reportFile = join(base, 'features/library/ReportEditor.ets')
     const preview = readFileSync(reportFile, 'utf8').replace('private mode: number = 0', 'private mode: number = 2')
     assert.ok(preview.includes('private mode: number = 2'))
     writeFileSync(reportFile, preview)
   }
-  if (screen === 'fold') {
+  if (screen === 'fold' || screen === 'quickFold') {
     page = page.replace('    this.seq = 2', `    this.seq = 2
     AppStorage.setOrCreate('vital.crease', new FoldGap(354, 12, 720))`)
+    assert.ok(page.includes("AppStorage.setOrCreate('vital.crease', new FoldGap(354, 12, 720))"))
   }
   if (screen === 'notes') {
     const notes = join(base, 'features/tasks/Notes.ets')
@@ -106,6 +117,24 @@ export function seed(root, screen) {
       '  aboutToAppear(): void { this.editing = true }\n  aboutToDisappear(): void {')
     assert.ok(edit.includes('aboutToAppear(): void { this.editing = true }'))
     writeFileSync(notes, edit)
+  }
+  if (screen === 'navigation') {
+    // Drive the same tabs, toolbar and sheet as a user. Only the isolated
+    // copy injects simulated text and action/segment IDs. No save is performed.
+    const controls = join(base, 'design/Controls.ets')
+    const labels = readFileSync(controls, 'utf8').replace('.accessibilityText(this.label)',
+      ".id('preview-action-' + this.label).accessibilityText(this.label)")
+      .replace('.accessibilityText(label)', ".id('preview-segment-' + label).accessibilityText(label)")
+    assert.ok(labels.includes('preview-action-') && labels.includes('preview-segment-'))
+    writeFileSync(controls, labels)
+    page = page.replace('    this.seq = 2', `    this.seq = 2
+    setTimeout(() => { sendEventByKey('tab-inbox', 10, '') }, 2900)
+    setTimeout(() => { sendEventByKey('quick-add', 10, '') }, 5400)
+    setTimeout(() => { if (this.quickOpen) this.quickText = '周日去取胶卷' }, 6000)
+    setTimeout(() => { sendEventByKey('preview-action-详细编辑', 10, '') }, 7900)
+    setTimeout(() => { sendEventByKey('preview-segment-进行中', 10, '') }, 10000)
+    setTimeout(() => { sendEventByKey('preview-segment-紧急', 10, '') }, 10500)`)
+    assert.ok(page.includes('preview-action-详细编辑'))
   }
   if (screen === 'resize') {
     // Change the actual width of the workspace in one live ArkUI session. A new editor

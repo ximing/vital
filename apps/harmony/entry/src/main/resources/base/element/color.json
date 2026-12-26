@@ -1,19 +1,23 @@
 {
   "color": [
-    { "name": "canvas", "value": "#F3F5F2" },
-    { "name": "surface", "value": "#FAFBF9" },
-    { "name": "mutedSurface", "value": "#EBEEE9" },
+    { "name": "canvas", "value": "#F5F7F7" },
+    { "name": "surface", "value": "#FFFFFF" },
+    { "name": "secondarySurface", "value": "#F7F9F9" },
     { "name": "elevated", "value": "#FFFFFF" },
-    { "name": "accentSoft", "value": "#DFEDE4" },
-    { "name": "ink", "value": "#1B211D" },
-    { "name": "muted", "value": "#555E56" },
-    { "name": "subtle", "value": "#717B73" },
+    { "name": "field", "value": "#F2F5F5" },
+    { "name": "mutedSurface", "value": "#EDF1F1" },
+    { "name": "ink", "value": "#172626" },
+    { "name": "muted", "value": "#506060" },
+    { "name": "subtle", "value": "#5E6E6E" },
+    { "name": "accent", "value": "#00776A" },
     { "name": "onAccent", "value": "#FFFFFF" },
-    { "name": "accent", "value": "#1C7A4F" },
-    { "name": "deep", "value": "#155E3D" },
-    { "name": "danger", "value": "#CE4A45" },
-    { "name": "amber", "value": "#B4761E" },
-    { "name": "blue", "value": "#3D6FD1" },
-    { "name": "line", "value": "#E2E6E0" }
+    { "name": "accentSoft", "value": "#DFF2EC" },
+    { "name": "selected", "value": "#E7F5F0" },
+    { "name": "deep", "value": "#006658" },
+    { "name": "danger", "value": "#B73842" },
+    { "name": "amber", "value": "#916018" },
+    { "name": "blue", "value": "#3567AF" },
+    { "name": "line", "value": "#E2E9E7" },
+    { "name": "segmentFace", "value": "#FFFFFF" }
   ]
 }

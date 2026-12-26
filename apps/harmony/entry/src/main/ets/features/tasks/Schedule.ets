@@ -1,3 +1,5 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction, VIconButton, VSegment } from '../../design/Controls'
 import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, flag, num, rows, str } from '../../core/Json'
@@ -5,7 +7,7 @@ import {
   Block, dragDay, dragMinutes, dragSpan, firstColumn, monthPreview, monthRows, place, PREVIEW_GAP, PREVIEW_HEIGHT, quarterAt,
   visibleDays, weekdayShift, WEEK_GAP
 } from './Calendar'
-import { Chip, DateField, markTask } from './Controls'
+import { DateField, markTask } from './Controls'
 import {
   adjustDraft, atZone, calendarDays, calendarPatch, calendarPath, calendarSource, draftMinutes, labelTime, localStamp, onDay, shiftDay, shiftPeriod,
   shiftBlock, todayIn, toMinute, WEEK
@@ -66,6 +68,7 @@ export struct Schedule {
   private reposition: number = -1
   private columns: Scroller = new Scroller()
   private hours: Scroller = new Scroller()
+  private monthScroll: Scroller = new Scroller()
   private anchor: number = 0
   private generation: number = 0
   private scroller: Scroller = new Scroller()
@@ -131,7 +134,12 @@ export struct Schedule {
     this.cursor = day
     this.view = view
     this.refresh()
-    if (view === 'month') return
+    if (view === 'month') {
+      this.reposition = setTimeout(() => {
+        if (!this.closed && !this.draft && this.view === 'month') this.revealMonth()
+      }, 32)
+      return
+    }
     // The same Scroll survives transitions between day and week. Wait for the new
     // columns to be measured before centering on the newly selected weekday.
     this.reposition = setTimeout(() => {
@@ -151,8 +159,23 @@ export struct Schedule {
     return this.cells(day).filter((item: Block) => flag(item.row, 'isAllDay'))
   }
 
+  // A split window can fit fewer than seven 44vp dates. Show complete, swipeable
+  // columns with the selected day in view. The drag math uses the same pitch.
+  private monthColumns(): number {
+    return Math.min(7, Math.max(1, Math.floor((this.paneWidth - 2 * VSpace.md + 2) / (VSize.hit + 2))))
+  }
+
   private dateWidth(): number {
-    return Math.max(44, Math.floor((this.paneWidth - 36) / 7))
+    return Math.max(VSize.hit, (this.paneWidth - 2 * VSpace.md + 2) / this.monthColumns() - 2)
+  }
+
+  private monthOffset(): number {
+    const index = Math.max(0, this.days.indexOf(this.cursor)) % 7
+    return firstColumn(index, this.monthColumns()) * (this.dateWidth() + 2)
+  }
+
+  private revealMonth(): void {
+    this.monthScroll.scrollTo({ xOffset: this.monthOffset(), yOffset: 0, animation: false })
   }
 
   private beginDate(day: string): void {
@@ -210,10 +233,12 @@ export struct Schedule {
     return first * (this.columnWidth() + 1)
   }
 
-  private columnLabel(day: string, index: number): string {
-    if (this.view === 'day') return day.slice(5)
-    const weekday = WEEK[(index + this.first) % 7]
-    return this.columnWidth() >= 83 ? weekday + ' ' + day.slice(5) : weekday + '\n' + day.slice(8)
+  private periodTitle(): string {
+    if (!this.cursor) return ''
+    const month = Number(this.cursor.slice(5, 7)) + '月'
+    if (this.view === 'month') return this.cursor.slice(0, 4) + '年' + month
+    if (this.cursor.slice(0, 4) !== this.today.slice(0, 4)) return this.cursor
+    return month + Number(this.cursor.slice(8)) + '日'
   }
 
   private create(day: string, minute: number, end: number = minute + 15): void {
@@ -391,34 +416,56 @@ export struct Schedule {
 
   @Builder
   period() {
-    Row({ space: 6 }) {
-      ForEach(MODES, (mode: string, index: number) => {
-        Chip({ label: LABELS[index], active: mode === this.view, tap: () => this.open(this.cursor, mode) })
-      })
-      Blank()
-      Chip({ label: '今天', tap: () => this.open(this.today, this.view) })
-    }.width('100%')
-    Row() {
-      Chip({ label: '‹', tap: () => this.open(shiftPeriod(this.cursor, this.view, -1), this.view) })
-      Text(this.view === 'month' ? this.cursor.slice(0, 7) : this.cursor)
-        .fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
-        .textAlign(TextAlign.Center).onClick(() => {
+    Row({ space: VSpace.sm }) {
+      Row({ space: VSpace.xs }) {
+        Text(this.periodTitle()).fontSize(this.paneWidth < 350 ? VType.section : VType.title).fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.ink')).flexShrink(1)
+        SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(VType.caption).fontColor([$r('app.color.subtle')])
+      }.layoutWeight(1).constraintSize({ minHeight: VSize.hit }).accessibilityText('选择日期 ' + this.cursor)
+        .onClick(() => {
           this.getUIContext().showDatePickerDialog({
             selected: new Date(this.cursor + 'T12:00:00'),
             onDateAccept: (d: Date) => this.open(d.getFullYear() + '-' + (d.getMonth() + 1).toString().padStart(2, '0')
               + '-' + d.getDate().toString().padStart(2, '0'), this.view)
           })
         })
-      Chip({ label: '›', tap: () => this.open(shiftPeriod(this.cursor, this.view, 1), this.view) })
+      if (this.paneWidth >= 510) {
+        Column() {
+          this.modePicker()
+        }.width(168)
+      }
+      if (this.paneWidth >= 350) {
+        VAction({ mode: 'plain', label: '今天', tap: () => this.open(this.today, this.view) })
+      }
+      VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '上一' + LABELS[MODES.indexOf(this.view)],
+        tap: () => this.open(shiftPeriod(this.cursor, this.view, -1), this.view) })
+      VIconButton({ glyph: $r('sys.symbol.chevron_right'), label: '下一' + LABELS[MODES.indexOf(this.view)],
+        tap: () => this.open(shiftPeriod(this.cursor, this.view, 1), this.view) })
     }.width('100%')
+    if (this.paneWidth < 350) {
+      Row({ space: VSpace.sm }) {
+        Column() {
+          this.modePicker()
+        }.layoutWeight(1)
+        VAction({ mode: 'plain', label: '今天', tap: () => this.open(this.today, this.view) })
+      }.width('100%')
+    } else if (this.paneWidth < 510) {
+      this.modePicker()
+    }
+  }
+
+  @Builder
+  modePicker() {
+    VSegment({ labels: LABELS, selected: MODES.indexOf(this.view),
+      select: (index: number) => this.open(this.cursor, MODES[index]) })
   }
 
   @Builder
   dayItem(block: Block, index: number) {
-    Text(str(block.row, 'title')).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+    Text(str(block.row, 'title')).fontSize(VType.caption).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       .fontColor($r('app.color.deep')).backgroundColor(str(block.row, 'calendarKey') ?
         $r('app.color.mutedSurface') : $r('app.color.accentSoft'))
-      .width('100%').height(this.view === 'month' ? PREVIEW_HEIGHT : 44).borderRadius(6)
+      .width('100%').height(this.view === 'month' ? PREVIEW_HEIGHT : 44).borderRadius(VRadius.small)
       .padding({ left: 4, right: 4 }).accessibilityText(block.day + ' ' + str(block.row, 'title'))
       .onClick(() => this.go('task', str(block.row, 'taskId')))
       .gesture(GestureGroup(GestureMode.Sequence,
@@ -434,9 +481,9 @@ export struct Schedule {
   @Builder
   dateTarget(day: string) {
     Text(this.view === 'month' ? String(Number(day.slice(8))) : '＋')
-      .fontSize(this.view === 'month' ? 16 : 18).fontWeight(day === this.today ? FontWeight.Bold : FontWeight.Medium)
-      .textAlign(TextAlign.Center).height(44).width('100%')
-      .fontColor(this.daySelected(day) ? $r('app.color.onAccent') :
+      .fontSize(this.view === 'month' ? VType.body : VSize.icon).fontWeight(day === this.today ? FontWeight.Bold : FontWeight.Medium)
+      .textAlign(TextAlign.Center).height(VSize.hit).width('100%')
+      .fontColor(this.daySelected(day) ? $r('app.color.deep') :
         (day === this.today ? $r('app.color.accent') : $r('app.color.ink')))
       .accessibilityText(day + (this.view === 'month' ? ' 查看当天' : ' 添加全天日程'))
       .onClick(() => {
@@ -452,13 +499,14 @@ export struct Schedule {
 
   @Builder
   calendar() {
-    Text('点日期查看当天，长按日期拖选多天，拖动日程可改期').fontSize(12).fontColor($r('app.color.muted'))
-    Scroll() {
+    Text(this.monthColumns() < 7 ? '左右滑动看整周，长按拖选，拖动日程改期' : '点日期查看当天，长按拖选多天，拖动日程改期')
+      .fontSize(VType.caption).fontColor($r('app.color.subtle')).margin({ top: VSpace.xs, bottom: VSpace.xs })
+    Scroll(this.monthScroll) {
       Column({ space: WEEK_GAP }) {
         Row({ space: 2 }) {
           ForEach(COL, (col: number) => {
             Text(WEEK[(col + this.first) % 7]).width(this.dateWidth()).textAlign(TextAlign.Center)
-              .fontColor($r('app.color.muted')).fontSize(14)
+              .fontColor($r('app.color.subtle')).fontSize(VType.caption).height(VSize.action)
           })
         }
         ForEach([0, 1, 2, 3, 4, 5], (week: number) => {
@@ -470,12 +518,12 @@ export struct Schedule {
                   this.dayItem(item, index)
                 })
                 if (this.cells(day).length > 3) {
-                  Text('+' + (this.cells(day).length - 2)).fontSize(13).width('100%').textAlign(TextAlign.Center)
-                    .fontColor(this.daySelected(day) ? $r('app.color.onAccent') : $r('app.color.deep'))
+                  Text('+' + (this.cells(day).length - 2)).fontSize(VType.control).width('100%').textAlign(TextAlign.Center)
+                    .fontColor(this.daySelected(day) ? $r('app.color.deep') : $r('app.color.deep'))
                     .accessibilityText('查看 ' + day + ' 的全部日程').height(PREVIEW_HEIGHT).onClick(() => this.open(day, 'day'))
                 }
-              }.width(this.dateWidth()).height(this.monthPitches[week] - WEEK_GAP).borderRadius(11).padding({ left: 2, right: 2 })
-                .backgroundColor(this.daySelected(day) ? $r('app.color.accent') :
+              }.width(this.dateWidth()).height(this.monthPitches[week] - WEEK_GAP).borderRadius(VRadius.small).padding({ left: 2, right: 2 })
+                .backgroundColor(this.daySelected(day) ? $r('app.color.selected') :
                   (day === this.today ? $r('app.color.accentSoft') : $r('app.color.surface')))
                 .opacity(day.slice(0, 7) === this.cursor.slice(0, 7) ? 1 : 0.55)
             })
@@ -483,44 +531,61 @@ export struct Schedule {
         })
       }
     }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+      .initialOffset({ xOffset: this.monthOffset(), yOffset: 0 })
+      .onAreaChange((from: Area, to: Area) => {
+        if (Number(from.width) !== Number(to.width)) this.revealMonth()
+      })
   }
 
   @Builder
   agenda() {
-    Row({ space: 6 }) {
-      Text(this.cursor.slice(5) + '  ·  ' + this.cells(this.cursor).length + ' 项').fontColor($r('app.color.ink'))
-        .fontSize(16).fontWeight(FontWeight.Bold).layoutWeight(1)
-      Chip({ label: '＋ 全天', tap: () => this.create(this.cursor, -1) })
-      Chip({ label: '＋ 时段', tap: () => this.create(this.cursor, 540, 600) })
-    }.width('100%')
-    ForEach(this.cells(this.cursor), (block: Block) => {
-      Row({ space: 8 }) {
-        Column({ space: 4 }) {
-          Text(str(block.row, 'title')).fontSize(16).fontColor($r('app.color.ink'))
-          Text((flag(block.row, 'isAllDay') ? '全天' : labelTime(block.start) +
-            (str(block.row, 'endsAt') ? ' – ' + labelTime(block.until) : '')) +
-            (str(block.row, 'calendarKey') ? ' · 来自' + calendarSource(block.row) : '')).fontColor($r('app.color.muted')).fontSize(13)
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          .onClick(() => this.go('task', str(block.row, 'taskId')))
-        if (!str(block.row, 'calendarKey')) {
-          Chip({ label: '调整', tap: () => this.move(block) })
-        }
-      }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface'))
-    })
+    Row({ space: VSpace.xs }) {
+      Text(Number(this.cursor.slice(5, 7)) + '月' + Number(this.cursor.slice(8)) + '日  ·  ' + this.cells(this.cursor).length + ' 项')
+        .fontColor($r('app.color.ink')).fontSize(VType.body).fontWeight(FontWeight.Medium).layoutWeight(1)
+      VAction({ mode: 'plain', label: '＋ 全天', tap: () => this.create(this.cursor, -1) })
+      VAction({ mode: 'plain', label: '＋ 时段', tap: () => this.create(this.cursor, 540, 600) })
+    }.width('100%').margin({ top: VSpace.sm })
+    Column() {
+      ForEach(this.cells(this.cursor), (block: Block) => {
+        Row({ space: VSpace.sm }) {
+          Row({ space: VSpace.md }) {
+            Column({ space: 2 }) {
+              Text(flag(block.row, 'isAllDay') ? '全天' : labelTime(block.start))
+                .fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+              if (!flag(block.row, 'isAllDay') && str(block.row, 'endsAt')) {
+                Text(labelTime(block.until)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+              }
+            }.width(44)
+            Column({ space: 2 }) {
+              Text(str(block.row, 'title')).fontSize(VType.body).lineHeight('21fp').fontColor($r('app.color.ink'))
+              if (str(block.row, 'calendarKey')) {
+                Text('来自' + calendarSource(block.row)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.layoutWeight(1).constraintSize({ minHeight: VSize.hit })
+            .onClick(() => this.go('task', str(block.row, 'taskId')))
+          if (!str(block.row, 'calendarKey')) {
+            VAction({ mode: 'plain', label: '调整', tap: () => this.move(block) })
+          }
+        }.width('100%').padding({ left: VSpace.sm, right: VSpace.sm, top: VSpace.xs, bottom: VSpace.xs })
+          .border({ width: { bottom: 0.5 }, color: $r('app.color.line') })
+      })
+    }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.field).clip(true)
     if (!this.cells(this.cursor).length && !this.loading) {
-      Text('这一天还没有安排').fontSize(14).fontColor($r('app.color.muted')).padding(8)
+      Text('这一天还没有安排').fontSize(VType.label).fontColor($r('app.color.muted')).padding(8)
     }
   }
 
   @Builder
   event(block: Block) {
-    Text(str(block.row, 'title')).fontSize(12).fontColor($r('app.color.deep'))
+    Text(str(block.row, 'title')).fontSize(VType.caption).fontColor($r('app.color.deep'))
       .maxLines(Math.max(1, Math.floor((this.blockHeight(block) - 6) / 14)))
       .textOverflow({ overflow: TextOverflow.Ellipsis }).accessibilityText(labelTime(block.start) + ' ' + str(block.row, 'title'))
       .height(this.blockHeight(block))
       .width(Math.max(4, this.columnWidth() / block.lanes - 2)).padding({ left: 4, right: 4, top: 3, bottom: 3 })
       .backgroundColor(str(block.row, 'calendarKey') ? $r('app.color.mutedSurface') : $r('app.color.accentSoft'))
-      .borderRadius(6).align(Alignment.TopStart).clip(true)
+      .borderRadius(VRadius.small).align(Alignment.TopStart).clip(true)
+      .border({ width: { left: 2 }, color: str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent') })
       .position({ x: block.lane * this.columnWidth() / block.lanes, y: block.start * HOUR_HEIGHT / 60 })
       .translate({ x: this.dragKey === this.blockKey(block) ? this.dx : 0,
         y: this.dragKey === this.blockKey(block) && this.edge !== 'end' ? this.dy : 0 })
@@ -535,27 +600,34 @@ export struct Schedule {
 
   @Builder
   grid() {
-    Text('长按 ＋ 拖选全天，长按空白拖选时段，拖动日程中部或边缘调整时间')
-      .fontSize(12).fontColor($r('app.color.muted'))
+    Text('长按空白或 ＋ 拖选，拖动日程或边缘调整时间')
+      .fontSize(VType.caption).fontColor($r('app.color.subtle')).margin({ top: VSpace.xs, bottom: VSpace.xs })
     Scroll(this.columns) {
       Column() {
         Row({ space: 1 }) {
-          Text('全天').fontSize(13).fontColor($r('app.color.muted')).width(40).textAlign(TextAlign.Center)
-            .alignSelf(ItemAlign.Stretch).padding({ top: 44 }).backgroundColor($r('app.color.canvas'))
+          Text('全天').fontSize(VType.caption).fontColor($r('app.color.muted')).width(40).textAlign(TextAlign.Center)
+            .alignSelf(ItemAlign.Stretch).padding({ top: 66 }).backgroundColor($r('app.color.canvas'))
             .translate({ x: this.scrollX }).zIndex(5)
-          ForEach(this.days, (day: string, index: number) => {
+          ForEach(this.days, (day: string) => {
             Column({ space: 2 }) {
-              Text(this.columnLabel(day, index))
-                .width('100%').height(44).fontSize(14).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
-                .fontColor(day === this.today ? $r('app.color.accent') : $r('app.color.ink'))
+              Column({ space: 1 }) {
+                Text('周' + WEEK[new Date(day + 'T00:00Z').getUTCDay()])
+                  .fontSize(VType.caption).fontColor($r('app.color.subtle'))
+                Text(String(Number(day.slice(8)))).fontSize(VType.body).fontWeight(FontWeight.Medium)
+                  .width(28).height(28).borderRadius(14).textAlign(TextAlign.Center)
+                  .fontColor(day === this.cursor ? $r('app.color.onAccent') :
+                    (day === this.today ? $r('app.color.deep') : $r('app.color.ink')))
+                  .backgroundColor(day === this.cursor ? $r('app.color.accent') : Color.Transparent)
+              }.width('100%').constraintSize({ minHeight: VSize.hit })
+                .accessibilityText(day).accessibilitySelected(day === this.cursor)
                 .onClick(() => this.open(day, 'day'))
               Column({ space: 2 }) {
                 this.dateTarget(day)
                 ForEach(this.allDayItems(day), (item: Block) => {
                   this.dayItem(item, -1)
                 })
-              }.width('100%').borderRadius(8).padding({ left: 2, right: 2 })
-                .backgroundColor(this.daySelected(day) ? $r('app.color.accent') : $r('app.color.surface'))
+              }.width('100%').borderRadius(VRadius.small).padding({ left: 2, right: 2 })
+                .backgroundColor(this.daySelected(day) ? $r('app.color.selected') : $r('app.color.surface'))
             }.width(this.columnWidth())
           })
         }.alignItems(VerticalAlign.Top)
@@ -563,7 +635,7 @@ export struct Schedule {
           Row({ space: 1 }) {
             Column() {
               ForEach(HOURS, (h: number) => {
-                Text(labelTime(h * 60)).fontSize(11).fontColor($r('app.color.muted'))
+                Text(labelTime(h * 60)).fontSize(VType.micro).fontColor($r('app.color.muted'))
                   .height(HOUR_HEIGHT).align(Alignment.TopStart)
               })
             }.width(40).backgroundColor($r('app.color.canvas')).translate({ x: this.scrollX }).zIndex(5)
@@ -592,8 +664,9 @@ export struct Schedule {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
         ForEach(HOURS, (h: number) => {
-          Row().width('100%').height(HOUR_HEIGHT).backgroundColor($r('app.color.surface'))
-            .border({ width: { top: 1 }, color: $r('app.color.line') })
+          Row().width('100%').height(HOUR_HEIGHT)
+            .backgroundColor(day === this.cursor && this.view === 'week' ? $r('app.color.secondarySurface') : $r('app.color.surface'))
+            .border({ width: { top: 0.5 }, color: $r('app.color.line') })
             .onClick((e: ClickEvent) => this.create(day, quarterAt(h, e.y, HOUR_HEIGHT)))
             .gesture(GestureGroup(GestureMode.Sequence,
               LongPressGesture({ duration: 380 }).onAction((e: GestureEvent) => this.begin(day, h, e)),
@@ -605,16 +678,16 @@ export struct Schedule {
       }.width('100%')
       if (this.drawing === day) {
         Text(labelTime(this.range[0]) + ' – ' + labelTime(this.range[1]))
-          .fontColor($r('app.color.onAccent')).fontSize(11).width('100%')
+          .fontColor($r('app.color.onAccent')).fontSize(VType.micro).width('100%')
           .height((this.range[1] - this.range[0]) * HOUR_HEIGHT / 60)
           .position({ x: 0, y: this.range[0] * HOUR_HEIGHT / 60 }).zIndex(4)
-          .backgroundColor($r('app.color.accent')).opacity(0.9).borderRadius(6).hitTestBehavior(HitTestMode.None)
+          .backgroundColor($r('app.color.accent')).opacity(0.9).borderRadius(VRadius.small).hitTestBehavior(HitTestMode.None)
       }
       ForEach(this.timed(day), (item: Block) => {
         this.event(item)
       })
       if (day === this.today) {
-        Row().width('100%').height(2).position({ x: 0, y: this.nowMinute * HOUR_HEIGHT / 60 }).zIndex(2)
+        Row().width('100%').height(1.5).position({ x: 0, y: this.nowMinute * HOUR_HEIGHT / 60 }).zIndex(2)
           .backgroundColor($r('app.color.danger')).hitTestBehavior(HitTestMode.None)
       }
     }.width(this.columnWidth()).height(24 * HOUR_HEIGHT).zIndex(this.draggingDay === day ? 4 : 1)
@@ -622,17 +695,12 @@ export struct Schedule {
 
   @Builder
   adjustTime() {
-    Column({ space: 4 }) {
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(['开始', '整体移动', '结束'], (label: string, index: number) => {
-            Chip({ label: label, active: this.adjustPart === index, tap: () => this.adjustPart = index })
-          })
-        }
-      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+    Column({ space: VSpace.xs }) {
+      VSegment({ labels: ['开始', '整体移动', '结束'], selected: this.adjustPart,
+        select: (index: number) => this.adjustPart = index })
       Slider({ min: 0, max: 1440, step: 15,
         value: this.adjustPart === 2 ? draftMinutes(this.start, this.due)[1] : toMinute(this.start) })
-        .height(48).width('100%').selectedColor($r('app.color.accent')).blockColor($r('app.color.accent'))
+        .height(VSize.field).width('100%').selectedColor($r('app.color.accent')).blockColor($r('app.color.accent'))
         .trackColor($r('app.color.line')).accessibilityText('按 15 分钟调整时段')
         .onChange((value: number) => {
           const next = adjustDraft(this.start, this.due, this.adjustPart, value)
@@ -642,21 +710,26 @@ export struct Schedule {
           }
         })
       Text(this.start.slice(11) + ' – ' + (this.start.slice(0, 10) !== this.due.slice(0, 10) ? '次日 ' : '') +
-        this.due.slice(11) + '  ·  每格 15 分钟').fontSize(14).fontColor($r('app.color.muted'))
-    }.width('100%').padding(12).borderRadius(16).backgroundColor($r('app.color.surface'))
+        this.due.slice(11) + '  ·  每格 15 分钟').fontSize(VType.label).fontColor($r('app.color.muted'))
+    }.width('100%').padding(12).borderRadius(VRadius.panel).backgroundColor($r('app.color.surface'))
   }
 
   @Builder
   editor() {
-    Column({ space: 14 }) {
-      Text(this.editing ? '调整时间' : '新建日程').fontSize(20).fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold)
+    Column({ space: VSpace.sm }) {
+      Text(this.editing ? '调整时间' : '新建日程').fontSize(VType.title).fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold)
       if (this.editing) {
-        Text(this.title).fontSize(16).fontColor($r('app.color.ink'))
+        Text(this.title).fontSize(VType.body).fontColor($r('app.color.ink'))
       } else {
-        TextInput({ text: this.title, placeholder: '日程标题' }).height(48).maxLength(500)
-          .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).onChange((s: string) => this.title = s)
+        TextInput({ text: this.title, placeholder: '日程标题' }).height(VSize.field).maxLength(500)
+          .fontSize(VType.body).fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
+          .borderRadius(VRadius.field).onChange((s: string) => this.title = s)
       }
-      Chip({ label: '全天', active: this.allDay, tap: () => this.allDay = !this.allDay })
+      Row() {
+        Text('全天').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.allDay }).selectedColor($r('app.color.accent'))
+          .accessibilityText('全天').onChange((value: boolean) => this.allDay = value)
+      }.width('100%').constraintSize({ minHeight: VSize.hit })
       DateField({ label: '开始', stamp: this.start, dayOnly: this.allDay, fallback: this.cursor,
         change: (stamp: string) => this.start = stamp })
       DateField({ label: '结束', stamp: this.due, dayOnly: this.allDay, fallback: this.start.slice(0, 10) || this.cursor,
@@ -664,21 +737,22 @@ export struct Schedule {
       if (!this.allDay && draftMinutes(this.start, this.due).length === 2) {
         this.adjustTime()
       }
-      Row({ space: 8 }) {
-        Chip({ label: '取消', tap: () => {
+      Row({ space: VSpace.sm }) {
+        VAction({ label: '取消', tap: () => {
           this.draft = false
           this.error = ''
         } })
-        Chip({ label: this.busy ? '保存中…' : '保存', active: true, tap: () => this.save() })
+        Blank()
+        VAction({ mode: 'primary', label: this.busy ? '保存中…' : '保存', tap: () => this.save() })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
   }
 
   build() {
     Scroll(this.scroller) {
-      Column({ space: 10 }) {
+      Column({ space: VSpace.xs }) {
         if (this.error) {
-          Text(this.error).fontSize(14).fontColor($r('app.color.danger')).onClick(() => this.refresh())
+          Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.refresh())
         }
         if (this.draft) {
           this.editor()
@@ -694,10 +768,10 @@ export struct Schedule {
           }
           this.agenda()
         }
-      }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 40 }).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSize.denseHit }).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top)
       .onAreaChange((_: Area, area: Area) => {
-        this.chartHeight = Math.max(240, Math.min(760, Number(area.height) - 270))
+        this.chartHeight = Math.max(240, Math.min(760, Number(area.height) - (this.paneWidth < 510 ? 320 : 264)))
       })
   }
 }

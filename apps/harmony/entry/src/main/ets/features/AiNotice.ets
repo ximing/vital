@@ -1,3 +1,5 @@
+import { VRadius, VSpace, VType } from '../design/Tokens'
+
 // Keep the source and the review prompt together when text wraps on small screens.
 @Component
 export struct AiNotice {
@@ -5,9 +7,9 @@ export struct AiNotice {
 
   build() {
     Text(this.label)
-      .fontSize(14).lineHeight('21fp').fontWeight(FontWeight.Medium)
+      .fontSize(VType.control).lineHeight('20fp').fontWeight(FontWeight.Medium)
       .fontColor($r('app.color.deep')).backgroundColor($r('app.color.accentSoft'))
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(10)
-      .border({ width: 1, color: $r('app.color.deep') })
+      .padding({ left: VSpace.sm, right: VSpace.sm, top: VSpace.xs, bottom: VSpace.xs })
+      .borderRadius(VRadius.small)
   }
 }

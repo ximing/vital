@@ -1,0 +1,56 @@
+// Numeric dimensions are vp. Text.fontSize takes fp and follows the system scale.
+// Keep the painted face separate from the hit target so adjacent controls never overlap.
+export class VSize {
+  static readonly hit: number = 44
+  static readonly denseHit: number = 40
+  static readonly icon: number = 18
+  static readonly action: number = 30
+  static readonly primary: number = 36
+  static readonly field: number = 44
+  static readonly nav: number = 52
+}
+
+export class VType {
+  static readonly hero: number = 24
+  static readonly title: number = 20
+  static readonly section: number = 17
+  static readonly body: number = 15
+  static readonly label: number = 14
+  static readonly control: number = 13
+  static readonly caption: number = 12
+  static readonly micro: number = 11
+}
+
+export class VSpace {
+  static readonly xs: number = 4
+  static readonly sm: number = 8
+  static readonly md: number = 12
+  static readonly lg: number = 16
+  static readonly xl: number = 20
+  static readonly xxl: number = 24
+}
+
+export class VRadius {
+  static readonly small: number = 6
+  static readonly control: number = 9
+  static readonly field: number = 10
+  static readonly panel: number = 14
+}
+
+// A row of n options must contain n non-overlapping touch targets and the actual
+// selector insets. Snap up to the 8 vp grid rather than truncating a fraction.
+export class VSegmentMetrics {
+  static readonly inset: number = 3
+  static readonly gap: number = 2
+  static readonly face: number = 28
+  static readonly track: number = 34
+
+  static minimumWidth(count: number): number {
+    const needed = VSize.denseHit * count + VSegmentMetrics.gap * (count - 1) + VSegmentMetrics.inset * 2
+    return Math.ceil(needed / VSpace.sm) * VSpace.sm
+  }
+
+  static editorWidth(pane: number, count: number): number {
+    return Math.min(276, Math.max(VSegmentMetrics.minimumWidth(count), pane - 110))
+  }
+}

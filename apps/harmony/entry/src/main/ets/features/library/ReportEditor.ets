@@ -1,3 +1,5 @@
+import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
+import { VAction, VSegment } from '../../design/Controls'
 import { common } from '@kit.AbilityKit'
 import { AiNotice } from '../AiNotice'
 import { Markdown } from './Markdown'
@@ -5,7 +7,7 @@ import { pasteboard } from '@kit.BasicServicesKit'
 import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, obj, str, num, rows } from '../../core/Json'
-import { notice, Chip, ChoiceStrip, Issue, markChecklist } from './Controls'
+import { DocumentTitle, notice, Issue, markChecklist } from './Controls'
 import { draftEmbeds, insertEntity, mergeReportDraft, notesOf, reportRefreshMode, ReportLine, reportPatch, writeNotes } from './Model'
 import { EditedText, formats, formatSelection, insertPicture, webUrl, weeklyExcerpt } from './Model'
 import { dailyOrigin, generatedDailyNotes, reportClipboard, reportNotice, ReportPreviewPart, reportPreviewParts } from './Model'
@@ -41,6 +43,7 @@ export struct ReportEditor {
   @State private conflict: boolean = false
   @State private action: string = ''
   @State private href: string = ''
+  @State private showFormat: boolean = false
   @State private showLink: boolean = false
   private selectionStart: number = 0
   private selectionEnd: number = 0
@@ -406,6 +409,7 @@ export struct ReportEditor {
     }
     this.insert = this.insert === kind ? '' : kind
     this.showLink = false
+    this.showFormat = false
   }
 
   private choose(kind: string, id: string, row: Obj): void {
@@ -556,20 +560,20 @@ export struct ReportEditor {
   @Builder
   private status() {
     if (this.conflict) {
-      Column({ space: 8 }) {
+      Column({ space: VSpace.sm }) {
         Text(this.action || '其他设备已更新此复盘。自动保存已暂停，当前草稿仍在。')
-          .fontSize(14).fontColor($r('app.color.danger'))
-        Row({ space: 8 }) {
-          Chip({ label: '复制草稿', disabled: this.checkingOrigin, action: () => this.copyDraft() })
-          Chip({ label: '载入远端', action: () => this.reload() })
-          Chip({ label: '合并', active: true, action: () => this.merge() })
+          .fontSize(VType.label).fontColor($r('app.color.danger'))
+        Row({ space: VSpace.sm }) {
+          VAction({ label: '复制草稿', disabled: this.checkingOrigin, tap: () => this.copyDraft() })
+          VAction({ label: '载入远端', mode: 'plain', tap: () => this.reload() })
+          VAction({ label: '合并', mode: 'primary', tap: () => this.merge() })
         }.enabled(!this.action)
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.sm).borderRadius(VRadius.field)
+      .backgroundColor($r('app.color.secondarySurface'))
     } else if (this.saveError) {
       Issue({ message: this.saveError, retry: () => this.flush() })
-    } else {
-      Text(this.action || (this.saving ? '保存中…' : this.dirty() ? '待保存' : this.savedAt ? '已保存于 ' + this.savedAt : '修改后自动保存'))
-        .fontSize(13).fontColor($r('app.color.muted'))
+    } else if (this.action) {
+      Text(this.action).fontSize(VType.control).fontColor($r('app.color.muted'))
     }
   }
 
@@ -582,64 +586,104 @@ export struct ReportEditor {
             follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
         }, (part: ReportPreviewPart, i: number) => i.toString() + String(part.attributed) + part.text)
       } else {
-        Text('还没有正文').fontSize(15).fontColor($r('app.color.muted'))
+        Text('还没有正文').fontSize(VType.body).fontColor($r('app.color.muted'))
       }
-    }.width('100%').padding(16).backgroundColor($r('app.color.elevated')).borderRadius(16)
-      .alignItems(HorizontalAlign.Start)
+    }.width('100%').padding({ top: VSpace.xs, bottom: VSpace.sm }).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private formatBar() {
     Scroll() {
-      Row({ space: 6 }) {
-        Chip({ label: '＋ 图片', action: () => this.addImage(), disabled: this.saving || this.conflict })
+      Row() {
         ForEach(this.mode === 0 ? formats.slice(0, 10) : formats, (label: string, i: number) => {
-          Chip({ label: label, action: () => this.formatText(i) })
+          VAction({ label: label, mode: 'choice', tap: () => this.formatText(i) })
         }, (label: string) => label)
       }
-    }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Off)
+    }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%')
+    .scrollBar(BarState.Auto).backgroundColor($r('app.color.field')).borderRadius(VRadius.control)
     if (this.showLink) {
-      Row({ space: 6 }) {
+      Row({ space: VSpace.xs }) {
         TextInput({ text: this.href, placeholder: 'https://…' }).layoutWeight(1)
-          .fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated')).fontSize(15)
+          .fontColor($r('app.color.ink')).backgroundColor($r('app.color.field')).fontSize(VType.label)
+          .height(VSize.field).borderRadius(VRadius.field).placeholderColor($r('app.color.subtle'))
           .onChange((v: string) => { this.href = v })
-        Chip({ label: '插入', active: true, disabled: !webUrl(this.href), action: () => this.formatText(9) })
-        Chip({ label: '取消', action: () => { this.showLink = false } })
+        VAction({ label: '插入', disabled: !webUrl(this.href), tap: () => this.formatText(9) })
+        VAction({ label: '取消', mode: 'plain', tap: () => { this.showLink = false } })
       }.width('100%')
     }
   }
 
   @Builder
+  private insertBar() {
+    Column() {
+      Divider().color($r('app.color.line'))
+      Row() {
+        VAction({ label: '插入待办', mode: 'choice', active: this.insert === 'task',
+          tap: () => this.toggleInsert('task') })
+        VAction({ label: '插入收集', mode: 'choice', active: this.insert === 'inbox',
+          tap: () => this.toggleInsert('inbox') })
+        if (this.mode !== 2) {
+          VAction({ label: '图片', mode: 'choice', tap: () => this.addImage(), disabled: this.saving || this.conflict })
+          Blank()
+          VAction({ label: 'Aa 格式', mode: 'choice', active: this.showFormat, tap: () => {
+            this.showFormat = !this.showFormat
+            this.cancelInsert()
+          } })
+        }
+      }.width('100%')
+      if (this.mode !== 2 && this.showFormat) {
+        this.formatBar()
+      }
+    }.width('100%')
+  }
+
+  @Builder
+  private heading() {
+    Column({ space: VSpace.xs }) {
+      DocumentTitle({ value: this.title, placeholder: '复盘标题', limit: 200, edit: (v: string) => {
+        this.title = v
+        this.changed()
+      } })
+      Row({ space: VSpace.sm }) {
+        Column() {
+          VSegment({ labels: [this.daily() ? '记录' : '复盘', '全文', '预览'], selected: this.mode,
+            select: (index: number) => this.switchMode(index) })
+        }.width(this.paneWidth > 500 ? 218 : this.paneWidth >= 340 ? 184 : 154)
+        if (!this.action && !this.conflict && !this.saveError) {
+          Text(this.saving ? '保存中…' : this.dirty() ? '待保存' : this.savedAt ? '已保存 ' + this.savedAt : '自动保存')
+            .fontSize(VType.caption).fontColor($r('app.color.subtle')).textAlign(TextAlign.End)
+            .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private editor() {
-    Column({ space: 12 }) {
-      TextInput({ text: this.title, placeholder: '复盘标题' }).maxLength(200)
-        .fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold).fontSize(19).height(52)
-        .backgroundColor($r('app.color.elevated')).onChange((v: string) => {
-          this.title = v
-          this.changed()
-        })
-      ChoiceStrip({ labels: [this.daily() ? '记录' : '复盘', '全文', '预览'], selected: this.mode,
-        select: (index: number) => this.switchMode(index) })
+    Column({ space: VSpace.sm }) {
+      this.heading()
       if (this.origin) {
-        Row({ space: 8 }) {
+        Row({ space: VSpace.sm }) {
           Column() {
             AiNotice({ label: reportNotice(this.origin) })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Chip({ label: this.mode !== 0 ? '复制全文' : this.daily() ? '复制记录' : '复制洞察',
-            action: () => this.copyMarked() })
+          VAction({ mode: 'plain', label: this.mode !== 0 ? '复制全文' : this.paneWidth < 376 ? '复制' :
+              this.daily() ? '复制记录' : '复制洞察',
+            tap: () => this.copyMarked() })
         }.width('100%')
       } else if (this.checkingOrigin) {
-        Text('正在核对记录来源…').fontSize(14).fontColor($r('app.color.muted'))
+        Text('正在核对记录来源…').fontSize(VType.label).fontColor($r('app.color.muted'))
       } else if (this.originError && this.daily() && this.notes.trim()) {
-        Row({ space: 8 }) {
-          Text('暂时无法核实记录来源，使用前请核对内容。').fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
-          Chip({ label: '重试', action: () => this.inspectOrigin() })
+        Row({ space: VSpace.sm }) {
+          Text('暂时无法核实记录来源，使用前请核对内容。').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
+          VAction({ label: '重试', tap: () => this.inspectOrigin() })
         }.width('100%')
       }
       if (this.mode === 0 && str(this.report, 'type') === 'weekly') {
         ForEach(['洞察', '按目标'], (heading: string) => {
           if (weeklyExcerpt(this.body, heading)) {
-            Text(heading).fontSize(14).fontColor($r('app.color.muted'))
+            Text(heading).fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+              .margin({ top: VSpace.sm })
             Markdown({ body: weeklyExcerpt(this.body, heading), embeds: this.embeds, copyEnabled: heading !== '洞察',
               follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
           }
@@ -650,57 +694,64 @@ export struct ReportEditor {
       } else if (this.mode === 0) {
         TextArea({ text: this.notes, controller: this.notesController, placeholder: this.daily() ? '今天，想记下什么？' : '这段时间，有哪些收获和调整？' })
           .copyOption(this.daily() && (this.origin || this.checkingOrigin) ? CopyOptions.None : CopyOptions.LocalDevice)
-          .height(this.paneWidth > 600 ? 220 : 180).fontSize(16).fontColor($r('app.color.ink'))
-          .backgroundColor($r('app.color.elevated')).onChange((v: string) => this.onText(v))
+          .height(this.paneWidth > 560 ? 230 : 164).fontSize(VType.body).fontColor($r('app.color.ink'))
+          .lineHeight('26fp').placeholderColor($r('app.color.subtle')).padding({ top: VSpace.sm, bottom: VSpace.sm, left: 0, right: 0 })
+          .backgroundColor(Color.Transparent).onChange((v: string) => this.onText(v))
           .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
-        this.formatBar()
       } else {
         TextArea({ text: this.body, controller: this.bodyController, placeholder: '编辑 Markdown 全文' }).height(this.paneWidth > 600 ? 420 : 330)
-          .fontSize(16).fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated'))
+          .fontSize(VType.body).lineHeight('25fp').placeholderColor($r('app.color.subtle'))
+          .padding({ top: VSpace.sm, bottom: VSpace.sm, left: 0, right: 0 }).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
           .copyOption(this.origin || this.checkingOrigin ? CopyOptions.None : CopyOptions.LocalDevice)
           .maxLength(500000).onChange((v: string) => this.onText(v))
           .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
-        this.formatBar()
       }
-      Row({ space: 8 }) {
-        Chip({ label: '插入待办', active: this.insert === 'task',
-          action: () => this.toggleInsert('task') })
-        Chip({ label: '插入收集', active: this.insert === 'inbox',
-          action: () => this.toggleInsert('inbox') })
-      }
+      this.insertBar()
       if (this.insert === 'task') {
-        SearchPanel({ kind: 'task', choose: (kind: string, id: string, row: Obj) => this.choose(kind, id, row) })
+        SearchPanel({ kind: 'task', paneWidth: this.paneWidth, choose: (kind: string, id: string, row: Obj) => this.choose(kind, id, row) })
       } else if (this.insert === 'inbox') {
-        SearchPanel({ kind: 'inbox', choose: (kind: string, id: string, row: Obj) => this.choose(kind, id, row) })
+        SearchPanel({ kind: 'inbox', paneWidth: this.paneWidth, choose: (kind: string, id: string, row: Obj) => this.choose(kind, id, row) })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.action)
   }
 
+  private gutter(): number {
+    return this.paneWidth < 340 ? VSpace.md : VSpace.lg
+  }
+
   build() {
-    Column({ space: 8 }) {
+    Column({ space: VSpace.sm }) {
       if (this.error) {
-        Issue({ message: this.error, retry: () => this.refresh() })
+        Column() {
+          Issue({ message: this.error, retry: () => this.refresh() })
+        }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
       }
       if (str(this.report, 'id')) {
         Scroll() {
-          Column({ space: 14 }) {
+          Column({ space: VSpace.md }) {
             this.editor()
             Review({ reportId: this.reportId, revision: this.revision, go: this.go })
           }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: this.gutter(), right: this.gutter() })
         }.width('100%').layoutWeight(1).align(Alignment.Top)
-        this.status()
-        if (!this.conflict) {
-          Row({ space: 8 }) {
-            Chip({ label: '填充', disabled: !!this.action || this.saving, action: () => this.run(false) })
-            if (this.daily()) {
-              Chip({ label: 'AI 生成记录', disabled: !!this.action || this.saving, action: () => this.run(true) })
-            }
-            Chip({ label: '保存', active: true, disabled: !!this.action || this.saving, action: () => this.flush() })
-          }.width('100%').justifyContent(FlexAlign.End).padding({ top: 2 })
-        }
+        Divider().color($r('app.color.line'))
+        Column({ space: VSpace.sm }) {
+          this.status()
+          if (!this.conflict) {
+            Row({ space: VSpace.sm }) {
+              VAction({ label: '填充', mode: 'plain', disabled: !!this.action || this.saving, tap: () => this.run(false) })
+              Blank()
+              if (this.daily()) {
+                VAction({ label: 'AI 生成记录', disabled: !!this.action || this.saving, tap: () => this.run(true) })
+              }
+              VAction({ label: '保存', mode: 'primary', disabled: !!this.action || this.saving, tap: () => this.flush() })
+            }.width('100%')
+          }
+        }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
       } else if (!this.error) {
         LoadingProgress().height(34).width(34).color($r('app.color.accent'))
       }
-    }.width('100%').height('100%').padding({ left: 14, right: 14, top: 6, bottom: 10 })
+    }.width('100%').height('100%').constraintSize({ maxWidth: 720 })
+    .padding({ bottom: VSpace.sm })
   }
 }

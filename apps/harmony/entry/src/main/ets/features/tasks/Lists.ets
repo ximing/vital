@@ -1,8 +1,12 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
 import { Obj, str, num, flag } from '../../core/Json'
-import { Chip } from './Controls'
 import { SMART_IDS, SMART_NAMES } from './Model'
+
+const SMART_ICONS: Resource[] = [$r('sys.symbol.sun_max'), $r('sys.symbol.rectangle_stack'),
+  $r('sys.symbol.calendar'), $r('sys.symbol.circle'), $r('sys.symbol.checkmark_circle')]
 
 @Component
 struct ListIcon {
@@ -11,11 +15,11 @@ struct ListIcon {
 
   build() {
     if (str(this.list, 'iconUrl') && !this.failed) {
-      Image(str(this.list, 'iconUrl')).height(26).width(26).borderRadius(6)
+      Image(str(this.list, 'iconUrl')).height(26).width(26).borderRadius(VRadius.small)
         .onError(() => this.failed = true)
     } else {
-      Text(str(this.list, 'icon') || str(this.list, 'name').slice(0, 1)).fontSize(14).textAlign(TextAlign.Center)
-        .fontColor($r('app.color.accent')).backgroundColor($r('app.color.accentSoft')).height(26).width(26).borderRadius(6)
+      Text(str(this.list, 'icon') || str(this.list, 'name').slice(0, 1)).fontSize(VType.label).textAlign(TextAlign.Center)
+        .fontColor($r('app.color.accent')).backgroundColor($r('app.color.accentSoft')).height(26).width(26).borderRadius(VRadius.small)
     }
   }
 }
@@ -108,12 +112,13 @@ export struct Lists {
 
   @Builder
   edit() {
-    Row({ space: 6 }) {
-      TextInput({ text: this.name, placeholder: this.parent ? '子清单名称' : '清单名称' }).height(48).maxLength(80)
+    Row({ space: VSpace.xs }) {
+      TextInput({ text: this.name, placeholder: this.parent ? '子清单名称' : '清单名称' }).height(VSize.field).maxLength(80)
         .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).layoutWeight(1)
+        .borderRadius(VRadius.field).fontSize(VType.body)
         .onChange((s: string) => this.name = s).onSubmit(() => this.run(() => this.submit()))
-      Chip({ label: this.creating ? '创建' : '改名', active: true, tap: () => this.run(() => this.submit()) })
-      Chip({ label: '取消', tap: () => {
+      VAction({ mode: 'primary', label: this.creating ? '创建' : '改名', tap: () => this.run(() => this.submit()) })
+      VAction({ mode: 'plain', label: '取消', tap: () => {
         this.creating = false
         this.target = ''
       } })
@@ -123,55 +128,68 @@ export struct Lists {
   @Builder
   manage(row: Obj) {
     this.edit()
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(0) } }) {
       if (!str(row, 'parentId')) {
-        Chip({ label: '建子清单', tap: () => this.add(str(row, 'id')) })
+        VAction({ label: '建子清单', tap: () => this.add(str(row, 'id')) })
       }
-      Chip({ label: flag(row, 'pinned') ? '取消置顶' : '置顶',
+      VAction({ label: flag(row, 'pinned') ? '取消置顶' : '置顶',
         tap: () => this.run(() => this.update({ pinned: !flag(row, 'pinned') })) })
-      Chip({ label: '图片图标', tap: () => this.run(() => this.icon()) })
+      VAction({ label: '图片图标', tap: () => this.run(() => this.icon()) })
       ForEach(['📌', '📚', '🏃', '💡', '🏠', '💼', '🎯', '🌿', '✨', '📝', '🧪', '🧳', '⭐', '🌱', '✈️'], (icon: string) => {
-        Chip({ label: icon, tap: () => this.run(() => this.update({ icon: icon, iconAttachmentId: null })) })
+        VAction({ label: icon, tap: () => this.run(() => this.update({ icon: icon, iconAttachmentId: null })) })
       })
-      Chip({ label: '清除图标', tap: () => this.run(() => this.update({ icon: null, iconAttachmentId: null })) })
-      Chip({ label: '归档', tap: () => this.confirm(row, true) })
-      Chip({ label: '删除', danger: true, tap: () => this.confirm(row, false) })
+      VAction({ label: '清除图标', tap: () => this.run(() => this.update({ icon: null, iconAttachmentId: null })) })
+      VAction({ label: '归档', tap: () => this.confirm(row, true) })
+      VAction({ label: '删除', danger: true, tap: () => this.confirm(row, false) })
     }
   }
 
   build() {
-    Column({ space: 8 }) {
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+    Column({ space: VSpace.xs }) {
+      Column() {
         ForEach(SMART_IDS, (id: string, index: number) => {
-          Chip({ label: SMART_NAMES[index] + (num(this.counts, id) ? ' ' + num(this.counts, id) : ''),
-            active: id === this.selected, tap: () => this.select(id) })
+          Row({ space: VSpace.md }) {
+            SymbolGlyph(SMART_ICONS[index]).fontSize(VSize.icon)
+              .fontColor([id === this.selected ? $r('app.color.accent') : $r('app.color.subtle')])
+            Text(SMART_NAMES[index]).fontSize(VType.body).layoutWeight(1)
+              .fontColor(id === this.selected ? $r('app.color.deep') : $r('app.color.ink'))
+            if (num(this.counts, id)) {
+              Text(String(num(this.counts, id))).fontSize(VType.control).fontColor($r('app.color.subtle'))
+            }
+            if (id === this.selected) {
+              SymbolGlyph($r('sys.symbol.checkmark_circle_fill')).fontSize(VSize.icon).fontColor([$r('app.color.accent')])
+            }
+          }.width('100%').padding({ left: VSpace.md, right: VSpace.md }).constraintSize({ minHeight: VSize.hit })
+            .backgroundColor(id === this.selected ? $r('app.color.selected') : $r('app.color.surface'))
+            .accessibilitySelected(id === this.selected).onClick(() => this.select(id))
         })
-      }
+      }.width('100%').borderRadius(VRadius.field).clip(true)
       Row() {
-        Text('我的清单').fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
-        Chip({ label: '＋ 新建', tap: () => this.add() })
-      }
+        Text('我的清单').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+        VAction({ mode: 'plain', label: '新建清单', tap: () => this.add() })
+      }.width('100%').margin({ top: VSpace.sm })
       if (this.creating) {
         this.edit()
       }
       if (this.error) {
-        Text(this.error).fontSize(14).fontColor($r('app.color.danger'))
+        Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger'))
       }
       ForEach(this.visible(), (row: Obj) => {
-        Row({ space: 6 }) {
-          Row({ space: 8 }) {
+        Row({ space: VSpace.xs }) {
+          Row({ space: VSpace.sm }) {
             ListIcon({ list: row })
-            Text((flag(row, 'pinned') ? '· ' : '') + str(row, 'name')).fontSize(15)
+            Text((flag(row, 'pinned') ? '· ' : '') + str(row, 'name')).fontSize(VType.body)
               .fontColor(this.selected === str(row, 'id') ? $r('app.color.accent') : $r('app.color.ink'))
               .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(String(num(this.counts, str(row, 'id')))).fontSize(14).fontColor($r('app.color.muted'))
-          }.layoutWeight(1).constraintSize({ minHeight: 44 }).onClick(() => this.select(str(row, 'id')))
-          Chip({ label: '⋯', tap: () => {
+            Text(String(num(this.counts, str(row, 'id')))).fontSize(VType.label).fontColor($r('app.color.muted'))
+          }.layoutWeight(1).constraintSize({ minHeight: VSize.hit }).onClick(() => this.select(str(row, 'id')))
+          VAction({ mode: 'plain', label: '管理', tap: () => {
             this.target = this.target === str(row, 'id') ? '' : str(row, 'id')
             this.creating = false
             this.name = str(row, 'name')
           } })
-        }.width('100%').padding({ left: str(row, 'parentId') ? 24 : 0 })
+        }.width('100%').padding({ left: str(row, 'parentId') ? VSpace.xxl : VSpace.xs })
+          .border({ width: { bottom: 0.5 }, color: $r('app.color.line') })
         if (this.target === str(row, 'id')) {
           this.manage(row)
         }

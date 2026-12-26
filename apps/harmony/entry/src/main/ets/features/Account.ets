@@ -1,3 +1,6 @@
+import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
+import { VAction, VSegment } from '../design/Controls'
+import { VAvatar, VMenuRow } from '../design/Rows'
 import { checkUpdates } from '../core/Store'
 import { PrivacyLinks } from './Privacy'
 import { guard } from '../core/Guard'
@@ -20,12 +23,10 @@ const themeNames = ['跟随系统', '浅色', '深色']
 @Component
 export struct Account {
   @Prop route: string
-  @Prop compact: boolean = false
   @Prop @Watch('update') revision: number
   go: (route: string, id: string) => void = () => {}
   @State private profile: Obj = {}
   @State private name: string = ''
-  @State private failed: boolean = false
   @State private message: string = ''
   @State private busy: boolean = false
   @State private version: string = ''
@@ -73,7 +74,6 @@ export struct Account {
   }
 
   private update(): void {
-    if (str(this.profile, 'avatarUrl') !== str(api.user, 'avatarUrl')) this.failed = false
     this.profile = api.user
     if (this.supportsCalendarSync) this.checkCalendar()
     if (this.route === 'account') this.readNotifications()
@@ -220,24 +220,17 @@ export struct Account {
 
   @Builder
   profileRow() {
-    Row({ space: 14 }) {
-      if (!this.failed && str(this.profile, 'avatarUrl').startsWith('https://')) {
-        Image(str(this.profile, 'avatarUrl')).width(54).height(54).borderRadius(27)
-          .objectFit(ImageFit.Cover).onError(() => { this.failed = true })
-      } else {
-        Text(str(this.profile, 'displayName', 'V').slice(0, 1)).height(54).width(54)
-          .backgroundColor($r('app.color.accentSoft')).fontSize(22).fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.deep')).borderRadius(27).textAlign(TextAlign.Center)
-      }
+    Row({ space: VSpace.md }) {
+      VAvatar({ name: str(this.profile, 'displayName'), url: str(this.profile, 'avatarUrl') })
       Column({ space: 5 }) {
-        Text(str(this.profile, 'displayName')).fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text(str(this.profile, 'displayName')).fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.route === 'me' ? '账号、外观与设备' : str(this.profile, 'email')).fontSize(13)
+        Text(this.route === 'me' ? '账号、外观与设备' : str(this.profile, 'email')).fontSize(VType.control)
           .fontColor($r('app.color.muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       SymbolGlyph(this.route === 'me' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.square_and_pencil'))
-        .fontColor([$r('app.color.accent')]).fontSize(18)
-    }.padding(16).width('100%').backgroundColor($r('app.color.elevated')).borderRadius(19)
+        .fontColor([$r('app.color.subtle')]).fontSize(this.route === 'me' ? VType.caption : VSize.icon)
+    }.padding(VSpace.lg).width('100%')
       .accessibilityGroup(true).accessibilityText(str(this.profile, 'displayName') +
         (this.route === 'me' ? '，账号与设备' : '，更换头像')).focusable(true)
       .onClick(() => { if (this.route === 'me') this.go('account', ''); else this.run(() => this.avatar()) })
@@ -245,60 +238,54 @@ export struct Account {
 
   @Builder
   destination(icon: Resource, label: string, route: string, id: string = '') {
-    Row({ space: 14 }) {
-      SymbolGlyph(icon).fontSize(21).fontColor([$r('app.color.accent')])
-      Text(label).layoutWeight(1).fontSize(16).fontColor($r('app.color.ink'))
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.subtle')])
-    }.constraintSize({ minHeight: 56 }).padding({ left: 18, right: 16, top: 8, bottom: 8 }).width('100%')
-      .focusable(true).accessibilityGroup(true).accessibilityText(label).onClick(() => this.go(route, id))
+    VMenuRow({ glyph: icon, label: label, tap: () => this.go(route, id) })
   }
 
   @Builder
   menu() {
-    Button('扫码登录网页版').width('100%').height(44).fontColor($r('app.color.deep'))
-      .backgroundColor($r('app.color.accentSoft')).onClick(() => { this.run(() => this.scan()) })
     if (this.checklistVisible()) {
       Column({ space: 6 }) {
         Row() {
-          Text('开始使用').fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold)
+          Text('开始使用').fontColor($r('app.color.ink')).fontSize(VType.body).fontWeight(FontWeight.Medium)
           Blank()
-          Button('完成引导').fontSize(13).backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
-            .onClick(() => { this.run(async () => { await api.patch('/auth/onboarding', { dismissed: true }) }) })
+          VAction({ label: '完成引导', mode: 'plain',
+            tap: () => { this.run(async () => { await api.patch('/auth/onboarding', { dismissed: true }) }) } })
         }.width('100%')
         ForEach(checklist, (key: string, i: number) => {
           Row({ space: 12 }) {
             SymbolGlyph(flag(obj(this.profile, 'onboarding'), key) ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
-              .fontSize(17).fontColor([$r('app.color.accent')])
-            Text(labels[i]).fontSize(15).fontColor($r('app.color.ink'))
-          }.constraintSize({ minHeight: 48 }).width('100%').onClick(() => this.go(['today', 'today', 'inbox', 'reports', 'reports'][i], key === 'openedWeekly' ? 'weekly' : ''))
+              .fontSize(VSize.icon).fontColor([$r('app.color.accent')])
+            Text(labels[i]).fontSize(VType.body).fontColor($r('app.color.ink'))
+          }.constraintSize({ minHeight: VSize.hit }).width('100%').focusable(true).accessibilityGroup(true)
+            .onClick(() => this.go(['today', 'today', 'inbox', 'reports', 'reports'][i], key === 'openedWeekly' ? 'weekly' : ''))
         })
-      }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(19).padding(16)
+      }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel).padding(VSpace.lg)
     }
     Column() {
       ForEach(destinations.slice(0, 6), (dest: string, i: number) => {
         this.destination(icons[i], titles[dest], dest)
       })
-    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(20)
+    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
     Column() {
       this.destination(icons[6], '偏好与服务', 'settings')
       this.destination($r('sys.symbol.bell'), '提醒与通知', 'settings', 'notifications')
       this.destination($r('sys.symbol.wand_and_stars'), '模型配置', 'settings', 'llm')
       this.destination($r('sys.symbol.link'), 'Inwit', 'settings', 'inwit')
-    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(20)
+    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
   }
 
   @Builder
   section(title: string) {
-    Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
-      .padding({ top: 8, left: 14, right: 12 })
+    Text(title).fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+      .padding({ top: VSpace.sm, left: VSpace.xs })
   }
 
   @Builder
   settingSwitch(label: string, desc: string, calendar: boolean) {
     Row({ space: 14 }) {
       Column({ space: 5 }) {
-        Text(label).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        Text(desc).fontSize(13).lineHeight(20).fontColor($r('app.color.muted'))
+        Text(label).fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Text(desc).fontSize(VType.control).lineHeight('20fp').fontColor($r('app.color.muted'))
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Toggle({ type: ToggleType.Switch, isOn: calendar ? this.calendar.active : this.notices })
         .selectedColor($r('app.color.accent')).accessibilityText(label)
@@ -306,7 +293,8 @@ export struct Account {
           if (calendar) this.changeCalendar(value)
           else this.changeNotifications(value)
         })
-    }.width('100%').padding(16).constraintSize({ minHeight: 64 })
+    }.width('100%').padding({ top: VSpace.md, bottom: VSpace.md, left: VSpace.lg, right: VSpace.md })
+      .constraintSize({ minHeight: VSize.hit })
   }
 
   @Builder
@@ -316,45 +304,36 @@ export struct Account {
       if (this.calendar.blocked) {
         Column({ space: 8 }) {
           Text(this.calendar.paused ? '日历权限已关闭，同步已暂停。恢复权限后将继续同步。' : '需要日历读取权限才能开始同步。')
-            .fontSize(14).lineHeight(21).fontColor($r('app.color.muted')).width('100%')
-          Button('授权并同步日历').width('100%').height(46).fontColor($r('app.color.deep'))
-            .backgroundColor($r('app.color.accentSoft')).onClick(() => { this.changeCalendar(true, true) })
+            .fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.muted')).width('100%')
+          VAction({ label: '授权并同步日历', mode: 'primary', tap: () => this.changeCalendar(true, true) })
           if (this.calendar.paused) {
-            Button('停止日历同步').width('100%').height(46).fontColor($r('app.color.ink'))
-              .backgroundColor($r('app.color.mutedSurface')).onClick(() => { this.changeCalendar(false) })
+            VAction({ label: '停止日历同步', tap: () => this.changeCalendar(false) })
           }
         }.width('100%').padding({ left: 16, right: 16, bottom: 12 })
       } else if (this.calendarInfo) {
-        Text(this.calendarInfo).fontSize(13).fontColor($r('app.color.deep')).width('100%')
+        Text(this.calendarInfo).fontSize(VType.control).fontColor($r('app.color.deep')).width('100%')
           .padding({ left: 16, right: 16, bottom: 12 })
       }
     }
     Column() {
       CalendarImport()
-    }.width('100%').padding(16)
+    }.width('100%').padding(VSpace.lg)
   }
 
   @Builder
   settings() {
     Row({ space: 10 }) {
       TextInput({ text: this.name, placeholder: '昵称' }).maxLength(50).onChange((v: string) => { this.name = v })
-        .accessibilityText('昵称').height(48).backgroundColor($r('app.color.elevated'))
-        .fontColor($r('app.color.ink')).layoutWeight(1)
-      Button('保存').height(46).backgroundColor($r('app.color.accent')).fontColor($r('app.color.onAccent'))
-        .enabled(!!this.name.trim() && this.name.trim() !== str(this.profile, 'displayName'))
-        .onClick(() => { this.run(() => this.saveName()) })
+        .accessibilityText('昵称').height(VSize.field).backgroundColor($r('app.color.surface'))
+        .fontSize(VType.body).fontColor($r('app.color.ink')).borderRadius(VRadius.field).layoutWeight(1)
+      VAction({ label: '保存', mode: 'primary',
+        disabled: !this.name.trim() || this.name.trim() === str(this.profile, 'displayName'),
+        tap: () => { this.run(() => this.saveName()) } })
     }.width('100%')
     this.section('外观')
-    Row({ space: 4 }) {
-      ForEach(themes, (theme: string, i: number) => {
-        Button(themeNames[i]).fontSize(14).layoutWeight(1).height(44).padding(2)
-          .fontColor(this.mode === theme ? $r('app.color.deep') : $r('app.color.muted'))
-          .backgroundColor(this.mode === theme ? $r('app.color.elevated') : Color.Transparent)
-          .fontWeight(this.mode === theme ? FontWeight.Bold : FontWeight.Medium)
-          .accessibilitySelected(this.mode === theme)
-          .onClick(() => { this.run(async () => { device.setMode(theme); this.mode = theme }) })
-      })
-    }.width('100%').padding(4).borderRadius(26).backgroundColor($r('app.color.mutedSurface'))
+    VSegment({ labels: themeNames, selected: themes.indexOf(this.mode), select: (i: number) => {
+      this.run(async () => { device.setMode(themes[i]); this.mode = themes[i] })
+    } })
     this.section('隐私与支持')
     PrivacyLinks({ placement: 'account' })
     this.section('此设备')
@@ -362,47 +341,48 @@ export struct Account {
       this.settingSwitch('本机推送', this.blocked ? '系统通知权限已关闭，暂时无法收到提醒。' :
         '允许接收任务与日子提醒。桌面角标显示今天的待办数量。', false)
       if (this.blocked) {
-        Button('管理系统通知').height(46).fontColor($r('app.color.deep'))
-          .backgroundColor($r('app.color.accentSoft')).margin({ bottom: 14 })
-          .onClick(() => { this.run(() => device.openNotificationSettings()) })
+        VAction({ label: '管理系统通知', mode: 'plain', tap: () => { this.run(() => device.openNotificationSettings()) } })
       }
       Divider().color($r('app.color.line')).width('90%')
       this.calendarSettings()
-    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(20)
+    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
     this.section('关于 Vital')
-    Row({ space: 12 }) {
-      Text('检查更新').fontColor($r('app.color.ink')).fontSize(16).layoutWeight(1)
-      Text(this.version ? 'v' + this.version : '应用市场').fontColor($r('app.color.muted')).fontSize(14)
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontColor([$r('app.color.subtle')]).fontSize(14)
-    }.padding(16).width('100%').constraintSize({ minHeight: 56 }).backgroundColor($r('app.color.elevated'))
-      .borderRadius(20).focusable(true).accessibilityGroup(true).accessibilityText('检查应用市场更新')
-      .onClick(() => { this.run(() => this.checkUpdate()) })
-    Button('退出登录').fontColor($r('app.color.danger')).backgroundColor($r('app.color.elevated'))
-      .width('100%').height(48).margin({ top: 14 }).onClick(() => this.logout())
+    Column() {
+      VMenuRow({ glyph: $r('sys.symbol.arrow_clockwise'), label: '检查更新',
+        hint: this.version ? 'v' + this.version : '应用市场', tap: () => { this.run(() => this.checkUpdate()) } })
+    }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
+    VAction({ label: '退出登录', fill: true, danger: true, tap: () => this.logout() })
   }
 
   build() {
     Column() {
       if (this.message) {
-        Text(this.message).fontColor($r('app.color.deep')).fontSize(14).padding(12).width('100%')
+        Text(this.message).fontColor($r('app.color.deep')).fontSize(VType.label).padding(12).width('100%')
           .backgroundColor($r('app.color.accentSoft')).onClick(() => { this.message = '' })
       }
       Scroll() {
-        Column({ space: 14 }) {
-          this.profileRow()
+        Column({ space: VSpace.md }) {
+          Column() {
+            this.profileRow()
+            if (this.route === 'me') {
+              Divider().width('90%').color($r('app.color.line')).strokeWidth(0.5)
+              VMenuRow({ glyph: $r('sys.symbol.qrcode'), label: '扫码登录网页版', chevron: false,
+                tap: () => { this.run(() => this.scan()) } })
+            }
+          }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
           if (this.busy) {
-            LoadingProgress().width(28).height(28).color($r('app.color.accent'))
+            LoadingProgress().width(22).height(22).color($r('app.color.accent'))
           }
           if (this.route === 'me') {
             this.menu()
           } else {
             this.settings()
           }
-          Text('Vital  ·  HarmonyOS  ' + this.version).fontSize(12).fontColor($r('app.color.subtle')).width('100%').textAlign(TextAlign.Center)
+          Text('Vital  ·  HarmonyOS  ' + this.version).fontSize(VType.caption).fontColor($r('app.color.subtle')).width('100%').textAlign(TextAlign.Center)
         }.width('100%').constraintSize({ maxWidth: 680 })
-          .padding({ top: 10, bottom: this.compact && this.route === 'me' ? 88 : 24, left: 16, right: 16 })
+          .padding({ top: VSpace.sm, bottom: VSpace.xxl, left: VSpace.lg, right: VSpace.lg })
           .alignItems(HorizontalAlign.Start).enabled(!this.busy)
       }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Auto)
-    }.height('100%').width('100%')
+    }.height('100%').width('100%').backgroundColor($r('app.color.canvas'))
   }
 }

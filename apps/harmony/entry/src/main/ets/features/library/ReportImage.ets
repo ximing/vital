@@ -1,3 +1,4 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { api } from '../../core/Api'
 import { str } from '../../core/Json'
 import { webUrl } from './Model'
@@ -47,10 +48,10 @@ export struct ReportImage {
   build() {
     Column() {
       if (this.unavailable) {
-        Text('图片暂不可用，点此重试').fontColor($r('app.color.muted')).fontSize(14)
-          .constraintSize({ minHeight: 44 }).padding(12).onClick(() => this.load())
+        Text('图片暂不可用，点此重试').fontColor($r('app.color.muted')).fontSize(VType.label)
+          .constraintSize({ minHeight: VSize.hit }).padding(VSpace.md).onClick(() => this.load())
       } else if (this.source) {
-        Image(this.source).width('100%').objectFit(ImageFit.Contain).autoResize(true).borderRadius(10)
+        Image(this.source).width('100%').objectFit(ImageFit.Contain).autoResize(true).borderRadius(VRadius.field)
           .aspectRatio(this.ratio).accessibilityText(this.label)
           .onComplete((event) => {
             if (event && event.width > 0 && event.height > 0) this.ratio = event.width / event.height

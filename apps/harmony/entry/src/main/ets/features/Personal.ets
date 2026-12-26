@@ -45,6 +45,6 @@ export struct Personal {
         Routines({ route: this.route, entityId: this.entityId, revision: this.viewRevision,
           paneWidth: this.paneWidth, go: this.go })
       }
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor($r('app.color.surface'))
   }
 }

@@ -1,14 +1,16 @@
+import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
+import { VAction, VSegment, VIconButton } from '../../design/Controls'
 import { api } from '../../core/Api'
 import { Obj, str, num, flag, rows, obj, ymd } from '../../core/Json'
 import { eventTime, heatmapCells, heatOpacity, periodCaption, periodNames, periods, shiftPeriod } from './Model'
-import { notice, Chip, ChoiceStrip, Issue, markChecklist } from './Controls'
+import { notice, Issue, markChecklist } from './Controls'
 
 @Component
 export struct Reports {
+  @Prop paneWidth: number = 360
   @Prop initialPeriod: string = ''
   @Prop initialAt: string = ''
   remember: (period: string, at: string) => void = () => {}
-  @Prop compact: boolean = false
   @State private refreshing: boolean = false
   @Prop selectedId: string = ''
   @State private openedId: string = ''
@@ -127,131 +129,191 @@ export struct Reports {
     return Number(date.slice(8)).toString()
   }
 
+  private gutter(): number {
+    return this.paneWidth >= 320 ? VSpace.lg : VSpace.md
+  }
+
+  // An unfolded pane can still be only 280 vp wide. Use the side margins
+  // before reducing any of the seven dates below a 40 vp hit target.
+  private calendarGutter(): number {
+    if (str(this.data, 'heatmapGrain') !== 'day') return this.gutter()
+    return Math.min(this.gutter(), Math.max(0, (this.paneWidth - VSize.denseHit * 7) / 2))
+  }
+
   @Builder
   private stat(label: string, key: string) {
-    Column({ space: 3 }) {
-      Text(num(obj(this.data, 'totals'), key).toString()).fontSize(26).fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.deep'))
-      Text(label).fontWeight(FontWeight.Medium).fontSize(13).fontColor($r('app.color.muted'))
-    }.layoutWeight(1)
+    Column({ space: 2 }) {
+      Text(num(obj(this.data, 'totals'), key).toString()).fontSize(VType.hero)
+        .fontWeight(FontWeight.Medium).fontColor(key === 'completed' ? $r('app.color.deep') : $r('app.color.ink'))
+      Text(label).fontSize(VType.caption).fontColor($r('app.color.muted'))
+    }.layoutWeight(1).accessibilityGroup(true)
   }
 
   @Builder
   private period() {
-    Column({ space: 14 }) {
-      Row({ space: 6 }) {
-        Button('‹').padding(0).width(44).height(44).fontSize(22).fontColor($r('app.color.deep'))
-          .accessibilityText('上一期').backgroundColor($r('app.color.mutedSurface'))
-          .onClick(() => this.load(this.selected, this.shift(-1)))
-        Text(periodCaption(periods[this.selected], this.start(), str(obj(this.data, 'period'), 'end')) + ' ▾').layoutWeight(1)
-          .fontWeight(FontWeight.Medium).maxLines(1).minFontSize(11).maxFontSize(16)
-          .fontColor($r('app.color.ink')).textAlign(TextAlign.Center)
-          .constraintSize({ minHeight: 44 }).accessibilityText('选择复盘日期 ' + this.start())
-          .onClick(() => this.pick())
-        Button('›').padding(0).width(44).height(44).fontSize(22).fontColor($r('app.color.deep'))
-          .accessibilityText('下一期').backgroundColor($r('app.color.mutedSurface'))
-          .enabled(this.shift(1) <= this.currentDay).onClick(() => this.load(this.selected, this.shift(1)))
+    Column({ space: VSpace.sm }) {
+      Row() {
+        VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '上一期',
+          tap: () => this.load(this.selected, this.shift(-1)) })
+        Row({ space: VSpace.sm }) {
+          Text(periodCaption(periods[this.selected], this.start(), str(obj(this.data, 'period'), 'end')))
+            .fontWeight(FontWeight.Medium).maxLines(1).minFontSize(VType.caption).maxFontSize(VType.section)
+            .fontColor($r('app.color.ink')).textAlign(TextAlign.Center).flexShrink(1)
+          SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(VType.caption).fontColor([$r('app.color.muted')])
+        }.layoutWeight(1).justifyContent(FlexAlign.Center).constraintSize({ minHeight: VSize.hit })
+        .accessibilityGroup(true).accessibilityText('选择复盘日期 ' + this.start()).onClick(() => this.pick())
+        VIconButton({ glyph: $r('sys.symbol.chevron_right'), label: '下一期', disabled: this.shift(1) > this.currentDay,
+          tap: () => this.load(this.selected, this.shift(1)) })
       }.width('100%')
       Row() {
         this.stat('完成', 'completed')
+        Divider().vertical(true).height(22).color($r('app.color.line'))
         this.stat('结转', 'carried')
+        Divider().vertical(true).height(22).color($r('app.color.line'))
         this.stat('收集', 'captured')
+      }.width('100%').padding({ top: VSpace.md, bottom: VSpace.md })
+      .backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.field)
+      Row({ space: VSpace.xs }) {
+        VAction({ label: '回到当期', mode: 'plain', tap: () => this.load(this.selected, '') })
+        Blank()
+        VAction({ label: this.opening ? '打开中…' : this.openedId && this.openedId === this.selectedId ?
+          '正在阅读' + periodNames[this.selected] : '打开' + periodNames[this.selected],
+          mode: this.openedId && this.openedId === this.selectedId ? 'soft' : 'primary',
+          active: !!this.openedId && this.openedId === this.selectedId,
+          disabled: this.opening || this.loading, tap: () => this.openReport() })
       }.width('100%')
-      Row({ space: 8 }) {
-        Chip({ label: '回到当期', action: () => this.load(this.selected, '') })
-        Button(this.opening ? '打开中…' : this.openedId && this.openedId === this.selectedId ?
-          '正在阅读' + periodNames[this.selected] : '打开' + periodNames[this.selected] + '  →')
-          .fontSize(14).padding({ left: 4, right: 4 }).height(44).layoutWeight(1).fontColor($r('app.color.onAccent'))
-          .backgroundColor($r('app.color.accent')).enabled(!this.opening && !this.loading)
-          .onClick(() => this.openReport())
-      }.width('100%')
-    }.width('100%').padding(16).borderRadius(18)
-    .backgroundColor(this.openedId && this.openedId === this.selectedId ? $r('app.color.accentSoft') : $r('app.color.surface'))
+    }.width('100%')
+  }
+
+  @Builder
+  private heatCell(cell: Obj) {
+    Column() {
+      if (str(cell, 'date')) {
+        Stack() {
+          Row().width('100%').height('100%').borderRadius(VRadius.control)
+            .backgroundColor($r('app.color.accent'))
+            .opacity(str(cell, 'date') === this.start() ? 1 : heatOpacity(num(cell, 'completed')) * 0.52)
+          Column({ space: 1 }) {
+            Text(this.heatText(cell)).fontSize(VType.control)
+              .fontWeight(str(cell, 'date') === this.start() ? FontWeight.Medium : FontWeight.Regular)
+              .fontColor(str(cell, 'date') === this.start() ? $r('app.color.onAccent') : $r('app.color.ink'))
+            Circle().width(3).height(3).opacity(flag(cell, 'wrote') ? 1 : 0)
+              .fill(str(cell, 'date') === this.start() ? $r('app.color.onAccent') : $r('app.color.deep'))
+          }.justifyContent(FlexAlign.Center).padding({ top: VSpace.xs })
+        }.width(this.paneWidth < 304 ? '75%' : '90%')
+        .constraintSize({ maxWidth: str(this.data, 'heatmapGrain') === 'day' ? VSize.denseHit : 88 })
+        .height(this.paneWidth < 304 ? VSize.action : 34).borderRadius(VRadius.control)
+        .border({ width: str(cell, 'date') === this.currentDay && this.currentDay !== this.start() ? 1 : 0,
+          color: $r('app.color.accent') })
+        .opacity(str(cell, 'date') > this.currentDay ? 0.4 : 1)
+      }
+    }.width(str(this.data, 'heatmapGrain') === 'day' ? '14.28%' : '25%')
+    .height(VSize.denseHit).justifyContent(FlexAlign.Center)
+    .focusable(!!str(cell, 'date') && str(cell, 'date') <= this.currentDay)
+    .accessibilityGroup(true).accessibilityLevel(str(cell, 'date') ? 'auto' : 'no')
+    .accessibilitySelected(str(cell, 'date') === this.start())
+    .accessibilityText(str(cell, 'date') +
+      (str(cell, 'date') === this.start() ? '，已选中' : '') +
+      (str(cell, 'date') === this.currentDay ? '，今天' : '') +
+      '，完成 ' + num(cell, 'completed').toString() + ' 件' + (flag(cell, 'wrote') ? '，已写复盘' : ''))
+    .enabled(!!str(cell, 'date') && str(cell, 'date') <= this.currentDay)
+    .onClick(() => this.load(this.selected, str(cell, 'date')))
+  }
+
+  @Builder
+  private legend() {
+    Row({ space: VSpace.xs }) {
+      Text('完成数').fontSize(VType.caption).fontColor($r('app.color.muted')).margin({ right: VSpace.xs })
+      Text('少').fontSize(VType.micro).fontColor($r('app.color.subtle'))
+      ForEach([1, 2, 3, 5], (count: number) => {
+        Row().width(10).height(10).borderRadius(3).backgroundColor($r('app.color.accent')).opacity(heatOpacity(count) * 0.52)
+      }, (count: number) => count.toString())
+      Text('多').fontSize(VType.micro).fontColor($r('app.color.subtle'))
+      Blank()
+      Circle().width(4).height(4).fill($r('app.color.deep'))
+      Text('已写复盘').fontSize(VType.caption).fontColor($r('app.color.subtle'))
+    }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
   }
 
   @Builder
   private calendar() {
-    Column({ space: 10 }) {
+    Column({ space: VSpace.sm }) {
+      Row({ space: VSpace.sm }) {
+        Text('历史复盘').fontColor($r('app.color.ink')).fontSize(VType.body).fontWeight(FontWeight.Medium).layoutWeight(1)
+        if (str(this.data, 'heatmapGrain') !== 'year') {
+          Text(this.start().slice(0, str(this.data, 'heatmapGrain') === 'day' ? 7 : 4))
+            .fontSize(VType.caption).fontColor($r('app.color.subtle'))
+        }
+      }.width('100%').padding({ left: this.gutter(), right: this.gutter(), bottom: VSpace.xs })
       if (str(this.data, 'heatmapGrain') === 'day') {
         Row() {
           ForEach(['一', '二', '三', '四', '五', '六', '日'], (d: string) => {
-            Text(d).fontSize(12).fontColor($r('app.color.muted')).layoutWeight(1).textAlign(TextAlign.Center)
+            Text(d).fontSize(VType.caption).fontColor($r('app.color.subtle')).layoutWeight(1).textAlign(TextAlign.Center)
           }, (d: string) => d)
-        }.width('100%')
+        }.width('100%').padding({ left: this.calendarGutter(), right: this.calendarGutter() })
       }
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(this.heat, (cell: Obj) => {
-          Column() {
-            if (str(cell, 'date')) {
-              Stack() {
-                Row().width('100%').height(44).borderRadius(14).backgroundColor($r('app.color.accent'))
-                  .opacity(str(cell, 'date') === this.start() ? 1 : heatOpacity(num(cell, 'completed')))
-                Column({ space: 2 }) {
-                  Text(this.heatText(cell)).fontSize(13).fontWeight(FontWeight.Medium)
-                    .fontColor(str(cell, 'date') === this.start() ? $r('app.color.onAccent') : $r('app.color.ink'))
-                  if (flag(cell, 'wrote')) {
-                    Circle().width(4).height(4)
-                      .fill(str(cell, 'date') === this.start() ? $r('app.color.onAccent') : $r('app.color.ink'))
-                  }
-                }.justifyContent(FlexAlign.Center)
-              }.width('94%').height(44).borderRadius(14)
-              .backgroundColor($r('app.color.canvas'))
-              .border({ width: str(cell, 'date') === this.currentDay ? 1 : 0, color: $r('app.color.accent') })
-              .opacity(str(cell, 'date') > this.currentDay ? 0.42 : 1)
-              .accessibilityGroup(true).accessibilityText(str(cell, 'date') +
-                (str(cell, 'date') === this.start() ? '，已选中' : '') +
-                (str(cell, 'date') === this.currentDay ? '，今天' : '') +
-                '，完成 ' + num(cell, 'completed').toString() + ' 件' + (flag(cell, 'wrote') ? '，已写复盘' : ''))
-              .enabled(str(cell, 'date') <= this.currentDay).onClick(() => this.load(this.selected, str(cell, 'date')))
-            }
-          }.width(str(this.data, 'heatmapGrain') === 'day' ? '14.28%' : '25%').height(46)
+          this.heatCell(cell)
         }, (cell: Obj, index: number) => index.toString() + str(cell, 'date') +
           num(cell, 'completed').toString() + flag(cell, 'wrote').toString() + this.start() + this.currentDay)
-      }.width('100%')
-      Text('颜色越深，完成越多。圆点表示写过复盘。').fontSize(12).fontColor($r('app.color.muted'))
+      }.width('100%').padding({ left: this.calendarGutter(), right: this.calendarGutter() })
+      this.legend()
       Text('连续完成 ' + num(obj(this.data, 'streaks'), 'completedDays') + ' 天  ·  连续记录 ' +
-        num(obj(this.data, 'streaks'), 'wroteDays') + ' 天').fontSize(13).fontColor($r('app.color.deep'))
-    }.width('100%').padding(14).alignItems(HorizontalAlign.Start).borderRadius(18).backgroundColor($r('app.color.surface'))
+        num(obj(this.data, 'streaks'), 'wroteDays') + ' 天').fontSize(VType.caption).fontColor($r('app.color.deep'))
+        .padding({ top: VSpace.xs, left: this.gutter(), right: this.gutter() })
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private recent() {
+    Column() {
+      Text('最近完成').fontColor($r('app.color.ink')).fontSize(VType.body).fontWeight(FontWeight.Medium)
+        .margin({ bottom: VSpace.sm })
+      if (!rows(this.data, 'recentDone').length) {
+        Text('本期还没有完成记录').fontColor($r('app.color.subtle')).fontSize(VType.control)
+      }
+      ForEach(rows(this.data, 'recentDone'), (item: Obj) => {
+        Row({ space: VSpace.sm }) {
+          SymbolGlyph($r('sys.symbol.checkmark_circle')).fontColor([$r('app.color.accent')]).fontSize(VSize.icon)
+          Text(str(item, 'title')).layoutWeight(1).fontSize(VType.label).lineHeight('21fp')
+            .fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(eventTime(str(item, 'completedAt'), str(api.user, 'timezone', 'UTC'), false))
+            .fontSize(VType.caption).fontColor($r('app.color.subtle'))
+        }.width('100%').constraintSize({ minHeight: VSize.hit }).padding({ top: VSpace.xs, bottom: VSpace.xs })
+        .onClick(() => this.go('task', str(item, 'taskId')))
+      }, (item: Obj) => str(item, 'taskId') + str(item, 'completedAt') + str(item, 'title'))
+    }.width('100%').alignItems(HorizontalAlign.Start)
+    .padding({ left: this.gutter(), right: this.gutter() })
   }
 
   @Builder
   private page() {
     Scroll() {
-      Column({ space: 14 }) {
-        ChoiceStrip({ labels: periodNames, selected: this.selected, select: (index: number) => {
-          if (index !== this.selected) this.load(index, '')
-        } })
-        if (this.error) {
-          Issue({ message: this.error, retry: () => this.refresh() })
-        }
-        if (this.start()) {
-          this.period()
-          Row() {
-            Text('历史复盘').fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium).layoutWeight(1)
-            if (str(this.data, 'heatmapGrain') !== 'year') {
-              Text(this.start().slice(0, str(this.data, 'heatmapGrain') === 'day' ? 7 : 4)).fontSize(14)
-                .fontColor($r('app.color.muted'))
-            }
-          }.width('100%')
-          this.calendar()
-          Text('最近完成').fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium)
-          if (!rows(this.data, 'recentDone').length) {
-            Text('本期还没有完成记录').fontColor($r('app.color.muted')).fontSize(14)
+      Column({ space: VSpace.lg }) {
+        Column({ space: VSpace.xs }) {
+          VSegment({ labels: periodNames, selected: this.selected, select: (index: number) => {
+            if (index !== this.selected) this.load(index, '')
+          } })
+          if (this.error) {
+            Issue({ message: this.error, retry: () => this.refresh() })
           }
-          ForEach(rows(this.data, 'recentDone'), (item: Obj) => {
-            Row({ space: 10 }) {
-              SymbolGlyph($r('sys.symbol.checkmark_circle')).fontColor([$r('app.color.accent')]).fontSize(18)
-              Text(str(item, 'title')).layoutWeight(1).fontSize(15).fontColor($r('app.color.ink')).maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(eventTime(str(item, 'completedAt'), str(api.user, 'timezone', 'UTC'), false)).fontSize(12).fontColor($r('app.color.muted'))
-            }.width('100%').constraintSize({ minHeight: 48 }).padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
-            .onClick(() => this.go('task', str(item, 'taskId')))
-          }, (item: Obj) => str(item, 'taskId') + str(item, 'completedAt') + str(item, 'title'))
+          if (this.start()) {
+            this.period()
+          }
+        }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
+        if (this.start()) {
+          Divider().color($r('app.color.line'))
+          this.calendar()
+          Divider().color($r('app.color.line'))
+          this.recent()
         } else if (this.loading) {
-          LoadingProgress().height(34).width(34).color($r('app.color.accent'))
+          LoadingProgress().height(30).width(30).color($r('app.color.accent'))
         }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 6, bottom: this.compact ? 84 : 24 })
+      }.width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start)
+      .padding({ top: VSpace.xs, bottom: this.paneWidth < 600 ? VSpace.lg : VSpace.xxl })
     }.width('100%').height('100%').align(Alignment.Top)
+    .scrollBar(this.paneWidth < 304 ? BarState.Off : BarState.Auto)
   }
 
   build() {

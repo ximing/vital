@@ -1,3 +1,4 @@
+import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
 import { LengthMetrics } from '@kit.ArkUI'
 import { ReportImage } from './ReportImage'
 import { Obj, str, num, obj, rows } from '../../core/Json'
@@ -207,7 +208,8 @@ export struct ReadingBlock {
             .onClick(() => { if (run.reference) this.reference(run.reference) })
         } else if (run.link) {
           Span(run.text).fontColor($r('app.color.accent'))
-            .fontWeight(header || run.bold || this.block.kind === 'heading' ? FontWeight.Bold : FontWeight.Normal)
+            .fontWeight(run.bold ? FontWeight.Bold :
+              header || this.block.kind === 'heading' ? FontWeight.Medium : FontWeight.Normal)
             .fontSize(this.textSize(run)).baselineOffset(this.shift(run))
             .textBackgroundStyle({ color: run.highlight ? $r('app.color.accentSoft') : Color.Transparent, radius: 3 })
             .fontFamily(run.code || this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
@@ -216,7 +218,8 @@ export struct ReadingBlock {
         } else {
           Span(run.text).fontSize(this.textSize(run)).baselineOffset(this.shift(run))
             .textBackgroundStyle({ color: run.highlight ? $r('app.color.accentSoft') : Color.Transparent, radius: 3 })
-            .fontWeight(header || run.bold || this.block.kind === 'heading' ? FontWeight.Bold : FontWeight.Normal)
+            .fontWeight(run.bold ? FontWeight.Bold :
+              header || this.block.kind === 'heading' ? FontWeight.Medium : FontWeight.Normal)
             .fontStyle(run.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontFamily(run.code || this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
             .decoration({ type: run.strike ? TextDecorationType.LineThrough :
@@ -226,7 +229,7 @@ export struct ReadingBlock {
     }.fontSize(this.block.kind === 'heading' ? this.fontPx + Math.max(1, 9 - this.block.level * 2) :
       this.block.kind === 'table' || this.block.kind === 'codeBlock' ? this.fontPx - 1 : this.fontPx)
     .textAlign(alignment === 'right' ? TextAlign.End : alignment === 'center' ? TextAlign.Center : TextAlign.Start)
-    .lineHeight(this.fontPx * (this.block.kind === 'heading' ? 2 : 1.75)).fontColor(this.block.quote ? $r('app.color.muted') : $r('app.color.ink'))
+    .lineHeight(Math.round(this.fontPx * (this.block.kind === 'heading' ? 1.9 : 1.8)).toString() + 'fp').fontColor(this.block.quote ? $r('app.color.muted') : $r('app.color.ink'))
     .fontFamily(this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
     .copyOption(this.copyEnabled ? CopyOptions.LocalDevice : CopyOptions.None)
   }
@@ -240,7 +243,8 @@ export struct ReadingBlock {
             ForEach(values, (cell: MarkedText[], columnIndex: number) => {
               Column() {
                 this.words(cell, rowIndex === 0 && this.block.header, this.block.align[columnIndex] || 'left')
-              }.width(this.columnWidth(columnIndex)).padding({ top: 10, bottom: 10, left: 12, right: 12 })
+              }.width(this.columnWidth(columnIndex))
+              .padding({ top: VSpace.sm, bottom: VSpace.sm, left: VSpace.md, right: VSpace.md })
               .alignItems(this.block.align[columnIndex] === 'right' ? HorizontalAlign.End :
                 this.block.align[columnIndex] === 'center' ? HorizontalAlign.Center : HorizontalAlign.Start)
             }, (_column: MarkedText[], columnIndex: number) => columnIndex.toString())
@@ -249,7 +253,7 @@ export struct ReadingBlock {
         }, (_row: MarkedText[][], rowIndex: number) => rowIndex.toString())
       }.alignItems(HorizontalAlign.Start)
     }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
-      .borderRadius(12).clip(true).scrollBar(BarState.Auto)
+      .borderRadius(VRadius.control).clip(true).scrollBar(BarState.Auto)
       .onAreaChange((_: Area, area: Area) => {
         const width = parseFloat(String(area.width))
         if (width > 0 && width !== this.tableWidth) this.tableWidth = width
@@ -265,27 +269,27 @@ export struct ReadingBlock {
           ReportImage({ imageId: this.block.attachmentId || this.block.url, initialUrl: this.block.url,
             initialRatio: this.block.imageRatio, label: this.block.label })
         } else {
-          Text('图片不可用 · ' + this.block.label).fontSize(14).fontColor($r('app.color.muted'))
+          Text('图片不可用 · ' + this.block.label).fontSize(VType.label).fontColor($r('app.color.muted'))
         }
       } else if (this.block.kind === 'video' || this.block.kind === 'file') {
-        Text(this.block.label + (this.block.url || this.block.attachmentId ? '  ↗' : '（附件不可用）')).fontSize(16).fontColor($r('app.color.accent'))
-          .constraintSize({ minHeight: 44 }).padding(10).onClick(() => this.openFile(this.block.url, this.block.attachmentId))
+        Text(this.block.label + (this.block.url || this.block.attachmentId ? '  ↗' : '（附件不可用）')).fontSize(this.fontPx).fontColor($r('app.color.accent'))
+          .constraintSize({ minHeight: VSize.hit }).padding(VSpace.sm).onClick(() => this.openFile(this.block.url, this.block.attachmentId))
       } else if (this.block.kind === 'table') {
         this.table()
       } else if (this.block.kind === 'codeBlock') {
         Scroll() {
           this.words(this.block.parts, false, 'left')
         }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
-        .padding(10).backgroundColor($r('app.color.mutedSurface')).borderRadius(10)
+        .padding(VSpace.md).backgroundColor($r('app.color.field')).borderRadius(VRadius.control)
       } else if (this.block.quote) {
         Column() {
           this.words(this.block.parts, false, 'left')
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(10)
-        .backgroundColor($r('app.color.mutedSurface'))
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: VSpace.xs, bottom: VSpace.xs, left: VSpace.md })
+        .border({ width: { left: 2 }, color: $r('app.color.accent') })
       } else {
         this.words(this.block.parts, false, 'left')
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
-    .padding({ left: this.block.indent * 12, top: this.block.kind === 'heading' ? 14 : 2, bottom: 8 })
+    .padding({ left: this.block.indent * VSpace.md, top: this.block.kind === 'heading' ? VSpace.md : 2, bottom: VSpace.sm })
   }
 }

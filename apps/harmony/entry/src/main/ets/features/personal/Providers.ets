@@ -1,6 +1,8 @@
+import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VAction } from '../../design/Controls'
 import { api } from '../../core/Api'
 import { Obj, obj, str, rows, flag } from '../../core/Json'
-import { Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, strings, confirmChange } from './Controls'
+import { Caption, Heading, SectionTitle, InputLine, TimeChoice, Feedback, RequestState, strings, confirmChange } from './Controls'
 import { ProviderDraft, PriceTier, parseSettings, catalogMatches } from './Models'
 import { configuredModels, invalidRoutes, providerChanges, routeUpdate } from './Settings'
 import { ROUTES, ROUTE_HINTS, RATES } from './Copy'
@@ -242,8 +244,8 @@ export struct Providers {
   @Builder
   RateFields(tier: PriceTier) {
     ForEach(Object.keys(RATES), (key: string) => {
-      Row({ space: 8 }) {
-        Text(RATES[key]).fontSize(15).fontColor($r('app.color.ink')).width(70)
+      Row({ space: VSpace.sm }) {
+        Text(RATES[key]).fontSize(VType.body).fontColor($r('app.color.ink')).width(70)
         Column() {
           InputLine({
             label: this.hint(key), value: tier.rates[key],
@@ -258,8 +260,8 @@ export struct Providers {
   ModelEditor() {
     Heading({ label: this.selectedModel })
     Caption({ label: '模型参数（JSON 对象），例如 {"temperature":0.5}。清空后恢复默认。' })
-    TextArea({ text: this.tuning }).fontSize(14).fontColor($r('app.color.ink'))
-      .backgroundColor($r('app.color.mutedSurface')).height(130).onChange((v: string) => { this.tuning = v })
+    TextArea({ text: this.tuning }).fontSize(VType.label).fontColor($r('app.color.ink'))
+      .backgroundColor($r('app.color.field')).borderRadius(VRadius.field).height(130).onChange((v: string) => { this.tuning = v })
     Heading({ label: '模型单价' })
     Caption({ label: '单位为美元 / 百万 token。留空沿用模型目录价格。' })
     this.RateFields(this.prices)
@@ -268,7 +270,7 @@ export struct Providers {
         Row() {
           Heading({ label: '时段 ' + (index + 1) })
           Blank()
-          Action({
+          VAction({
             label: '移除时段', danger: true,
             tap: () => { this.periods = this.periods.filter((v: PriceTier) => v !== tier) }
           })
@@ -282,15 +284,15 @@ export struct Providers {
           write: (v: string) => { tier.end = v; this.periods = this.periods.slice() }
         })
         this.RateFields(tier)
-      }.width('100%').padding(12).backgroundColor($r('app.color.surface')).borderRadius(14)
+      }.width('100%').padding(VSpace.md).backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.panel)
     })
     if (this.periods.length < 24) {
-      Action({ label: '添加计费时段', tap: () => { this.periods = this.periods.concat(new PriceTier({}, true)) } })
+      VAction({ label: '添加计费时段', tap: () => { this.periods = this.periods.concat(new PriceTier({}, true)) } })
     }
     Caption({ label: '应用后，在服务商页面保存所有配置。' })
     Flex({ wrap: FlexWrap.Wrap }) {
-      Action({ label: '应用', active: true, tap: () => this.applyModel() })
-      Action({ label: '取消', tap: () => { this.selectedModel = ''; this.phase.clear() } })
+      VAction({ label: '应用', mode: 'primary', tap: () => this.applyModel() })
+      VAction({ mode: 'plain', label: '取消', tap: () => { this.selectedModel = ''; this.phase.clear() } })
     }
   }
 
@@ -298,9 +300,9 @@ export struct Providers {
   Editor() {
     Heading({ label: this.draft.id ? '编辑服务商' : '新增服务商' })
     if (!this.draft.id) {
-      Row({ space: 8 }) {
-        Text(this.providerTitle()).fontColor($r('app.color.ink')).fontSize(16).layoutWeight(1)
-        Action({ label: '选择服务商', tap: () => this.pickProvider() })
+      Row({ space: VSpace.sm }) {
+        Text(this.providerTitle()).fontColor($r('app.color.ink')).fontSize(VType.body).wordBreak(WordBreak.BREAK_WORD).layoutWeight(1)
+        VAction({ mode: 'plain', label: '选择服务商', tap: () => this.pickProvider() })
       }.width('100%')
     }
     InputLine({ label: '显示名称', value: this.draft.label, write: (v: string) => { this.draft.label = v }, limit: 64 })
@@ -313,50 +315,51 @@ export struct Providers {
       })
     }
     TextInput({ text: this.draft.key, placeholder: this.draft.id ? 'API Key，留空保持不变' : 'API Key' })
-      .type(InputType.Password).height(48).maxLength(512).borderRadius(12)
-      .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink'))
+      .type(InputType.Password).height(VSize.field).fontSize(VType.body).maxLength(512).borderRadius(VRadius.field)
+      .backgroundColor($r('app.color.field')).fontColor($r('app.color.ink'))
       .onChange((v: string) => { this.draft.key = v })
     Caption({ label: '启用的模型 ID，多个以逗号或换行分隔' })
-    TextArea({ text: this.draft.models, placeholder: '模型 ID' }).height(96)
-      .fontColor($r('app.color.ink')).backgroundColor($r('app.color.mutedSurface'))
+    TextArea({ text: this.draft.models, placeholder: '模型 ID' }).height(96).fontSize(VType.body).borderRadius(VRadius.field)
+      .fontColor($r('app.color.ink')).backgroundColor($r('app.color.field'))
       .onChange((v: string) => { this.draft.models = v })
     if (this.draft.kind !== 'custom') {
-      Search({ value: this.filter, placeholder: '按名称或 ID 搜索模型' }).height(48)
+      Search({ value: this.filter, placeholder: '按名称或 ID 搜索模型' }).height(VSize.field)
         .onChange((v: string) => { this.filter = v; this.limit = 20 })
       Caption({ label: '可选 ' + this.visibleModels().length + ' 项 · 单价为每百万 token 的美元费用' })
       ForEach(this.visibleModels().slice(0, this.limit), (model: Obj) => {
         Row({ space: 10 }) {
           Column({ space: 3 }) {
-            Text(str(model, 'name') || str(model, 'id')).fontColor($r('app.color.ink')).fontSize(15)
+            Text(str(model, 'name') || str(model, 'id')).fontColor($r('app.color.ink')).fontSize(VType.body)
             if (this.modelDetails(model)) {
               Caption({ label: this.modelDetails(model) })
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Action({ label: this.draft.modelIds().includes(str(model, 'id')) ? '已选' : '选择',
+          VAction({ label: this.draft.modelIds().includes(str(model, 'id')) ? '已选' : '选择',
             tap: () => this.toggle(str(model, 'id')),
-            active: this.draft.modelIds().includes(str(model, 'id')) })
+            mode: 'choice', active: this.draft.modelIds().includes(str(model, 'id')) })
         }.width('100%').padding({ left: 12, right: 4, top: 9, bottom: 3 })
-          .backgroundColor($r('app.color.elevated')).borderRadius(14)
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
       })
       if (this.limit < this.visibleModels().length) {
-        Action({ label: '显示更多模型', tap: () => { this.limit += 20 } })
+        VAction({ label: '显示更多模型', tap: () => { this.limit += 20 } })
       }
     }
     if (this.draft.modelIds().length) {
       Caption({ label: '选择模型以调整参数和分时计费' })
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(this.draft.modelIds(), (id: string) => {
-          Action({ label: id, tap: () => this.configure(id) })
+          VAction({ label: id, tap: () => this.configure(id) })
         })
       }
     }
     Row() {
-      Action({ label: '保存', tap: () => this.save(), active: true })
-      Action({
-        label: '取消',
+      Blank()
+      VAction({
+        label: '取消', mode: 'plain',
         tap: () => { this.editing = false; this.draft = new ProviderDraft(); this.phase.clear() }
       })
-    }
+      VAction({ label: '保存', tap: () => this.save(), mode: 'primary' })
+    }.width('100%')
   }
 
   @Builder
@@ -367,16 +370,17 @@ export struct Providers {
       Caption({ label: (flag(provider, 'apiKeySet') ? '密钥已配置' : '尚未配置密钥') + ' · ' +
         strings(provider, 'models').length + ' 个模型' })
       ForEach(strings(provider, 'models'), (model: string) => {
-        Row({ space: 8 }) {
-          Text(model).fontColor($r('app.color.ink')).fontSize(15).layoutWeight(1)
+        Row({ space: VSpace.sm }) {
+          Text(model).fontColor($r('app.color.ink')).fontSize(VType.body).wordBreak(WordBreak.BREAK_WORD).layoutWeight(1)
           if (flag(provider, 'apiKeySet')) {
-            Action({ label: '测试', tap: () => this.test(provider, model) })
+            VAction({ mode: 'plain', label: '测试', tap: () => this.test(provider, model) })
           }
         }.width('100%')
       })
       Row() {
-        Action({ label: '编辑', tap: () => this.edit(provider) })
-        Action({
+        Blank()
+        VAction({ mode: 'plain', label: '编辑', tap: () => this.edit(provider) })
+        VAction({
           label: '移除',
           tap: () => {
             confirmChange(this.getUIContext(), '移除服务商后，对应的模型路由也会失效。确定移除？', '移除', () => {
@@ -385,47 +389,53 @@ export struct Providers {
               }, '服务商已移除')
             })
           },
-          active: false,
+          mode: 'plain',
           danger: true
         })
-      }
-    }.width('100%').padding(14).backgroundColor($r('app.color.surface')).borderRadius(16)
-      .alignItems(HorizontalAlign.Start)
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+    Divider().color($r('app.color.line'))
   }
 
   @Builder
   Routes() {
-    Heading({ label: '分配模型' })
+    SectionTitle({ label: '分配模型', icon: $r('sys.symbol.rectangle_stack') })
     if (this.brokenRoutes().length) {
       Text('有 ' + this.brokenRoutes().length + ' 项功能的模型已移除。请重新选择模型，或清除失效的分配。')
-        .fontSize(14).lineHeight(22).fontColor($r('app.color.danger'))
-      Action({ label: '清除失效分配', tap: () => this.setRoute('', '', true) })
+        .fontSize(VType.label).lineHeight('22fp').fontColor($r('app.color.danger'))
+      VAction({ label: '清除失效分配', tap: () => this.setRoute('', '', true) })
     }
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(Object.keys(ROUTES), (key: string) => {
         Column({ space: 6 }) {
-          Column({ space: 6 }) {
-            Text(ROUTES[key]).fontColor($r('app.color.ink')).fontSize(16).fontWeight(FontWeight.Medium)
-            Caption({ label: ROUTE_HINTS[key] })
-            Text(this.routeTitle(key)).fontColor($r('app.color.deep')).fontSize(14)
-          }.width('100%').alignItems(HorizontalAlign.Start)
+          Row({ space: VSpace.sm }) {
+            Column({ space: VSpace.xs }) {
+              Text(ROUTES[key]).fontColor($r('app.color.ink')).fontSize(VType.body).fontWeight(FontWeight.Medium)
+              Caption({ label: ROUTE_HINTS[key] })
+              Text(this.routeTitle(key)).fontColor($r('app.color.deep')).fontSize(VType.control)
+                .wordBreak(WordBreak.BREAK_WORD)
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            SymbolGlyph(this.routingKey === key ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+              .fontColor([$r('app.color.subtle')]).fontSize(VType.control)
+          }.width('100%').constraintSize({ minHeight: VSize.hit }).focusable(true).accessibilityGroup(true)
+            .accessibilityText(ROUTES[key] + '，' + this.routeTitle(key) + (this.routingKey === key ? '，收起' : '，展开选择'))
             .onClick(() => { this.routingKey = this.routingKey === key ? '' : key })
           if (this.routingKey === key) {
-            Action({ label: key === 'default' ? '清除默认模型' : '跟随默认模型', tap: () => this.setRoute('', ''),
-              active: this.isRoute(key, '', '') })
+            VAction({ label: key === 'default' ? '清除默认模型' : '跟随默认模型', tap: () => this.setRoute('', ''),
+              mode: 'choice', active: this.isRoute(key, '', '') })
             ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
               Caption({ label: str(provider, 'label') })
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(strings(provider, 'models'), (model: string) => {
-                  Action({ label: model, tap: () => this.setRoute(str(provider, 'id'), model),
-                    active: this.isRoute(key, str(provider, 'id'), model) })
+                  VAction({ label: model, tap: () => this.setRoute(str(provider, 'id'), model),
+                    mode: 'choice', active: this.isRoute(key, str(provider, 'id'), model) })
                 })
               }
             })
           }
-        }.width(this.paneWidth >= 620 ? '50%' : '100%').alignItems(HorizontalAlign.Start).padding(14)
-          .backgroundColor($r('app.color.elevated')).borderRadius(16)
-          .border({ width: 4, color: $r('app.color.surface'), radius: 18 })
+          Divider().color($r('app.color.line')).margin({ top: VSpace.xs })
+        }.width(this.paneWidth >= 600 ? '50%' : '100%').alignItems(HorizontalAlign.Start)
+          .padding({ top: VSpace.sm, bottom: VSpace.xs, right: this.paneWidth >= 600 ? VSpace.md : 0 })
       })
     }.width('100%')
   }
@@ -438,21 +448,25 @@ export struct Providers {
       } })
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroll) {
-          Column({ space: 13 }) {
+          Column({ space: VSpace.md }) {
             if (this.selectedModel) {
               this.ModelEditor()
             } else if (this.editing) {
               this.Editor()
             } else {
-              Column({ space: 8 }) {
-                Heading({ label: 'AI 使用说明' })
+              Column({ space: VSpace.sm }) {
+                SectionTitle({ label: 'AI 使用说明', icon: $r('sys.symbol.wand_and_stars') })
                 Text('使用 AI 功能时，Vital 会将相关的任务、笔记、记忆等必要内容发送给你选择的模型服务商。')
-                  .fontSize(15).lineHeight('23fp').fontColor($r('app.color.ink'))
+                  .fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.muted'))
                 Text('请勿提供密码、验证码或他人隐私。AI 生成的内容可能有误，采纳前请核对。服务商可能按用量收费。')
-                  .fontSize(15).lineHeight('23fp').fontColor($r('app.color.ink'))
-              }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(18)
-                .backgroundColor($r('app.color.surface'))
-              Action({ label: '新增服务商', tap: () => this.edit({}), active: true })
+                  .fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.muted'))
+              }.width('100%').alignItems(HorizontalAlign.Start)
+              Divider().color($r('app.color.line'))
+              Row() {
+                Heading({ label: '服务商' })
+                Blank()
+                VAction({ label: '新增服务商', tap: () => this.edit({}) })
+              }.width('100%')
               ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
                 this.ProviderCard(provider)
               })
@@ -462,8 +476,8 @@ export struct Providers {
                 Caption({ label: '请添加模型服务商，再为助手选择默认模型。' })
               }
             }
-          }.width('100%').constraintSize({ maxWidth: this.editing ? 680 : 1024 }).alignItems(HorizontalAlign.Start)
-            .padding(this.paneWidth >= 620 ? 22 : 14).enabled(!this.phase.saving && !this.refreshing)
+          }.width('100%').constraintSize({ maxWidth: this.editing ? 660 : 900 }).alignItems(HorizontalAlign.Start)
+            .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).enabled(!this.phase.saving && !this.refreshing)
         }.width('100%').height('100%').align(Alignment.Top)
       }.layoutWeight(1).width('100%').pullToRefresh(!this.phase.saving && !this.editing)
         .onRefreshing(() => this.refresh())
