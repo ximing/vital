@@ -28,7 +28,8 @@
 | [fold](../../docs/screenshots/harmony-fold.jpg) | 720 vp 窗口中模拟宽 12 vp 的竖向折痕，左右内容和底栏按钮分开。另有单元测试覆盖非居中折痕、分屏与旧坐标 |
 | [quick](../../docs/screenshots/harmony-quick.jpg) | 点收集页标题栏的加号打开底部面板，能看到智能解析开关、输入框、提交和详细编辑 |
 | [quickFold](../../docs/screenshots/harmony-quick-fold.jpg) | 有竖向折痕时左侧输入、提交，右侧开关和详细编辑均不穿过折痕 |
-| `navigation` | 触发底部或侧边导航、加号、详细编辑、状态及优先级的点击回调。浅色 360、720、1200 vp 和深色 280、840 vp 的末帧都显示「周日去取胶卷」「进行中」「紧急」，未提交到后端 |
+| [navigation](../../docs/screenshots/harmony-selection.jpg) | 触发底部或侧边导航、加号、详细编辑、状态及优先级的点击回调。浅色 360、720、1200 vp 和深色 280、840 vp 的末帧都显示「周日去取胶卷」「进行中」「紧急」，未提交到后端 |
+| [字体与行高](../../docs/screenshots/harmony-typography.jpg) | 在预览副本将文字与行高放大到 130%。窄窗下今日统计按组换行，时间保持完整，短日程只显示完整行，习惯达标数与新增按钮互不遮挡。另用 115% 深色预览验证任务编辑 |
 | [autosave](../../docs/screenshots/harmony-autosave.jpg) | 模拟写请求延迟 450 毫秒，期间再次修改，底部应显示第二次输入和 v3。模拟接口会拒绝旧版本 |
 | [conflict](../../docs/screenshots/harmony-conflict.jpg) | 第二次写请求返回 409。保留输入，提供重新加载和应用本机修改，等待用户选择 |
 | [markdown](../../docs/screenshots/harmony-report.jpg) | 检查表格对齐、任务引用、加粗、勾选项和缩进。窄栏下列宽随空间收缩，超宽表格可横向滚动 |

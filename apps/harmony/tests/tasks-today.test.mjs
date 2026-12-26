@@ -23,6 +23,8 @@ test('daily plan respects local dates, avoids stale recommendations and rotates 
   const picks = tasks.map(row => ({ taskId: row.id, title: row.title }))
   const plan = dayPlan(tasks, picks, day, stamp)
   assert.deepEqual(plan.counts, [1, 1, 1, 0, 1])
+  assert.deepEqual(plan.priorityTotals, ['逾期 1', '紧急 1', '高优先 1'])
+  assert.deepEqual(dayPlan([], [], day, stamp).priorityTotals, [])
   assert.deepEqual(plan.entries.map(row => row.task.id), ['c', 'b', 'a'])
   assert.deepEqual(plan.entries.map(row => row.when), ['23:59', '', '14:20'])
   assert.deepEqual(plan.picks.map(row => row.taskId), ['a', 'b', 'c', 'd'])

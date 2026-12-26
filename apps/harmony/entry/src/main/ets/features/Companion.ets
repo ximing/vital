@@ -53,7 +53,8 @@ export struct Companion {
   agendaItem(item: Obj, index: number) {
     Row({ space: VSpace.sm }) {
       Text(localStamp(str(item, 'dueAt'), this.zone).slice(11)).fontSize(VType.control)
-        .fontWeight(FontWeight.Medium).fontColor($r('app.color.deep')).width(42)
+        .fontWeight(FontWeight.Medium).fontColor($r('app.color.deep')).maxLines(1)
+        .constraintSize({ minWidth: VSize.timeColumn })
       Stack() {
         Column() {
           Row().width(1).layoutWeight(1)

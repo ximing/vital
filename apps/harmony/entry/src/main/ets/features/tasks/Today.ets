@@ -267,10 +267,11 @@ export struct Today {
   pulse(data: () => Obj) {
     Row({ space: VSpace.sm }) {
       Text(Number(todayIn(this.zone).slice(5, 7)) + '月' + Number(todayIn(this.zone).slice(8)) + '日')
-        .fontColor($r('app.color.ink')).fontSize(VType.hero).fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.ink')).fontSize(this.paneWidth < 340 ? VType.title : VType.hero).fontWeight(FontWeight.Bold)
       Text('周' + WEEK[new Date(todayIn(this.zone) + 'T00:00Z').getUTCDay()])
         .fontColor($r('app.color.muted')).fontSize(VType.label).layoutWeight(1)
-      VAction({ mode: 'plain', label: str(data(), 'todayReportId') ? '今日已复盘' : '写今日复盘', tap: () => {
+      VAction({ mode: 'plain', label: str(data(), 'todayReportId') ?
+        (this.paneWidth < 340 ? '已复盘' : '今日已复盘') : (this.paneWidth < 340 ? '写复盘' : '写今日复盘'), tap: () => {
         if (str(data(), 'todayReportId')) this.go('report', str(data(), 'todayReportId'))
         else this.go('reports', '')
       } })
@@ -390,15 +391,26 @@ export struct Today {
     })
   }
 
+  // A label and its count move to the next line together on small windows.
+  @Builder
+  priorityTotals(emphasize: boolean) {
+    if (this.plan.priorityTotals.length) {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.md), cross: LengthMetrics.vp(0) } }) {
+        ForEach(this.plan.priorityTotals, (total: string) => {
+          Text(total).fontSize(VType.label).lineHeight('21fp')
+            .fontColor(emphasize ? $r('app.color.deep') : $r('app.color.ink'))
+        }, (total: string) => total)
+      }.width('100%')
+    }
+  }
+
   @Builder
   moduleItem(module: Obj) {
     if (str(module, 'id') === 'note') {
       AiNotice({ label: 'AI 生成速览，请核对内容' })
       Text(str(module, 'text')).fontSize(VType.body).lineHeight('22fp').fontColor($r('app.color.ink'))
     } else if (str(module, 'id') === 'lead') {
-      if (this.plan.tally) {
-        Text(this.plan.tally).fontSize(VType.label).fontColor($r('app.color.deep'))
-      }
+      this.priorityTotals(true)
       ForEach(this.plan.entries, (entry: PlanItem) => {
         Row({ space: VSpace.sm }) {
           Text(PLAN_LABELS[entry.rank]).fontSize(VType.control)
@@ -431,9 +443,11 @@ export struct Today {
   brief(now: () => Obj) {
     Column({ space: VSpace.xs }) {
       Row() {
-        Text(flag(now(), 'quiet') ? '安静时段' : '当前可用 ' + num(now(), 'continuousMinutes') + ' 分钟')
+        Text(flag(now(), 'quiet') ? '安静时段' :
+          (this.paneWidth < 340 ? '可用 ' : '当前可用 ') + num(now(), 'continuousMinutes') + ' 分钟')
           .fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep')).layoutWeight(1)
-        Text(this.expanded ? '收起' : '展开速览').fontSize(VType.control).fontColor($r('app.color.deep'))
+        Text(this.expanded ? '收起' : this.paneWidth < 340 ? '展开' : '展开速览')
+          .fontSize(VType.control).fontColor($r('app.color.deep'))
         SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
           .fontSize(VType.caption).fontColor([$r('app.color.deep')]).margin({ left: VSpace.xs })
       }.width('100%').constraintSize({ minHeight: VSize.hit }).onClick(() => this.toggle())
@@ -455,9 +469,7 @@ export struct Today {
         if (this.weather) {
           Text(this.weather).fontSize(VType.label).fontColor($r('app.color.deep'))
         }
-        if (this.plan.tally) {
-          Text(this.plan.tally).fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.ink'))
-        }
+        this.priorityTotals(false)
         Text(nearestHoliday(todayIn(this.zone))).fontSize(VType.control).lineHeight('18fp').fontColor($r('app.color.muted'))
         if (this.plan.picks.length) {
           Text('建议先做  ·  ' + str(this.plan.picks[0], 'title')).fontSize(VType.body).fontWeight(FontWeight.Medium)

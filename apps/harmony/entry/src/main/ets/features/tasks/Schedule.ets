@@ -1,4 +1,4 @@
-import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VType, VSpace, VRadius, VSize, VEventText } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment } from '../../design/Controls'
 import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
@@ -555,7 +555,7 @@ export struct Schedule {
               if (!flag(block.row, 'isAllDay') && str(block.row, 'endsAt')) {
                 Text(labelTime(block.until)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
               }
-            }.width(44)
+            }.constraintSize({ minWidth: VSize.timeColumn })
             Column({ space: 2 }) {
               Text(str(block.row, 'title')).fontSize(VType.body).lineHeight('21fp').fontColor($r('app.color.ink'))
               if (str(block.row, 'calendarKey')) {
@@ -576,13 +576,22 @@ export struct Schedule {
     }
   }
 
+  private eventLines(block: Block): number {
+    const ui = this.getUIContext()
+    return VEventText.lines(this.blockHeight(block), ui.px2vp(ui.fp2px(VEventText.lineFp)))
+  }
+
   @Builder
   event(block: Block) {
-    Text(str(block.row, 'title')).fontSize(VType.caption).fontColor($r('app.color.deep'))
-      .maxLines(Math.max(1, Math.floor((this.blockHeight(block) - 6) / 14)))
+    Text(str(block.row, 'title'))
+      .fontSize(this.blockHeight(block) < VEventText.compactHeight ? '12vp' : VType.caption)
+      .lineHeight(this.blockHeight(block) < VEventText.compactHeight ? '14vp' : VEventText.lineFp + 'fp')
+      .fontColor($r('app.color.deep')).maxLines(this.eventLines(block))
       .textOverflow({ overflow: TextOverflow.Ellipsis }).accessibilityText(labelTime(block.start) + ' ' + str(block.row, 'title'))
       .height(this.blockHeight(block))
-      .width(Math.max(4, this.columnWidth() / block.lanes - 2)).padding({ left: 4, right: 4, top: 3, bottom: 3 })
+      .width(Math.max(4, this.columnWidth() / block.lanes - 2))
+      .padding({ left: VSpace.xs, right: VSpace.xs,
+        top: VEventText.inset(this.blockHeight(block)), bottom: VEventText.inset(this.blockHeight(block)) })
       .backgroundColor(str(block.row, 'calendarKey') ? $r('app.color.mutedSurface') : $r('app.color.accentSoft'))
       .borderRadius(VRadius.small).align(Alignment.TopStart).clip(true)
       .border({ width: { left: 2 }, color: str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent') })

@@ -1,9 +1,30 @@
 // Isolated ArkUI fixtures for the DevEco preview command. Never bundled in entry/.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
-export function seed(root, screen) {
+// DevEco Previewer does not apply the virtual user's system font preference.
+// Scale only the named text sizes and fp line heights in the temporary copy.
+// Keep the real viewport, vp geometry and touch targets unchanged.
+function stressText(base, scale) {
+  assert.ok(scale === 1.15 || scale === 1.3, 'Use VITAL_TEXT_SCALE=1.15 or 1.3')
+  const font = value => String(Math.round(Number(value) * scale * 100) / 100)
+  const path = join(base, 'design/Tokens.ts')
+  const tokens = readFileSync(path, 'utf8')
+  const scaled = tokens.replace(/export class VType \{[^}]+\}/, group =>
+    group.replace(/(number = )(\d+(?:\.\d+)?)/g, (_, prefix, size) => prefix + font(size)))
+  assert.notEqual(scaled, tokens, 'Missing VType token declarations')
+  writeFileSync(path, scaled)
+  for (const name of readdirSync(base, { recursive: true })) {
+    if (!name.endsWith('.ets')) continue
+    const file = join(base, name)
+    const original = readFileSync(file, 'utf8')
+    const changed = original.replace(/'(\d+(?:\.\d+)?)fp'/g, (_, size) => "'" + font(size) + "fp'")
+    if (changed !== original) writeFileSync(file, changed)
+  }
+}
+
+export function seed(root, screen, textScale = 1) {
   const base = join(root, 'entry/src/main/ets')
   const routes = {
     navigation: ['today'], quickFold: ['inbox'], autosave: ['todos', 'task'], conflict: ['todos', 'task'],
@@ -128,13 +149,31 @@ export function seed(root, screen) {
     assert.ok(labels.includes('preview-action-') && labels.includes('preview-segment-'))
     writeFileSync(controls, labels)
     page = page.replace('    this.seq = 2', `    this.seq = 2
-    setTimeout(() => { sendEventByKey('tab-inbox', 10, '') }, 2900)
-    setTimeout(() => { sendEventByKey('quick-add', 10, '') }, 5400)
-    setTimeout(() => { if (this.quickOpen) this.quickText = '周日去取胶卷' }, 6000)
-    setTimeout(() => { sendEventByKey('preview-action-详细编辑', 10, '') }, 7900)
-    setTimeout(() => { sendEventByKey('preview-segment-进行中', 10, '') }, 10000)
-    setTimeout(() => { sendEventByKey('preview-segment-紧急', 10, '') }, 10500)`)
+    setTimeout(() => { if (this.stack[0].route === 'today') console.info('VITAL_SAMPLE:today') }, 1000)
+    setTimeout(() => { sendEventByKey('tab-inbox', 10, '') }, 2600)
+    setTimeout(() => { if (this.stack[0].route === 'inbox') console.info('VITAL_SAMPLE:inbox') }, 3500)
+    setTimeout(() => { sendEventByKey('quick-add', 10, '') }, 5100)
+    setTimeout(() => { if (this.quickOpen) this.quickText = '周日去取胶卷' }, 5750)
+    setTimeout(() => {
+      if (this.quickOpen && this.quickText === '周日去取胶卷') console.info('VITAL_SAMPLE:quick')
+    }, 6400)
+    setTimeout(() => { sendEventByKey('preview-action-详细编辑', 10, '') }, 7800)`)
     assert.ok(page.includes('preview-action-详细编辑'))
+    const editor = join(base, 'features/tasks/Editor.ets')
+    const edited = readFileSync(editor, 'utf8').replace('      this.ready = true', `      this.ready = true
+      if (!this.entityId && this.form.title === '周日去取胶卷') {
+        setTimeout(() => {
+          if (!this.closed && this.form.status === 'todo' && this.form.priority === 3) console.info('VITAL_SAMPLE:edit')
+        }, 700)
+        setTimeout(() => { sendEventByKey('preview-segment-进行中', 10, '') }, 2100)
+        setTimeout(() => { sendEventByKey('preview-segment-紧急', 10, '') }, 2600)
+        setTimeout(() => {
+          if (!this.closed && this.form.title === '周日去取胶卷' && this.form.status === 'doing' &&
+            this.form.priority === 0) console.info('VITAL_SAMPLE:selection')
+        }, 3100)
+      }`)
+    assert.ok(edited.includes('VITAL_SAMPLE:selection'))
+    writeFileSync(editor, edited)
   }
   if (screen === 'resize') {
     // Change the actual width of the workspace in one live ArkUI session. A new editor
@@ -192,4 +231,5 @@ export function seed(root, screen) {
     assert.ok(mocked.includes('body.expectedUpdatedAt'))
   }
   writeFileSync(api, mocked)
+  if (textScale !== 1) stressText(base, textScale)
 }

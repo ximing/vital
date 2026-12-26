@@ -12,6 +12,9 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const ide = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
 const binary = join(ide, 'sdk/default/openharmony/previewer/common/bin/Previewer')
 const [screen = 'app', output = 'preview.jpg', ...sizes] = process.argv.slice(2)
+const textScale = Number(process.env.VITAL_TEXT_SCALE || 1)
+assert.ok([1, 1.15, 1.3].includes(textScale), 'Supported preview text scales are 1, 1.15, 1.3')
+assert.ok(screen !== 'app' || textScale === 1, 'Text stress tests require an isolated fixture')
 const folder = mkdtempSync(join(tmpdir(), 'vital-preview-'))
 const read = path => readFileSync(path, 'utf8')
 
@@ -37,7 +40,8 @@ async function frame(base, vp, height, file) {
     connection.on('error', () => {})
     connection.resume()
   })
-  const log = openSync(join(folder, 'preview-' + vp + '.log'), 'w')
+  const logPath = join(folder, 'preview-' + vp + '.log')
+  const log = openSync(logPath, 'w')
   await new Promise((resolve, reject) => {
     pipe.once('error', reject)
     pipe.listen('/tmp/' + id + '_commandPipe', resolve)
@@ -79,7 +83,21 @@ async function frame(base, vp, height, file) {
       let last
       const steps = screen === 'resize' ? ['outer', 'inner', 'split', 'outer-again'] : ['today', 'inbox', 'quick', 'edit', 'selection']
       for (const step of steps) {
-        await new Promise(resolve => setTimeout(resolve, step === steps[0] ? 1250 : 2500))
+        if (screen === 'navigation') {
+          // Startup may send an empty frame before ArkUI mounts. Only capture a
+          // screen after the isolated view confirms the route or edited values.
+          const marker = 'VITAL_SAMPLE:' + step
+          const until = Date.now() + 12500
+          while (!readFileSync(logPath).includes(marker)) {
+            if (Date.now() >= until || engine.exitCode !== null) {
+              throw new Error('Missing state ' + step + ' in ' + logPath)
+            }
+            await new Promise(resolve => setTimeout(resolve, 160))
+          }
+          await new Promise(resolve => setTimeout(resolve, 180))
+        } else {
+          await new Promise(resolve => setTimeout(resolve, step === steps[0] ? 1250 : 2500))
+        }
         if (!image || image.equals(last ?? Buffer.alloc(0))) throw new Error('Missing frame ' + step + ' in ' + folder)
         const dest = file.replace(/\.jpg$/, '-' + step + '.jpg')
         writeFileSync(dest, image)
@@ -103,7 +121,7 @@ async function frame(base, vp, height, file) {
 const app = screen === 'app' ? root : testProject()
 if (screen !== 'app') {
   const { seed } = await import('../tests/preview-data.mjs')
-  seed(app, screen)
+  seed(app, screen, textScale)
   execFileSync('bash', ['scripts/build.sh'], { cwd: app, env: { ...process.env, BUILD_MODE: 'debug' } })
 }
 const specs = sizes.length ? sizes : [screen === 'resize' ? '840x780' : '360x780']

@@ -7,6 +7,7 @@ export class VSize {
   static readonly action: number = 30
   static readonly primary: number = 36
   static readonly field: number = 44
+  static readonly timeColumn: number = 44
   static readonly nav: number = 52
 }
 
@@ -52,5 +53,18 @@ export class VSegmentMetrics {
 
   static editorWidth(pane: number, count: number): number {
     return Math.min(276, Math.max(VSegmentMetrics.minimumWidth(count), pane - 110))
+  }
+}
+
+// The schedule's block height is fixed by elapsed minutes. Keep complete lines
+// inside the block instead of drawing part of the following line under its edge.
+export class VEventText {
+  static readonly compactHeight: number = 24
+  static readonly lineFp: number = VType.caption * 7 / 6
+
+  static inset(height: number): number { return height < VEventText.compactHeight ? 0 : 2 }
+
+  static lines(height: number, lineVp: number): number {
+    return Math.max(1, Math.floor((height - 2 * VEventText.inset(height)) / Math.max(1, Math.ceil(lineVp))))
   }
 }

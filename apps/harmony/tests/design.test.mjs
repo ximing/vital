@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
-import { VSize, VType, VRadius, VSegmentMetrics } from '../entry/src/main/ets/design/Tokens.ts'
+import { VSize, VType, VRadius, VSegmentMetrics, VEventText } from '../entry/src/main/ets/design/Tokens.ts'
 
 const root = new URL('../entry/src/main/', import.meta.url)
 const read = path => readFileSync(new URL(path, root), 'utf8')
@@ -89,5 +89,24 @@ test('the in-app vector and the shared Vital mark use identical paths', () => {
     const svg = read('resources/' + theme + '/media/vital_mark.svg')
     assert.deepEqual(paths(svg), reference)
     assert.ok(svg.includes(colors(theme).accent))
+  }
+})
+
+test('system font scaling is enabled and time blocks only show complete lines', () => {
+  const scope = new URL('../AppScope/', import.meta.url)
+  const { app } = JSON.parse(readFileSync(new URL('app.json5', scope), 'utf8'))
+  assert.equal(app.configuration, '$profile:configuration')
+  const { configuration } = JSON.parse(readFileSync(new URL('resources/base/profile/configuration.json', scope), 'utf8'))
+  assert.equal(configuration.fontSizeScale, 'followSystem')
+  const limit = Number(configuration.fontSizeMaxScale)
+  assert.equal(limit, 1.3)
+  assert.equal(VEventText.lines(34, VEventText.lineFp), 2)
+  assert.equal(VEventText.lines(34, VEventText.lineFp * limit), 1)
+  for (const scale of [1, 1.15, limit]) {
+    for (let height = 16; height <= 360; height++) {
+      const line = Math.ceil(VEventText.lineFp * (height < VEventText.compactHeight ? 1 : scale))
+      const count = VEventText.lines(height, line)
+      assert.ok(count >= 1 && count * line + VEventText.inset(height) * 2 <= height)
+    }
   }
 })

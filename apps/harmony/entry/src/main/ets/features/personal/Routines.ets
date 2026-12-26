@@ -478,7 +478,12 @@ export struct Routines {
       if (this.route === 'days') {
         VAction({ label: '节日库', mode: 'plain', tap: () => this.openCatalog() })
       }
-      VAction({ label: this.route === 'days' ? '新增日子' : '新增习惯', tap: () => this.startEdit({}) })
+      if (this.paneWidth < 340) {
+        VIconButton({ glyph: $r('sys.symbol.plus'), label: this.route === 'days' ? '新增日子' : '新增习惯',
+          tap: () => this.startEdit({}) })
+      } else {
+        VAction({ label: this.route === 'days' ? '新增日子' : '新增习惯', tap: () => this.startEdit({}) })
+      }
     }.width('100%')
     if (this.route === 'habits' && this.items.length) {
       Row() {

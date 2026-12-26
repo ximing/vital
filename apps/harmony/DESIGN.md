@@ -8,7 +8,7 @@
 
 ## 尺寸与层级
 
-从 [Tokens.ts](entry/src/main/ets/design/Tokens.ts) 取值。尺寸使用 vp，字体使用 fp。字号随系统文字设置调整。下表中的可见高度是默认字体下的最小值。长文案和大字号需要额外空间时允许控件增高。
+从 [Tokens.ts](entry/src/main/ets/design/Tokens.ts) 取值。尺寸使用 vp，字体使用 fp。[应用字号配置](AppScope/resources/base/profile/configuration.json)按[华为应用配置说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/app-configuration-file/)开启跟随系统，当前最大放大到 130%。下表中的可见高度是默认字体下的最小值。长文案和大字号需要额外空间时允许控件增高。
 
 | 控件 | 可见部分 | 最小触控范围 | 用法 |
 | --- | --- | --- | --- |
@@ -68,6 +68,8 @@ VAction({
 
 [快速新建](../../docs/screenshots/harmony-quick.jpg)使用 ArkUI [半模态面板](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-universal-attributes-sheet-transition/)，普通窗口最大宽度 480 vp。遇到有效竖向折痕时，[输入与提交置于左栏，附加选项置于右栏](../../docs/screenshots/harmony-quick-fold.jpg)。侧栏和底栏都应在内容区之外占位。
 
+文字变大时把标签和统计数字视作一个整体，按组换行。时间列预留至少 44 vp，允许随字宽增长。日程块的高度表示时长，按实际行高决定能显示几行。高度不足 24 vp 的短时段用 12 vp 单行摘要，完整标题可在下方列表、任务详情或通过无障碍描述查看。示例见[放大文字后的双栏](../../docs/screenshots/harmony-typography.jpg)。
+
 ## 更改后的检查
 
 在 `apps/harmony` 运行以下命令。预览在临时工程使用示例数据，输出图片仅用于布局与交互检查。
@@ -79,6 +81,10 @@ DARK=1 node scripts/preview.mjs task /tmp/vital-dark.jpg 360x780 840x780
 node scripts/preview.mjs navigation /tmp/vital-path.jpg 360x780 720x900 1200x800
 node scripts/preview.mjs resize /tmp/vital-resize.jpg
 node scripts/preview.mjs quickFold /tmp/vital-crease.jpg 720x900
+VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs today /tmp/vital-today-large.jpg 280x620 720x900
+DARK=1 VITAL_TEXT_SCALE=1.15 node scripts/preview.mjs navigation /tmp/vital-flow-lg.jpg 280x620 840x780
 ```
+
+`VITAL_TEXT_SCALE` 只在预览副本中放大文字尺寸与 fp 行高。支持 1、1.15 和 1.3，保持 vp 布局和点击范围不变。它用于排查挤压和截断。系统字号切换和辅助功能仍在真机验收。
 
 [设计测试](tests/design.test.mjs)检查明暗主题常用文字组合的对比度、控件最小尺寸、分段选项宽度、组件复用与标志路径。[预览隔离测试](tests/preview.test.mjs)验证各入口只在副本使用示例账号与模拟点击。再逐帧核对任务草稿和选中状态，检查主要操作在窄窗下能否完整展示。正式发布前按[真机清单](PARITY.md#尚需验收的场景)复核软键盘、大字号、物理折叠和分屏。

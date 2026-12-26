@@ -71,7 +71,7 @@ export class DailyPlan {
   titles: string[] = []
   counts: number[] = [0, 0, 0, 0, 0]
   picks: Obj[] = []
-  tally: string = ''
+  priorityTotals: string[] = []
 }
 
 export function dayPlan(tasks: Obj[], recommendations: Obj[], today: string,
@@ -95,11 +95,9 @@ export function dayPlan(tasks: Obj[], recommendations: Obj[], today: string,
   plan.entries = marked.sort((a: PlanItem, b: PlanItem) => a.rank - b.rank ||
     String(a.task.dueAt ?? '9999').localeCompare(String(b.task.dueAt ?? '9999')) ||
     String(a.task.title).localeCompare(String(b.task.title), 'zh')).slice(0, 5)
-  const tally: string[] = []
-  for (let i = 0; i < 4; i++) {
-    if (plan.counts[i]) tally.push(PLAN_LABELS[i] + ' ' + plan.counts[i])
+  for (let i = 0; i < PLAN_LABELS.length; i++) {
+    if (plan.counts[i]) plan.priorityTotals.push(PLAN_LABELS[i] + ' ' + plan.counts[i])
   }
-  plan.tally = tally.join(' · ')
   plan.picks = recommendations.filter((row: Obj) => active.has(String(row.taskId)))
   return plan
 }

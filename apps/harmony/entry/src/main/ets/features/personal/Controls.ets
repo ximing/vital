@@ -102,8 +102,8 @@ export struct SectionTitle {
   build() {
     Row({ space: VSpace.sm }) {
       SymbolGlyph(this.icon).fontSize(VSize.icon).fontColor([$r('app.color.accent')])
-      Heading({ label: this.label })
-    }.constraintSize({ minHeight: 28 })
+      Heading({ label: this.label }).flexShrink(1)
+    }.constraintSize({ minHeight: 28, maxWidth: '100%' })
   }
 }
 
