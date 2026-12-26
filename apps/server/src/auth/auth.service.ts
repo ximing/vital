@@ -149,6 +149,11 @@ export async function getProfile(userId: string): Promise<UserProfile> {
   return await toProfile(await getUserEntity(userId));
 }
 
+export async function mobileAuthResponse(userId: string, deviceInfo?: string): Promise<AuthResponse> {
+  const { response } = await buildAuthResponse(await getUserEntity(userId), 'bearer', deviceInfo);
+  return response;
+}
+
 async function buildAuthResponse(
   user: User,
   mode: AuthMode,

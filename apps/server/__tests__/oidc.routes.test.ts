@@ -1,3 +1,5 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { mobileReturn } from '../src/auth/oidc-mobile.js';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -91,6 +93,23 @@ describe('oidc routes', () => {
     expect(location).toContain('client_id=vital');
     expect(location).toContain('code_challenge=');
     expect(location).not.toContain('client_secret');
+  });
+
+  it('redeems a mobile code once for a bearer session without a web cookie', async () => {
+    const reg = await injectJson(app, { method: 'POST', url: '/api/v1/auth/register',
+      payload: { email: 'mobile@example.com', password: 'secret123', displayName: 'Mobile' } });
+    expect(reg.statusCode).toBe(201);
+    enableOidc();
+    const verifier = randomBytes(32).toString('hex');
+    const code = mobileReturn(createHash('sha256').update(verifier).digest('hex'),reg.json().user.id).split('=')[1];
+    const exchange = () => injectJson(app, { method: 'POST', url: '/api/v1/auth/oidc/mobile-exchange',
+      payload: { code, verifier } });
+    const result = await exchange();
+    expect(result.statusCode).toBe(200);
+    expect(result.json().user.id).toBe(reg.json().user.id);
+    expect(result.json().tokens.refreshToken).toBeTruthy();
+    expect(result.headers['set-cookie']).toBeUndefined();
+    expect((await exchange()).statusCode).toBe(401);
   });
 
   it('sends a callback without the transaction cookie back to login', async () => {

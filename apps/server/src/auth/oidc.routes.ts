@@ -1,3 +1,7 @@
+import { mobilePage, redeemMobile } from './oidc-mobile.js';
+import { mobileAuthResponse } from './auth.service.js';
+import { deviceInfoFrom } from './cookies.js';
+import { limitLogin } from '../plugins/rate-limit.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from '../errors.js';
 import { requireAuth } from '../plugins/auth.js';
@@ -29,9 +33,18 @@ export function registerOidcRoutes(app: FastifyInstance): void {
     }
   });
 
+  app.post('/api/v1/auth/oidc/mobile-exchange', { preHandler: [limitLogin] }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const userId = oidcStatus().enabled ? redeemMobile(req.body) : undefined;
+    if (!userId) throw AppError.of(401, 'INVALID_CREDENTIALS');
+    return mobileAuthResponse(userId, deviceInfoFrom(req));
+  });
+
   app.get('/api/auth/oidc/callback', async (req, reply) => {
     try {
       const location = await completeOidc(req, reply);
+      const page = mobilePage(location);
+      if (page) return reply.headers(page.headers).type('text/html; charset=utf-8').send(page.html);
       return await reply.redirect(location);
     } catch {
       clearOidcCookie(reply);

@@ -1,3 +1,4 @@
+import { mobileChallenge, mobileFailure, mobileReturn } from './oidc-mobile.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -46,6 +47,7 @@ type Discovery = {
 };
 
 type Tx = {
+  mobile?: string;
   state: string;
   nonce: string;
   verifier: string;
@@ -130,6 +132,7 @@ function readTx(req: FastifyRequest): Tx | null {
     if (record.session !== undefined && typeof record.session !== 'string') return null;
     if (Date.now() / 1000 - record.iat > COOKIE_TTL_SECONDS) return null;
     const tx: Tx = {
+      ...(typeof record.mobile === 'string' && record.mode === 'login' ? { mobile: record.mobile } : {}),
       state: record.state,
       nonce: record.nonce,
       verifier: record.verifier,
@@ -498,7 +501,9 @@ export async function beginOidc(
     });
     return oidcFailureLocation(mode, 'OIDC_UNAVAILABLE');
   }
+  const mobile = mode === 'login' ? mobileChallenge(req.query) : undefined;
   const tx: Tx = {
+    ...(mobile ? { mobile } : {}),
     state: randomBytes(32).toString('base64url'),
     nonce: randomBytes(32).toString('base64url'),
     verifier: randomBytes(32).toString('base64url'),
@@ -524,7 +529,7 @@ export async function completeOidc(req: FastifyRequest, reply: FastifyReply): Pr
   if (!cfg) return web('/login');
   const fail = (code: OidcErrorCode, extra: Record<string, unknown> = {}) => {
     logOidc({ oidcError: code, issuerHost: cfg.issuerHost, mode, ...extra });
-    return oidcFailureLocation(mode, code);
+    return tx?.mobile ? mobileFailure : oidcFailureLocation(mode, code);
   };
   if (!tx) return fail('OIDC_STATE');
   if (query.error) return fail('OIDC_DENIED');
@@ -575,6 +580,7 @@ export async function completeOidc(req: FastifyRequest, reply: FastifyReply): Pr
     return fail(logged.error, logged.error === 'OIDC_EMAIL_CONFLICT' ? { emailConflict: true } : {});
   }
   logOidc({ oidcError: null, mode, jit: logged.jit, issuerHost: cfg.issuerHost });
+  if (tx.mobile) return mobileReturn(tx.mobile, logged.user.id);
   return finish(reply, logged.user.id, tx.returnTo);
 }
 
