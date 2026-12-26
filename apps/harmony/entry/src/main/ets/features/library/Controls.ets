@@ -100,6 +100,8 @@ export struct RelatedTasks {
         Button('收起').fontColor($r('app.color.deep')).fontSize(14).padding({ left: 8, right: 8 })
           .height(44).backgroundColor(Color.Transparent).onClick(() => this.close())
       }.width('100%')
+      Text('系统根据已有待办匹配，请核对是否重复。')
+        .fontSize(13).fontColor($r('app.color.muted')).width('100%')
       ForEach(this.rows, (row: Obj) => {
         Button({ type: ButtonType.Normal }) {
           Text(str(row, 'title')).width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })

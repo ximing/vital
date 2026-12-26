@@ -5,6 +5,7 @@ import { notificationManager } from '@kit.NotificationKit'
 import { pushService } from '@kit.PushKit'
 import { util } from '@kit.ArkTS'
 import { api } from './Api'
+import { PRIVACY_VERSION } from './Privacy'
 import { PushBinding } from './PushBinding'
 import { sync } from './Sync'
 import { Obj, str, num } from './Json'
@@ -40,6 +41,7 @@ class Device {
   })
   private lastSnapshot: string = ''
   private lastUpload: number = 0
+  onPushInterest: (enabled: boolean) => void = () => {}
   onCalendar: (message: string) => void = () => {}
 
   init(context: common.UIAbilityContext): void {
@@ -65,6 +67,18 @@ class Device {
     } catch {
       throw new Error('未能保存本机设置，请稍后重试')
     }
+  }
+
+  privacyAccepted(): boolean {
+    try {
+      return this.store?.getSync('privacy.version', '') === PRIVACY_VERSION
+    } catch {
+      return false
+    }
+  }
+
+  acceptPrivacy(): void {
+    this.remember('privacy.version', PRIVACY_VERSION)
   }
 
   mode(): string {
@@ -103,7 +117,7 @@ class Device {
   }
 
   start(): void {
-    if (this.active || !api.hello()) return
+    if (this.active || !api.hello() || !this.privacyAccepted()) return
     this.active = true
     this.timer = setInterval(() => { this.calendar() }, 30000)
     this.calendar()
@@ -119,6 +133,7 @@ class Device {
 
   async disconnect(): Promise<void> {
     this.stop()
+    this.onPushInterest(false)
     await this.binding.reset()
     try { await notificationManager.setBadgeNumber(0) } catch {}
   }
@@ -137,13 +152,14 @@ class Device {
   }
 
   tokenUpdated(token: string): void {
-    if (token && this.enabled('notifications')) this.binding.enable(false, token).catch(() => {})
+    if (token && this.privacyAccepted() && this.enabled('notifications')) this.binding.enable(false, token).catch(() => {})
   }
 
   async notifications(on: boolean, ask: boolean = true): Promise<void> {
-    if (!this.context) return
+    if (!this.context || !this.privacyAccepted()) return
     if (on) await this.binding.enable(ask)
     else await this.binding.disable()
+    this.onPushInterest(this.enabled('notifications'))
     sync.badge()
   }
 

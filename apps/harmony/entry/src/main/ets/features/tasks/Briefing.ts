@@ -205,6 +205,16 @@ export function targetFor(habit: Obj): number {
   return habit.kind === 'count' ? Math.max(1, Number(habit.targetCount ?? 1)) : 1
 }
 
+// The same card can show a manually named thread, a generated headline and rule-based
+// status/next steps. Only name the parts for which the API supplies provenance.
+export function threadNotice(thread: Obj): string {
+  const headline = typeof thread.agentHeadline === 'string' && !!thread.agentHeadline.trim()
+  if (thread.createdBy === 'agent') {
+    return headline ? 'AI 生成线程与摘要，请核对' : 'AI 生成线程，请核对'
+  }
+  return headline ? 'AI 生成摘要，请核对' : ''
+}
+
 export function canUndoThread(thread: Obj, now: number = Date.now()): boolean {
   return thread.createdBy === 'agent' && Boolean(thread.undoUntil) && Date.parse(String(thread.undoUntil)) > now
 }

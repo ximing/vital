@@ -1,12 +1,14 @@
 import { common } from '@kit.AbilityKit'
+import { AiNotice } from '../AiNotice'
 import { Markdown } from './Markdown'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
-import { Obj, obj, str, num } from '../../core/Json'
+import { Obj, obj, str, num, rows } from '../../core/Json'
 import { notice, Chip, ChoiceStrip, Issue, markChecklist } from './Controls'
 import { draftEmbeds, insertEntity, mergeReportDraft, notesOf, reportRefreshMode, ReportLine, reportPatch, writeNotes } from './Model'
 import { EditedText, formats, formatSelection, insertPicture, webUrl, weeklyExcerpt } from './Model'
+import { dailyOrigin, generatedDailyNotes, reportClipboard, reportNotice, ReportPreviewPart, reportPreviewParts } from './Model'
 import { SearchPanel } from './Search'
 import { Review } from './Review'
 
@@ -25,6 +27,11 @@ export struct ReportEditor {
   @State private title: string = ''
   @State private body: string = ''
   @State private notes: string = ''
+  @State private origin: string = ''
+  @State private originError: boolean = false
+  @State private checkingOrigin: boolean = false
+  private generatedNotes: string[] = []
+  private originRequest: number = 0
   @State private mode: number = 0
   @State private insert: string = ''
   @State private error: string = ''
@@ -53,6 +60,7 @@ export struct ReportEditor {
 
   aboutToDisappear(): void {
     this.mounted = false
+    this.originRequest++
     this.sequence++
     guard.clear('report', this.reportId)
     clearTimeout(this.autosave)
@@ -74,7 +82,57 @@ export struct ReportEditor {
     return !!str(this.report, 'id') && reportPatch(this.report, this.title, this.body) !== null
   }
 
+  private async inspectOrigin(): Promise<void> {
+    const request = ++this.originRequest
+    const id = str(this.report, 'id')
+    if (!this.daily() || !this.notes.trim() || id !== this.reportId) {
+      this.origin = ''
+      this.generatedNotes = []
+      this.originError = false
+      this.checkingOrigin = false
+      this.updateOrigin()
+      return
+    }
+    this.checkingOrigin = true
+    try {
+      const result = await api.get('/agent/actions?targetType=report&targetId=' + encodeURIComponent(id) +
+        '&actionType=report.generate')
+      if (!this.mounted || request !== this.originRequest || id !== this.reportId) return
+      this.generatedNotes = generatedDailyNotes(rows(result), id)
+      this.originError = false
+      this.updateOrigin()
+    } catch {
+      if (!this.mounted || request !== this.originRequest || id !== this.reportId) return
+      // The action log can be unavailable independently of reports. A lookup
+      // failure must neither break editing nor identify user text as AI.
+      this.originError = true
+    } finally {
+      if (this.mounted && request === this.originRequest) this.checkingOrigin = false
+    }
+  }
+
+  private updateOrigin(): void {
+    this.origin = this.daily() ? dailyOrigin(this.notes, this.generatedNotes) :
+      str(this.report, 'type') === 'weekly' && weeklyExcerpt(this.body, '洞察') ? 'weekly' : ''
+  }
+
+  private async confirmGeneration(): Promise<boolean> {
+    try {
+      const answer = await this.getUIContext().getPromptAction().showDialog({
+        title: '用 AI 生成记录？',
+        message: 'AI 会根据当天的任务、收集和习惯整理日报。' +
+          (this.notes.trim() ? '生成后会替换「记录」中的现有文字。' : '') + '请核对生成内容后再使用。',
+        buttons: [{ text: '取消', color: $r('app.color.muted') }, { text: 'AI 生成', color: $r('app.color.accent') }]
+      })
+      return answer.index === 1
+    } catch {
+      return false
+    }
+  }
+
   private adopt(report: Obj): void {
+    const priorId = str(this.report, 'id')
+    const priorNotes = this.notes
     const replaced = this.body !== str(report, 'bodyMd')
     if (replaced) this.cancelInsert()
     this.report = report
@@ -82,6 +140,9 @@ export struct ReportEditor {
     this.title = str(report, 'title')
     this.body = str(report, 'bodyMd')
     this.notes = notesOf(this.body, str(report, 'type'))
+    if (priorId !== str(report, 'id')) this.generatedNotes = []
+    this.updateOrigin()
+    if (priorId !== str(report, 'id') || priorNotes !== this.notes) this.inspectOrigin()
     // Without a user selection, insertion follows the existing notes. A
     // metadata-only synchronization must not move a live caret.
     if (replaced) this.selectionStart = this.selectionEnd = this.textValue().length
@@ -204,14 +265,27 @@ export struct ReportEditor {
     return this.confirmDiscard('当前复盘尚未保存。你可以返回编辑器，复制草稿后再离开。')
   }
 
-  private async copyDraft(): Promise<void> {
+  private async copyText(text: string): Promise<void> {
     try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.title + '\n\n' + this.body)
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text)
       await pasteboard.getSystemPasteboard().setData(data)
-      this.toast('已复制当前草稿')
+      this.toast('已复制')
     } catch {
-      this.toast('复制失败，请在全文中手动选择')
+      this.toast('复制失败，请稍后重试')
     }
+  }
+
+  private copyDraft(): void {
+    this.copyText(this.title + '\n\n' + reportClipboard(this.body, this.origin))
+  }
+
+  private copyMarked(): void {
+    if (this.mode !== 0) {
+      this.copyDraft()
+      return
+    }
+    const text = this.daily() ? this.notes : weeklyExcerpt(this.body, '洞察')
+    this.copyText(reportNotice(this.origin) + '\n\n' + text)
   }
 
   private async merge(): Promise<void> {
@@ -279,7 +353,7 @@ export struct ReportEditor {
     const before = notesOf(this.body, 'daily')
     const queued = await api.post(this.path() + '/generate', {})
     if (str(queued, 'status') === 'disabled') {
-      this.toast('生成服务尚未启用')
+      this.toast('AI 生成服务尚未启用')
       return
     }
     for (let i = 0; i < 20; i++) {
@@ -293,14 +367,15 @@ export struct ReportEditor {
         return
       }
     }
-    this.toast('仍在生成，请稍后再查看')
+    this.toast('AI 仍在生成，请稍后再查看')
   }
 
   private async run(generate: boolean): Promise<void> {
     if (this.action || this.saving || this.conflict) return
+    if (generate && !await this.confirmGeneration()) return
     if (!await this.flush() || !this.mounted || this.action) return
     this.sequence++
-    this.action = generate ? '正在生成记录…' : '正在填充…'
+    this.action = generate ? '正在用 AI 生成记录…' : '正在填充…'
     this.insert = ''
     try {
       if (generate) {
@@ -385,6 +460,7 @@ export struct ReportEditor {
       this.body = value
       this.notes = notesOf(value, str(this.report, 'type'))
     }
+    this.updateOrigin()
     this.changed()
   }
 
@@ -484,7 +560,7 @@ export struct ReportEditor {
         Text(this.action || '其他设备已更新此复盘。自动保存已暂停，当前草稿仍在。')
           .fontSize(14).fontColor($r('app.color.danger'))
         Row({ space: 8 }) {
-          Chip({ label: '复制草稿', action: () => this.copyDraft() })
+          Chip({ label: '复制草稿', disabled: this.checkingOrigin, action: () => this.copyDraft() })
           Chip({ label: '载入远端', action: () => this.reload() })
           Chip({ label: '合并', active: true, action: () => this.merge() })
         }.enabled(!this.action)
@@ -501,8 +577,10 @@ export struct ReportEditor {
   private preview() {
     Column() {
       if (this.body.trim()) {
-        Markdown({ body: this.body, embeds: this.embeds, follow: (url: string) => this.openMarkdown(url),
-          reference: (line: ReportLine) => this.openReference(line) })
+        ForEach(reportPreviewParts(this.body, this.origin), (part: ReportPreviewPart) => {
+          Markdown({ body: part.text, embeds: this.embeds, copyEnabled: !part.attributed && !this.checkingOrigin,
+            follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
+        }, (part: ReportPreviewPart, i: number) => i.toString() + String(part.attributed) + part.text)
       } else {
         Text('还没有正文').fontSize(15).fontColor($r('app.color.muted'))
       }
@@ -542,11 +620,27 @@ export struct ReportEditor {
         })
       ChoiceStrip({ labels: [this.daily() ? '记录' : '复盘', '全文', '预览'], selected: this.mode,
         select: (index: number) => this.switchMode(index) })
+      if (this.origin) {
+        Row({ space: 8 }) {
+          Column() {
+            AiNotice({ label: reportNotice(this.origin) })
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Chip({ label: this.mode !== 0 ? '复制全文' : this.daily() ? '复制记录' : '复制洞察',
+            action: () => this.copyMarked() })
+        }.width('100%')
+      } else if (this.checkingOrigin) {
+        Text('正在核对记录来源…').fontSize(14).fontColor($r('app.color.muted'))
+      } else if (this.originError && this.daily() && this.notes.trim()) {
+        Row({ space: 8 }) {
+          Text('暂时无法核实记录来源，使用前请核对内容。').fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
+          Chip({ label: '重试', action: () => this.inspectOrigin() })
+        }.width('100%')
+      }
       if (this.mode === 0 && str(this.report, 'type') === 'weekly') {
         ForEach(['洞察', '按目标'], (heading: string) => {
           if (weeklyExcerpt(this.body, heading)) {
             Text(heading).fontSize(14).fontColor($r('app.color.muted'))
-            Markdown({ body: weeklyExcerpt(this.body, heading), embeds: this.embeds,
+            Markdown({ body: weeklyExcerpt(this.body, heading), embeds: this.embeds, copyEnabled: heading !== '洞察',
               follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
           }
         }, (heading: string) => heading)
@@ -555,6 +649,7 @@ export struct ReportEditor {
         this.preview()
       } else if (this.mode === 0) {
         TextArea({ text: this.notes, controller: this.notesController, placeholder: this.daily() ? '今天，想记下什么？' : '这段时间，有哪些收获和调整？' })
+          .copyOption(this.daily() && (this.origin || this.checkingOrigin) ? CopyOptions.None : CopyOptions.LocalDevice)
           .height(this.paneWidth > 600 ? 220 : 180).fontSize(16).fontColor($r('app.color.ink'))
           .backgroundColor($r('app.color.elevated')).onChange((v: string) => this.onText(v))
           .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
@@ -562,6 +657,7 @@ export struct ReportEditor {
       } else {
         TextArea({ text: this.body, controller: this.bodyController, placeholder: '编辑 Markdown 全文' }).height(this.paneWidth > 600 ? 420 : 330)
           .fontSize(16).fontColor($r('app.color.ink')).backgroundColor($r('app.color.elevated'))
+          .copyOption(this.origin || this.checkingOrigin ? CopyOptions.None : CopyOptions.LocalDevice)
           .maxLength(500000).onChange((v: string) => this.onText(v))
           .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
         this.formatBar()
@@ -597,7 +693,7 @@ export struct ReportEditor {
           Row({ space: 8 }) {
             Chip({ label: '填充', disabled: !!this.action || this.saving, action: () => this.run(false) })
             if (this.daily()) {
-              Chip({ label: '生成记录', disabled: !!this.action || this.saving, action: () => this.run(true) })
+              Chip({ label: 'AI 生成记录', disabled: !!this.action || this.saving, action: () => this.run(true) })
             }
             Chip({ label: '保存', active: true, disabled: !!this.action || this.saving, action: () => this.flush() })
           }.width('100%').justifyContent(FlexAlign.End).padding({ top: 2 })

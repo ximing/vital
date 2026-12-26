@@ -1,8 +1,11 @@
 import { api } from '../core/Api'
+import { FoldGap } from '../core/Workspace'
+import { hasFoldGap, PrivacyLinks } from './Privacy'
 
 @Component
 export struct Login {
   @Prop paneWidth: number
+  @StorageProp('vital.crease') crease: FoldGap = new FoldGap()
   @State email: string = ''
   @State password: string = ''
   @State name: string = ''
@@ -10,6 +13,10 @@ export struct Login {
   @State error: string = ''
   @State busy: boolean = false
   done: () => void = () => {}
+
+  private folded(): boolean {
+    return hasFoldGap(this.paneWidth, this.crease)
+  }
 
   async submit(): Promise<void> {
     if (this.busy) return
@@ -46,12 +53,14 @@ export struct Login {
 
   build() {
     Scroll() {
-      Row({ space: this.paneWidth >= 840 ? 60 : 0 }) {
-        if (this.paneWidth >= 840) {
-          this.brand()
+      Row({ space: this.folded() ? this.crease.right - this.crease.left : this.paneWidth >= 840 ? 60 : 0 }) {
+        if (this.folded() || this.paneWidth >= 840) {
+          Column() {
+            this.brand()
+          }.width(this.folded() ? this.crease.left : 290).padding(this.folded() ? 18 : 0)
         }
         Column({ space: 14 }) {
-          if (this.paneWidth < 840) {
+          if (!this.folded() && this.paneWidth < 840) {
             this.brand()
           }
           Text(this.signup ? '创建账号' : '登录').fontWeight(FontWeight.Bold).fontSize(24).fontColor($r('app.color.ink'))
@@ -81,9 +90,12 @@ export struct Login {
           Button(this.signup ? '已有账号，去登录' : '注册新账号').width('100%').height(48)
             .backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).enabled(!this.busy)
             .onClick(() => { this.signup = !this.signup; this.error = ''; this.password = '' })
-        }.width(this.paneWidth >= 840 ? 382 : '100%').constraintSize({ maxWidth: 440 })
-        .alignItems(HorizontalAlign.Start).padding(this.paneWidth < 340 ? 18 : 24).backgroundColor($r('app.color.elevated')).borderRadius(28)
-      }.justifyContent(FlexAlign.Center).width('100%').padding(18)
+          PrivacyLinks({ placement: 'login' })
+        }.width(this.folded() ? this.paneWidth - this.crease.right : this.paneWidth >= 840 ? 382 : '100%')
+          .constraintSize({ maxWidth: this.folded() ? '100%' : 440 })
+          .alignItems(HorizontalAlign.Start).padding(this.paneWidth < 340 ? 16 : 24)
+          .backgroundColor($r('app.color.elevated')).borderRadius(28)
+      }.justifyContent(FlexAlign.Center).width('100%').padding(this.folded() ? 0 : this.paneWidth < 340 ? 12 : 18)
     }.height('100%').width('100%')
   }
 }

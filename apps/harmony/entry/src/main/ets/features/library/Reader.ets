@@ -169,6 +169,7 @@ export class ReaderSource implements IDataSource {
 export struct ReadingBlock {
   block: Block = new Block('paragraph')
   @Prop fontPx: number
+  @Prop copyEnabled: boolean = true
   follow: (url: string) => void = () => {}
   reference: (line: ReportLine) => void = () => {}
   openFile: (url: string, id: string) => void = () => {}
@@ -227,7 +228,7 @@ export struct ReadingBlock {
     .textAlign(alignment === 'right' ? TextAlign.End : alignment === 'center' ? TextAlign.Center : TextAlign.Start)
     .lineHeight(this.fontPx * (this.block.kind === 'heading' ? 2 : 1.75)).fontColor(this.block.quote ? $r('app.color.muted') : $r('app.color.ink'))
     .fontFamily(this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
-    .copyOption(CopyOptions.LocalDevice)
+    .copyOption(this.copyEnabled ? CopyOptions.LocalDevice : CopyOptions.None)
   }
 
   @Builder

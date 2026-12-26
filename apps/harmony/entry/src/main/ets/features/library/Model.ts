@@ -515,6 +515,84 @@ export function weeklyExcerpt(body: string, heading: string): string {
   return sectionText(body, '## ' + heading).trim()
 }
 
+
+// The report DTO has editable Markdown, not an authorship flag. Only use
+// report.generate actions for the open report. A new revision could equally
+// be a manual edit from another device.
+export function generatedDailyNotes(items: Obj[], reportId: string): string[] {
+  const values: string[] = []
+  if (!reportId) return values
+  for (const action of items) {
+    if (action.actionType !== 'report.generate' || action.targetType !== 'report' ||
+      action.targetId !== reportId || !action.payload || typeof action.payload !== 'object' ||
+      Array.isArray(action.payload)) continue
+    const value = (action.payload as Obj).notes
+    if (typeof value !== 'string') continue
+    const text = value.replace(/\r\n/g, '\n').trim()
+    if (text && !values.includes(text)) values.push(text)
+  }
+  return values
+}
+
+export function dailyOrigin(notes: string, versions: string[]): string {
+  if (!versions.length) return ''
+  const text = notes.replace(/\r\n/g, '\n').trim()
+  if (!text) return ''
+  if (versions.includes(text)) return 'generated'
+  // Keep the notice scoped when a user adds their own paragraph. Do not infer
+  // authorship from a title, a changed revision or an approximate text match.
+  const paragraphs = text.split(/\n\s*\n/)
+  for (const original of versions) {
+    if (original.length >= 12 && text.includes(original)) return 'mixed'
+    if (original.split(/\n\s*\n/).some((paragraph: string) =>
+      paragraph.length >= 12 && paragraphs.includes(paragraph))) return 'mixed'
+  }
+  return ''
+}
+
+export function reportNotice(origin: string): string {
+  if (origin === 'generated') return '「记录」由 AI 生成，请核对任务和日期。'
+  if (origin === 'mixed') return '「记录」含 AI 生成内容，请核对后使用。'
+  // Weekly observations may use a rule-only fallback. No per-section
+  // provenance is returned, so never assert that a person used the model.
+  if (origin === 'weekly') return '系统洞察可能包含 AI 生成内容，请核对本周记录。'
+  return ''
+}
+
+export interface ReportPreviewPart {
+  text: string
+  attributed: boolean
+}
+
+// Leave ordinary section text selectable in preview, even when one section
+// needs the marked copy button. The Markdown state is split only at true H2s.
+export function reportPreviewParts(body: string, origin: string): ReportPreviewPart[] {
+  if (!reportNotice(origin)) return [{ text: body, attributed: false }]
+  const lines = body.split('\n')
+  const bounds = sectionBounds(lines, origin === 'weekly' ? '## 洞察' : '## 记录')
+  if (bounds[0] < 0) return [{ text: body, attributed: false }]
+  const parts: ReportPreviewPart[] = []
+  if (bounds[0]) parts.push({ text: lines.slice(0, bounds[0]).join('\n'), attributed: false })
+  parts.push({ text: lines.slice(bounds[0], bounds[1]).join('\n'), attributed: true })
+  if (bounds[1] < lines.length) parts.push({ text: lines.slice(bounds[1]).join('\n'), attributed: false })
+  return parts
+}
+
+// Add the disclosure only to the copied section. The original Markdown,
+// revision and adjacent user-authored sections must stay unchanged.
+export function reportClipboard(body: string, origin: string): string {
+  const notice = reportNotice(origin)
+  if (!notice) return body
+  const lines = body.split('\n')
+  const bounds = sectionBounds(lines, origin === 'weekly' ? '## 洞察' : '## 记录')
+  if (bounds[0] < 0) return body
+  const section = lines.slice(bounds[0] + 1, bounds[1]).join('\n').trim()
+  const marker = '> ' + notice
+  if (!section || section.startsWith(marker)) return body
+  lines.splice(bounds[0] + 1, 0, '', marker, '')
+  return lines.join('\n')
+}
+
 export interface EditedText {
   value: string
   start: number

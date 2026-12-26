@@ -5,10 +5,12 @@ import { device } from '../core/Device'
 import { Obj, rows, str } from '../core/Json'
 import { guard } from '../core/Guard'
 import { checkUpdates, updateForeground } from '../core/Store'
-import { parseReady, quickCreate } from '../features/tasks/Model'
+import { AiNotice } from '../features/AiNotice'
+import { canParseTask, quickCreate } from '../features/tasks/Model'
 import { markTask } from '../features/tasks/Controls'
 import { bottomTabs, quickTabs, navigate, Page, FoldGap, PaneLayout, pushTarget, tabs, titles } from '../core/Workspace'
 import { sync } from '../core/Sync'
+import { PrivacyGate } from '../features/Privacy'
 import { Login } from '../features/Login'
 import { Welcome, showWelcome } from '../features/Welcome'
 import { Companion } from '../features/Companion'
@@ -58,7 +60,21 @@ struct Index {
       if (this.offline && !offline) this.scheduleRefresh()
       this.offline = offline
     }
+    if (!device.privacyAccepted()) {
+      this.state = 'privacy'
+      return
+    }
     this.restore()
+  }
+
+  private consent(): void {
+    if (this.state !== 'privacy') return
+    try {
+      device.acceptPrivacy()
+      this.restore()
+    } catch (e) {
+      this.toast((e as Error).message)
+    }
   }
 
   private toast(message: string): void {
@@ -76,6 +92,10 @@ struct Index {
   }
 
   async restore(): Promise<void> {
+    if (!device.privacyAccepted()) {
+      this.state = 'privacy'
+      return
+    }
     this.state = 'boot'
     this.error = ''
     try {
@@ -125,6 +145,7 @@ struct Index {
     updateForeground(true)
     clearTimeout(this.updateTimer)
     this.updateTimer = setTimeout(() => {
+      if (!device.privacyAccepted()) return
       const context = this.getUIContext().getHostContext()
       if (context && this.foreground && !this.quickOpen) checkUpdates(context as common.UIAbilityContext, false)
     }, 1000)
@@ -219,7 +240,7 @@ struct Index {
   private quick(): void {
     if (this.quickBusy || this.navigating) return
     this.quickError = ''
-    this.useModel = parseReady(api.user)
+    this.useModel = canParseTask(api.user)
     this.quickOpen = true
   }
 
@@ -234,7 +255,7 @@ struct Index {
       const inbox = lists.find((row: Obj) => str(row, 'kind') === 'inbox')
       if (!inbox) throw new Error('暂时无法读取收集箱，请重试')
       if (str(api.user, 'id') !== owner) return
-      const parse = this.useModel && parseReady(api.user)
+      const parse = this.useModel && canParseTask(api.user)
       if (!parse && text.length > 500) throw new Error('任务标题最多 500 字，请缩短标题或开启智能解析')
       const request = quickCreate(text, str(inbox, 'id'), 'smart:today', str(api.user, 'timezone', 'UTC'),
         '', 'preset', true, [], -1, parse)
@@ -281,6 +302,9 @@ struct Index {
           }.width(44).height(44).backgroundColor($r('app.color.mutedSurface')).accessibilityText('关闭并保留输入')
             .enabled(!this.quickBusy).onClick(() => { this.quickOpen = false })
         }.width('100%')
+        if (this.useModel && canParseTask(api.user)) {
+          AiNotice({ label: 'AI 生成任务，请核对内容和时间' })
+        }
         Row({ space: 10 }) {
           TextInput({ text: this.quickText, placeholder: this.useModel ? '明早九点提醒我寄快递' : '想做什么？' })
             .layoutWeight(1).height(52).fontSize(17).fontColor($r('app.color.ink')).defaultFocus(true)
@@ -301,7 +325,7 @@ struct Index {
           Text(this.quickError).fontSize(14).fontColor($r('app.color.danger'))
         }
         Row({ space: 6 }) {
-          if (parseReady(api.user)) {
+          if (canParseTask(api.user)) {
             Toggle({ type: ToggleType.Switch, isOn: this.useModel }).selectedColor($r('app.color.accent'))
               .accessibilityText('智能解析').onChange((value: boolean) => { this.useModel = value })
             Text('智能解析').fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -494,6 +518,8 @@ struct Index {
     Column() {
       if (this.state === 'ready') {
         this.workspace()
+      } else if (this.state === 'privacy') {
+        PrivacyGate({ accept: () => this.consent() })
       } else if (this.state === 'welcome') {
         Welcome({ finish: (route: string) => this.ready(route, route === 'reports' ? 'weekly' : '') })
       } else if (this.state === 'login') {

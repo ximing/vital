@@ -2,7 +2,8 @@ import { api } from '../../core/Api'
 import { Obj, rows, flag, str, num } from '../../core/Json'
 import { guard } from '../../core/Guard'
 import { allowLeave, Segment, ProposalText, Action, Caption, Heading, Feedback, RequestState, strings, stamp, confirmChange } from './Controls'
-import { RhythmProfile, proposalBody, toggleScope } from './Models'
+import { RhythmProfile, executionNotice, memoryGenerated, proposalBody, proposalNotice, toggleScope } from './Models'
+import { AiNotice } from '../AiNotice'
 
 import { KINDS, SCOPES, LABELS } from './Copy'
 
@@ -12,7 +13,9 @@ function labelOf(key: string): string {
 
 function memoryInfo(item: Obj): string {
   const scope = strings(item, 'scope').map((v: string) => SCOPES[v] || v).join('、')
-  return (flag(item, 'manual') ? '手动' : '提炼自 ' + num(item, 'sourceCount') + ' 条活动') + '  ·  ' + scope
+  const source = item['manual'] === true ? '手动' :
+    memoryGenerated(item) ? '提炼自 ' + num(item, 'sourceCount') + ' 条活动' : '来源未记录'
+  return source + '  ·  ' + scope
 }
 
 @Component
@@ -32,6 +35,7 @@ export struct AssistantPanel {
   @State kind: string = ''
   @State scopes: string[] = []
   @State content: string = ''
+  @State private generatedOriginal: string = ''
   @State refreshing: boolean = false
   private scroll: Scroller = new Scroller()
 
@@ -92,6 +96,7 @@ export struct AssistantPanel {
     this.kind = str(item, 'kind', 'preference')
     this.scopes = strings(item, 'scope').length ? strings(item, 'scope') : ['all']
     this.content = str(item, 'content')
+    this.generatedOriginal = memoryGenerated(item) ? this.content : ''
     this.original = this.draftState()
     this.editing = true
     this.scroll.scrollEdge(Edge.Top)
@@ -134,6 +139,9 @@ export struct AssistantPanel {
         Action({ label: KINDS[key], tap: () => { this.kind = key }, active: this.kind === key })
       })
     }
+    if (this.generatedOriginal && this.generatedOriginal === this.content) {
+      AiNotice()
+    }
     TextArea({ text: this.content, placeholder: '希望助手记住什么？' })
       .height(140).fontColor($r('app.color.ink')).backgroundColor($r('app.color.mutedSurface'))
       .maxLength(300).onChange((text: string) => { this.content = text })
@@ -173,6 +181,9 @@ export struct AssistantPanel {
     ForEach(this.memories(false), (item: Obj) => {
       Column({ space: 9 }) {
         Caption({ label: KINDS[str(item, 'kind')] + ' · ' + memoryInfo(item) })
+        if (memoryGenerated(item)) {
+          AiNotice()
+        }
         Text(str(item, 'content')).fontColor($r('app.color.ink')).fontSize(16).lineHeight(24)
         Row() {
           Action({ label: '编辑', tap: () => this.edit(item) })
@@ -187,9 +198,12 @@ export struct AssistantPanel {
   ProfileCard(item: Obj, profile: RhythmProfile) {
     Column({ space: 8 }) {
       Text(profile.title).fontColor($r('app.color.deep')).fontSize(16).fontWeight(FontWeight.Medium)
+      if (memoryGenerated(item)) {
+        AiNotice()
+      }
       Text(profile.text).fontColor($r('app.color.ink')).fontSize(16).lineHeight(24)
       Row({ space: 6 }) {
-        Text('样本 ' + num(item, 'sourceCount') + ' 条 · 生成于 ' + stamp(str(item, 'updatedAt')))
+        Text('样本 ' + num(item, 'sourceCount') + ' 条 · 更新于 ' + stamp(str(item, 'updatedAt')))
           .layoutWeight(1).fontSize(13).fontColor($r('app.color.muted'))
         Action({ label: '删除', tap: () => this.remove(item, true), danger: true })
       }.width('100%')
@@ -208,6 +222,9 @@ export struct AssistantPanel {
         if (str(item, 'targetName')) {
           Text(str(item, 'targetName')).fontColor($r('app.color.deep')).fontSize(16)
             .onClick(() => this.openTarget(item))
+        }
+        if (proposalNotice(item)) {
+          AiNotice({ label: proposalNotice(item) })
         }
         if (proposalBody(item) && proposalBody(item) !== str(item, 'targetName')) {
           ProposalText({ body: proposalBody(item) })
@@ -235,6 +252,9 @@ export struct AssistantPanel {
     ForEach(this.executions, (item: Obj) => {
       Column({ space: 7 }) {
         Heading({ label: labelOf(str(item, 'capability')) + ' · ' + labelOf(str(item, 'status')) })
+        if (executionNotice(item)) {
+          AiNotice({ label: executionNotice(item) })
+        }
         Caption({ label: str(item, 'resultSummary') || str(item, 'reason') || '暂无结果摘要' })
         Caption({
           label: stamp(str(item, 'createdAt')) + '  ' + (typeof item['durationMs'] === 'number' ? num(item, 'durationMs') + ' ms' : '')

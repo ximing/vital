@@ -444,6 +444,14 @@ export struct Providers {
             } else if (this.editing) {
               this.Editor()
             } else {
+              Column({ space: 8 }) {
+                Heading({ label: 'AI 使用说明' })
+                Text('使用 AI 功能时，Vital 会将相关的任务、笔记、记忆等必要内容发送给你选择的模型服务商。')
+                  .fontSize(15).lineHeight('23fp').fontColor($r('app.color.ink'))
+                Text('请勿提供密码、验证码或他人隐私。AI 生成的内容可能有误，采纳前请核对。服务商可能按用量收费。')
+                  .fontSize(15).lineHeight('23fp').fontColor($r('app.color.ink'))
+              }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(18)
+                .backgroundColor($r('app.color.surface'))
               Action({ label: '新增服务商', tap: () => this.edit({}), active: true })
               ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
                 this.ProviderCard(provider)

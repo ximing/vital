@@ -10,6 +10,7 @@ export struct Markdown {
   @Prop @Watch('parse') body: string
   @Prop @Watch('parse') embeds: Obj = {}
   @Prop fontPx: number = 16
+  @Prop copyEnabled: boolean = true
   @State private lines: ReportLine[] = []
   follow: (url: string) => void = () => {}
   reference: (line: ReportLine) => void = () => {}
@@ -49,7 +50,7 @@ export struct Markdown {
         } else if (line.id) {
           this.token(line)
         } else {
-          ReadingBlock({ block: reportBlock(line), fontPx: this.fontPx, follow: this.follow, reference: this.reference })
+          ReadingBlock({ block: reportBlock(line), fontPx: this.fontPx, copyEnabled: this.copyEnabled, follow: this.follow, reference: this.reference })
         }
       }, (line: ReportLine, index: number) => index.toString() + JSON.stringify(line))
     }.width('100%').alignItems(HorizontalAlign.Start)

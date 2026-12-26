@@ -6,6 +6,7 @@ import { FoldGap } from '../core/Workspace'
 
 export default class EntryAbility extends UIAbility {
   private main?: window.Window
+  private observingToken: boolean = false
   private readonly tokenChanged = (token: string): void => { device.tokenUpdated(token) }
   private readonly keyboardChanged = (height: number): void => {
     AppStorage.setOrCreate('vital.keyboard', height > 0)
@@ -33,13 +34,23 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('vital.crease', gap)
   }
 
+  private observeToken(enabled: boolean): void {
+    if (this.observingToken === enabled) return
+    try {
+      if (enabled) pushService.on('tokenUpdate', this, this.tokenChanged)
+      else pushService.off('tokenUpdate', this.tokenChanged)
+      this.observingToken = enabled
+    } catch { /* Retry on the next change in push preference or foreground check. */ }
+  }
+
   onCreate(want: Want): void {
-    try { pushService.on('tokenUpdate', this, this.tokenChanged) } catch {}
+    device.onPushInterest = (enabled: boolean) => this.observeToken(enabled)
     this.receive(want)
   }
 
   onDestroy(): void {
-    try { pushService.off('tokenUpdate', this.tokenChanged) } catch {}
+    device.onPushInterest = () => {}
+    this.observeToken(false)
   }
 
   onNewWant(want: Want): void {

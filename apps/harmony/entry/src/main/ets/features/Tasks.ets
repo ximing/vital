@@ -3,13 +3,14 @@ import { api } from '../core/Api'
 import { guard } from '../core/Guard'
 import { Obj, flag, num, obj, rows, str } from '../core/Json'
 import { Chip, DateField, TaskLine, toggleTask, markTask } from './tasks/Controls'
+import { AiNotice } from './AiNotice'
 import { TaskEditor } from './tasks/Editor'
 import { Schedule } from './tasks/Schedule'
 import { Today } from './tasks/Today'
 import { Lists } from './tasks/Lists'
 import {
   calendarDays, calendarPath, draftDay, quickCreate, listPath, localStamp, newestTasks, openToday, ordered, overdue,
-  parseReady, postponePatch, PRIORITY, shortcutPatch,
+  canParseTask, postponePatch, PRIORITY, shortcutPatch,
   shiftDay, SMART_IDS, SMART_NAMES, taskSections, TaskSection, todayIn, WEEK
 } from './tasks/Model'
 
@@ -305,7 +306,7 @@ export struct Tasks {
   }
 
   private willParse(): boolean {
-    return this.parse && parseReady(api.user) && this.quickStamp === 'preset' && this.quickTags.length === 0
+    return this.parse && canParseTask(api.user, this.quickStamp, this.quickTags)
   }
 
   private async addQuickTag(): Promise<void> {
@@ -650,7 +651,7 @@ export struct Tasks {
       }
       Scroll() {
         Row({ space: 6 }) {
-          if (parseReady(api.user) && this.quickStamp === 'preset' && this.quickTags.length === 0) {
+          if (canParseTask(api.user, this.quickStamp, this.quickTags)) {
             Chip({ label: '智能解析', active: this.parse, tap: () => this.parse = !this.parse })
           }
           ForEach(PRIORITY, (label: string, index: number) => {
@@ -683,7 +684,7 @@ export struct Tasks {
     }
     Row({ space: 6 }) {
       Chip({ label: '⋯', active: this.extra, tap: () => this.extra = !this.extra })
-      TextInput({ text: this.quick, placeholder: this.willParse() ? '输入任务，智能解析' : '添加待办' })
+      TextInput({ text: this.quick, placeholder: this.willParse() ? 'AI 生成任务' : '添加待办' })
         .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).layoutWeight(1)
         .fontSize(16).height(48).maxLength(this.willParse() ? 2000 : Math.max(500, this.quick.length)).enabled(!this.busy).onChange((s: string) => this.quick = s)
         .onSubmit(() => this.create())
@@ -693,6 +694,9 @@ export struct Tasks {
         .backgroundColor($r('app.color.accent')).enabled(!this.busy && this.quick.trim().length > 0)
         .accessibilityText('添加任务').onClick(() => this.create())
     }.width('100%')
+    if (this.willParse() && (this.extra || this.quick.trim().length > 0)) {
+      AiNotice({ label: 'AI 生成任务，请核对内容和时间' })
+    }
   }
 
   build() {

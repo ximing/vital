@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { api, ApiError } from '../../core/Api'
+import { AiNotice } from '../AiNotice'
 import { TaskNotes } from './Notes'
 import { SaveQueue } from './SaveQueue'
 import { guard } from '../../core/Guard'
@@ -593,8 +594,11 @@ export struct TaskEditor {
     }
     if (this.form.status === 'todo' || this.form.status === 'doing') {
       this.caption('智能助手')
+      if (this.form.delegable && this.agentStatus !== 'pending') {
+        AiNotice({ label: 'AI 生成计划，采纳前请核对' })
+      }
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        Chip({ label: '允许代拟计划', active: this.form.delegable, tap: () => this.form.delegable = !this.form.delegable })
+        Chip({ label: '允许 AI 代拟计划', active: this.form.delegable, tap: () => this.form.delegable = !this.form.delegable })
         if (this.form.delegable && this.agentStatus === 'queued') {
           Text('起草中…').fontColor($r('app.color.muted'))
         } else if (this.form.delegable && this.agentStatus !== 'pending') {
@@ -609,8 +613,12 @@ export struct TaskEditor {
       }
       ForEach(this.visibleProposals(), (action: Obj) => {
         Column({ space: 8 }) {
-          Text(str(obj(action, 'payload'), 'draft') || str(action, 'payloadSummary', '建议子任务'))
-            .fontSize(15).fontColor($r('app.color.ink'))
+          AiNotice({ label: str(action, 'actionType') === 'task.decompose' ?
+            'AI 生成子任务，采纳前请核对' : 'AI 生成计划，采纳前请核对' })
+          if (str(obj(action, 'payload'), 'draft') || !rows(obj(action, 'payload'), 'subtasks').length) {
+            Text(str(obj(action, 'payload'), 'draft') || str(action, 'payloadSummary', '建议子任务'))
+              .fontSize(15).fontColor($r('app.color.ink'))
+          }
           ForEach(rows(obj(action, 'payload'), 'subtasks'), (item: Obj) => {
             Text('· ' + str(item, 'title') + (typeof item.estimateMinutes === 'number' ?
               '  ·  ' + item.estimateMinutes + ' 分钟' : '')).fontSize(14).fontColor($r('app.color.muted'))

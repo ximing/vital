@@ -14,6 +14,12 @@ export function parseReady(user: Obj, capability: string = 'task.parse'): boolea
     Array.isArray(p.models) && (p.models as string[]).includes(String(route.model)))
 }
 
+// Keep the visible generation notice and the POST route in sync. Manual dates (including
+// "no date") and tags always bypass natural-language parsing.
+export function canParseTask(user: Obj, stamp: string = 'preset', tags: string[] = []): boolean {
+  return stamp === 'preset' && !tags.length && parseReady(user)
+}
+
 const formats = new Map<string, Intl.DateTimeFormat>()
 
 // Dates in the UI are calendar values in the account's zone, never device-local instants.

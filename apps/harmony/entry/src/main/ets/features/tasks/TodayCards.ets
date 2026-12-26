@@ -1,7 +1,8 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
 import { Obj, num, rows, str } from '../../core/Json'
-import { canUndoThread } from './Briefing'
+import { AiNotice } from '../AiNotice'
+import { canUndoThread, threadNotice } from './Briefing'
 import { Chip } from './Controls'
 import { localStamp, todayIn } from './Model'
 
@@ -160,6 +161,9 @@ export struct ThreadCard {
               $r('app.color.danger') : $r('app.color.accent'))
         }
       }.width('100%')
+      if (threadNotice(this.thread)) {
+        AiNotice({ label: threadNotice(this.thread) })
+      }
       if (str(this.thread, 'agentHeadline')) {
         Text(str(this.thread, 'agentHeadline')).fontSize(14).maxLines(3)
           .fontColor($r('app.color.ink')).textOverflow({ overflow: TextOverflow.Ellipsis })

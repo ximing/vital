@@ -506,6 +506,9 @@ export struct Routines {
       Row({ space: 8 }) {
         Column({ space: 6 }) {
           Heading({ label: str(row, 'name') })
+          if (str(row, 'createdBy') === 'agent') {
+            Caption({ label: '由 AI 创建的习惯' })
+          }
           Caption({ label: titleForHabit(row, this.outcomes) })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (flag(row, 'active')) {

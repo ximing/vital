@@ -5,7 +5,8 @@ import { preferences } from '@kit.ArkData'
 import { http } from '@kit.NetworkKit'
 import { api } from '../../core/Api'
 import { device } from '../../core/Device'
-import { proposalBody } from '../personal/Models'
+import { AiNotice } from '../AiNotice'
+import { proposalBody, proposalNotice } from '../personal/Models'
 import { Obj, obj, rows, flag, num, str } from '../../core/Json'
 import { Chip } from './Controls'
 import {
@@ -391,6 +392,7 @@ export struct Today {
   @Builder
   moduleItem(module: Obj) {
     if (str(module, 'id') === 'note') {
+      AiNotice({ label: 'AI 生成速览，请核对内容' })
       Text(str(module, 'text')).fontSize(16).fontColor($r('app.color.ink'))
     } else if (str(module, 'id') === 'lead') {
       if (this.plan.tally) {
@@ -544,6 +546,9 @@ export struct Today {
       ForEach(this.proposals, (proposal: Obj) => {
         Column({ space: 8 }) {
           Text(str(proposal, 'targetName', '智能建议')).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          if (proposalNotice(proposal)) {
+            AiNotice({ label: proposalNotice(proposal) })
+          }
           Text(proposalBody(proposal)).fontSize(15).lineHeight('23fp').fontColor($r('app.color.ink'))
             .maxLines(this.openedProposal === str(proposal, 'id') ? 5000 : 4)
             .textOverflow({ overflow: TextOverflow.Ellipsis })

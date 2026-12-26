@@ -5,15 +5,20 @@ function clean(item: Obj, key: string): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function proposalPayload(item: Obj): Obj {
+  const raw = item['payload']
+  return raw !== null && typeof raw === 'object' ? raw as Obj : {}
+}
+
 // The caller supplies the title separately, including for a deleted target.
 export function proposalBody(item: Obj): string {
   const action = clean(item, 'actionType')
   const fields: Record<string, string> = {
     'task.draft': 'draft', 'report.generate': 'notes', 'outcome.headline': 'headline',
-    'outcome.suggestion': 'suggestion', 'outcome.create': 'name'
+    'outcome.suggestion': 'suggestion', 'outcome.create': 'name',
+    'errand.summarize': 'summary', 'errand.organize': 'note'
   }
-  const raw = item['payload']
-  const payload: Obj = raw !== null && typeof raw === 'object' ? raw as Obj : {}
+  const payload = proposalPayload(item)
   let body = ''
   if (action === 'task.decompose') {
     const tasks = payload['subtasks']
@@ -26,12 +31,47 @@ export function proposalBody(item: Obj): string {
       }
     }
     body = lines.join('\n')
+  } else if (action === 'habit.adjust') {
+    body = clean(item, 'payloadSummary')
+    if (!body && clean(payload, 'outcomeName')) body = '关联到「' + clean(payload, 'outcomeName') + '」'
   } else if (fields[action]) {
     body = clean(payload, fields[action])
   } else {
     body = clean(payload, 'content') || clean(payload, 'hint') || clean(payload, 'name')
   }
   return body || clean(item, 'payloadSummary')
+}
+
+// The action ledger also contains deterministic reminders, failures and reused results.
+export function proposalNotice(item: Obj): string {
+  const type = clean(item, 'actionType')
+  const body = proposalBody(item)
+  const payload = proposalPayload(item)
+  if (!body || payload['ok'] === false || payload['reused'] === true) return ''
+  if (type === 'habit.adjust') {
+    return clean(payload, 'outcomeName') && body !== clean(payload, 'name') ? 'AI 建议关联，请核对' : ''
+  }
+  if (type === 'errand.summarize' || type === 'errand.organize') {
+    if (payload['ok'] !== true || body === '已按条目归档或打上标签。') return ''
+  } else if (!['task.draft', 'task.decompose', 'report.generate', 'outcome.create', 'outcome.headline',
+    'outcome.suggestion', 'habit.create', 'habit.nudge'].includes(type)) {
+    return ''
+  }
+  if (type === 'habit.nudge' && !clean(payload, 'hint') && !clean(payload, 'content')) return ''
+  return 'AI 生成，请核对内容'
+}
+
+// A missing source flag is not evidence of automatic distillation.
+export function memoryGenerated(item: Obj): boolean {
+  return item['manual'] === false && clean(item, 'content').length > 0
+}
+
+export function executionNotice(item: Obj): string {
+  if (clean(item, 'status') !== 'succeeded' || !clean(item, 'resultSummary')) return ''
+  const capability = clean(item, 'capability')
+  if (capability === 'outcome.refresh') return 'AI 辅助整理，请核对内容'
+  if (capability === 'task.parse') return 'AI 辅助解析，请核对内容'
+  return ''
 }
 
 export function dateAtZone(zone: string, date: Date = new Date()): string {

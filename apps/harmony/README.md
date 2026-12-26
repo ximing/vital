@@ -50,9 +50,29 @@ BUILD_MODE=release bash scripts/build.sh
 node scripts/check-hap.mjs
 ```
 
-产物在 `entry/build/default/outputs/default/`。仓库默认不带签名，未签名 HAP 无法直接装机。在 DevEco 的 Project Structure → Signing Configs 为包名及测试设备配置[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，再选中设备运行。签名信息只在本地维护，提交前检查 `build-profile.json5`，排除证书、口令、描述文件和机器路径。正式分发需要独立发布签名。应用版本来自 `AppScope/app.json5`，`entry/oh-package.json5` 的 1.0.0 是模块包版本。启动和回前台会检查[应用市场更新](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-v5/store-update-V5/)，也可在「我的 → 账号与设备」手动检查。
+产物在 `entry/build/default/outputs/default/`。仓库默认不带签名，未签名 HAP 无法直接装机。在 DevEco 的 Project Structure → Signing Configs 为包名及测试设备配置[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，再选中设备运行。签名信息只在本地维护，提交前检查 `build-profile.json5`，排除证书、口令、描述文件和机器路径。正式分发需要独立发布签名。应用版本来自 `AppScope/app.json5`，`entry/oh-package.json5` 的 1.0.0 是模块包版本。同意隐私政策后，启动和回前台会检查[应用市场更新](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-v5/store-update-V5/)，也可在「我的 → 账号与设备」手动检查。
 
 [调试签名脚本](scripts/sign-debug.sh)使用 `VITAL_DEBUG_KEYS` 指定的私有目录，默认是 `~/.config/vital/harmony/debug`。需提供同名的 `vital-debug.p12`、`vital-debug.pwd`、`vital-debug.cer` 和 `vital-debug.p7b`。密钥别名为 `vital-debug`，密码文件仅一行，密钥库和私钥使用同一口令。目录权限设为 `700`，密钥及口令文件设为 `600`。Profile 必须包含目标设备、包名和 `READ_WHOLE_CALENDAR` 权限。脚本拒绝使用调试证书签署 Release 构建，输出前校验签名、Profile、包名和服务地址。签名包位于 `release/`，不要提交或公开分发。
+
+## 应用市场发布
+
+从 `apps/harmony` 执行。首次构建需要安装上方说明中的 DevEco 工具和 SDK。静态网页与应用内政策共用 [Privacy.ts](entry/src/main/ets/core/Privacy.ts)，发布时同时更新网页与客户端。隐私政策有实质变化时，递增 `PRIVACY_VERSION`，确认生效日期和首次使用提示，重新生成网页。
+
+```sh
+node scripts/privacy-page.mjs
+node scripts/privacy-page.mjs --check
+node --test tests/*.test.mjs
+bash scripts/sign-release.sh --build
+bash scripts/sign-release.sh --verify
+```
+
+[发布脚本](scripts/sign-release.sh)使用 `assembleApp` 构建 App Pack，核验版本、正式域名和设备类型，再对内层 HAP 和外层 APP 分别签名及验签。产物在 `release/market/Vital-<version>-signed.app`。未配置签名时，可对已有的发布构建运行 `bash scripts/sign-release.sh --check`。不要将调试包、签名材料、审核账号或发布产物提交到 Git。
+
+- `VITAL_RELEASE_KEYS` 默认指向 `~/.config/vital/harmony/release`，目录权限为 `700`。`vital-release.p7b` 必须来自 Vital 的应用市场发布 Profile，并包含已获准的日历权限。
+- 默认使用目录内的 `vital-release.cer` 证书链、`vital-release.p12` 和 `vital-release.pwd`。别名为 `vital-release`。口令文件为单行，私钥和密钥库口令一致，两份敏感文件权限为 `600`。
+- 可以使用已关联至该 Profile 的团队发布证书。通过 `VITAL_SIGNER_DIR`、`VITAL_SIGNER_ALIAS` 指定已有签名目录和别名，必要时用 `VITAL_SIGNER_CERT`、`VITAL_SIGNER_PASSFILE` 指定该目录下的证书链和口令文件名。仅引用原目录，Profile 仍从 Vital 专用目录读取。
+- 复核[线上隐私政策](https://vital.aimo.plus/harmony-privacy.html)可匿名访问且与静态文件一致。首次运行先展示离线政策。同意后才会恢复会话、检查市场更新和同步。登录页、账号页均支持查看隐私政策、联系反馈和通过邮件申请注销。
+- 提交前检查最新的设备截图和审核材料。手机使用 9∶16 竖图，平板使用 3∶2 横图。示例数据不得含真实用户信息。模型功能按实际可用范围申报，生成内容需向用户标识。中国大陆还需核对该应用的备案状态、签名特征和备案号展示。
 
 ## 后端与设备能力
 

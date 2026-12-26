@@ -5,7 +5,8 @@ import { allowLeave, Segment, ProposalText, Action, Caption, Heading, InputLine,
 
 import { markTask, toggleTask } from '../tasks/Controls'
 import { LABELS } from './Copy'
-import { proposalBody, threadCandidates, threadTasks } from './Models'
+import { proposalBody, proposalNotice, threadCandidates, threadTasks } from './Models'
+import { AiNotice } from '../AiNotice'
 
 function summary(row: Obj): string {
   return num(row, 'openTaskCount') + ' 个待办 · 近 7 天完成 ' + num(row, 'completedLast7d') +
@@ -236,12 +237,16 @@ export struct Threads {
         Caption({ label: signal(row) + '  ·  ' + summary(row) })
         if (str(row, 'agentState') === 'pending') {
           Caption({ label: '助手正在整理进展…' })
-        } else if (str(row, 'agentHeadline') || (!this.detail && str(row, 'ruleNextStep'))) {
-          Text(str(row, 'agentHeadline') || str(row, 'ruleNextStep')).fontSize(15).lineHeight(23)
+        } else if (str(row, 'agentHeadline').trim()) {
+          AiNotice()
+          Text(str(row, 'agentHeadline')).fontSize(15).lineHeight(23)
+            .fontColor($r('app.color.deep'))
+        } else if (!this.detail && str(row, 'ruleNextStep')) {
+          Text(str(row, 'ruleNextStep')).fontSize(15).lineHeight(23)
             .fontColor($r('app.color.deep'))
         }
         if (str(row, 'lastActivityAt') || str(row, 'createdBy') === 'agent') {
-          Caption({ label: (str(row, 'createdBy') === 'agent' ? '助手创建  ' : '') +
+          Caption({ label: (str(row, 'createdBy') === 'agent' ? '由 AI 创建的线程  ' : '') +
             (str(row, 'lastActivityAt') ? '上次活动 ' + stamp(str(row, 'lastActivityAt')) : '') })
         }
         if (!this.detail && num(row, 'milestoneTotal')) {
@@ -295,8 +300,9 @@ export struct Threads {
     if (str(this.outcome, 'status') === 'closed') {
       Caption({ label: '此线程已归档，重新打开后会回到进行中列表。' })
     }
-    if (str(this.outcome, 'agentSuggestion') && (this.taskRows(false).length || str(this.outcome, 'ruleNextStep'))) {
+    if (str(this.outcome, 'agentSuggestion').trim() && (this.taskRows(false).length || str(this.outcome, 'ruleNextStep'))) {
       Caption({ label: '助手建议  ' + stamp(str(this.outcome, 'agentUpdatedAt')) })
+      AiNotice()
       ProposalText({ body: str(this.outcome, 'agentSuggestion') })
     }
     Heading({ label: str(this.outcome, 'status') === 'closed' ? '最近的下一步' : '下一步' })
@@ -306,8 +312,13 @@ export struct Threads {
           .width('100%').padding(14).backgroundColor($r('app.color.accentSoft')).borderRadius(14)
           .onClick(() => this.go('task', str(task, 'id')))
       })
+    } else if (str(this.outcome, 'ruleNextStep')) {
+      Caption({ label: str(this.outcome, 'ruleNextStep') })
+    } else if (str(this.outcome, 'agentSuggestion').trim()) {
+      AiNotice()
+      ProposalText({ body: str(this.outcome, 'agentSuggestion') })
     } else {
-      Caption({ label: str(this.outcome, 'ruleNextStep') || str(this.outcome, 'agentSuggestion') || '暂无待办，可添加一项任务。' })
+      Caption({ label: '暂无待办，可添加一项任务。' })
     }
     if (this.milestones().length) {
       Heading({ label: this.milestoneSummary() })
@@ -368,6 +379,9 @@ export struct Threads {
       ForEach(rows(this.data, 'agentActions'), (item: Obj) => {
         Column({ space: 6 }) {
           Caption({ label: stamp(str(item, 'createdAt')) + '  ' + (LABELS[str(item, 'feedback')] || '') })
+          if (proposalNotice(item)) {
+            AiNotice({ label: proposalNotice(item) })
+          }
           ProposalText({ body: proposalBody(item) || LABELS[str(item, 'actionType')] || str(item, 'actionType') })
         }.alignItems(HorizontalAlign.Start).padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
       })

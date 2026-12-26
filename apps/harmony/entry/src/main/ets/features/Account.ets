@@ -1,4 +1,5 @@
 import { checkUpdates } from '../core/Store'
+import { PrivacyLinks } from './Privacy'
 import { guard } from '../core/Guard'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { common, bundleManager } from '@kit.AbilityKit'
@@ -354,6 +355,8 @@ export struct Account {
           .onClick(() => { this.run(async () => { device.setMode(theme); this.mode = theme }) })
       })
     }.width('100%').padding(4).borderRadius(26).backgroundColor($r('app.color.mutedSurface'))
+    this.section('隐私与支持')
+    PrivacyLinks({ placement: 'account' })
     this.section('此设备')
     Column() {
       this.settingSwitch('本机推送', this.blocked ? '系统通知权限已关闭，暂时无法收到提醒。' :
