@@ -1,6 +1,6 @@
 import { api, origin } from '../../core/Api'
 import { Obj, str, num, flag, obj, rows, ymd } from '../../core/Json'
-import { DayDraft, HabitDraft, monthStart, monthEnd, habitCalendar, HabitCell, lunarDate } from './Models'
+import { DayDraft, HabitDraft, monthStart, monthEnd, habitActivity, habitCalendar, HabitCell, lunarDate } from './Models'
 import { guard } from '../../core/Guard'
 import { allowLeave, Segment, Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, today, stamp, confirmChange } from './Controls'
 
@@ -75,10 +75,18 @@ export struct Routines {
   @Prop paneWidth: number
   go: (route: string, id: string) => void = () => {}
   @State phase: RequestState = new RequestState()
+  @State calendarPhase: RequestState = new RequestState()
+  @State threadPhase: RequestState = new RequestState()
+  @State energyPhase: RequestState = new RequestState()
+  @State catalogPhase: RequestState = new RequestState()
   @State items: Obj[] = []
+  @State private pendingSwitch: Obj = {}
   @State checks: Obj[] = []
   @State outcomes: Obj[] = []
   @State month: string = ''
+  @State calendarMonth: string = ''
+  private logDate: string = ''
+  private requestId: number = 0
   @State showRecords: boolean = true
   @State filter: string = ''
   @State coverPreview: string = ''
@@ -111,42 +119,71 @@ export struct Routines {
     return this.month || today().slice(0, 7) + '-01'
   }
 
-  private load(): void {
+  private loadCalendar(): Promise<void> {
     const month = this.currentMonth()
-    this.phase.load((): Promise<Obj[]> => {
-      if (this.route === 'habits') {
-        return Promise.all([api.get('/habits'), api.get('/outcomes?status=open'),
-          api.get('/habits/checkins?from=' + month + '&to=' + monthEnd(month))])
-      }
-      const log = api.get('/energy-logs?date=' + today())
-      if (this.route === 'energy') return Promise.all([log])
-      return Promise.all([log, api.get('/days')])
-    }, (data: Obj[]) => {
-      if (this.route === 'habits') {
+    if (month !== this.calendarMonth) this.calendarPhase.resetLoading()
+    return this.calendarPhase.load(() => Promise.all([
+      api.get('/habits/checkins?from=' + month + '&to=' + monthEnd(month))
+    ]), (data: Obj[]) => {
+      this.checks = rows(data[0])
+      this.calendarMonth = month
+    })
+  }
+
+  private loadThreads(): Promise<void> {
+    return this.threadPhase.load(() => Promise.all([api.get('/outcomes?status=open')]), (data: Obj[]) => {
+      this.outcomes = rows(data[0])
+    })
+  }
+
+  private loadEnergy(): Promise<void> {
+    const date = today()
+    if (date !== this.logDate) {
+      this.energyPhase.resetLoading()
+      this.logDate = date
+      this.logs = []
+    }
+    return this.energyPhase.load(() => Promise.all([api.get('/energy-logs?date=' + date)]), (data: Obj[]) => {
+      const order = this.route === 'days' ? 1 : -1
+      this.logs = rows(data[0]).sort((a: Obj, b: Obj) => order * str(a, 'loggedAt').localeCompare(str(b, 'loggedAt')))
+    })
+  }
+
+  private loadCatalog(): Promise<void> {
+    return this.catalogPhase.load(() => Promise.all([api.get('/days/catalog')]), (data: Obj[]) => {
+      this.catalog = rows(data[0])
+    })
+  }
+
+  private load(): void {
+    // Failed secondary reads must not hide days, prevent a tick, or paint unsynced days as missed.
+    const requests: Promise<void>[] = []
+    const request = ++this.requestId
+    if (this.route !== 'energy') {
+      const path = this.route === 'habits' ? '/habits' : '/days'
+      requests.push(this.phase.load(() => Promise.all([api.get(path)]), (data: Obj[]) => {
         this.items = rows(data[0]).sort((a: Obj, b: Obj) =>
           Number(str(b, 'id') === this.entityId) - Number(str(a, 'id') === this.entityId))
-        this.outcomes = rows(data[1])
-        this.checks = rows(data[2])
-      } else {
-        this.logs = rows(data[0]).sort((a: Obj, b: Obj) => str(b, 'loggedAt').localeCompare(str(a, 'loggedAt')))
-        if (this.route === 'days') {
-          const days = rows(data[1])
-          // A notification targets a single day. Put it first, retaining the order of other rows.
-          this.items = days.filter((d: Obj) => str(d, 'id') === this.entityId)
-            .concat(days.filter((d: Obj) => str(d, 'id') !== this.entityId))
-        }
-      }
-    }).finally(() => { this.refreshing = false })
+      }))
+    }
+    if (this.route === 'habits') {
+      requests.push(this.loadThreads())
+      if (this.showRecords) requests.push(this.loadCalendar())
+    } else {
+      requests.push(this.loadEnergy())
+      if (this.showCatalog) requests.push(this.loadCatalog())
+    }
+    Promise.all(requests).finally(() => {
+      if (request === this.requestId) this.refreshing = false
+    })
   }
 
   private shiftMonth(amount: number): void {
     const current = monthStart(today(), 0)
     const next = monthStart(this.currentMonth(), amount)
     if (amount > 0 && next > current) return
-    this.phase.resetLoading()
     this.month = amount === 0 || next === current ? '' : next
-    this.checks = []
-    this.load()
+    this.loadCalendar()
   }
 
   private startEdit(row: Obj): void {
@@ -236,12 +273,11 @@ export struct Routines {
   }
 
   private openCatalog(): void {
-    this.phase.save(async () => {
-      this.catalog = rows(await api.get('/days/catalog'))
-      this.filter = ''
-      this.showCatalog = true
-      this.scroll.scrollEdge(Edge.Top)
-    }, '')
+    this.phase.clear()
+    this.filter = ''
+    this.showCatalog = true
+    this.scroll.scrollEdge(Edge.Top)
+    this.loadCatalog()
   }
 
   private addCatalog(key: string): void {
@@ -268,6 +304,22 @@ export struct Routines {
       this.note = ''
       this.mood = ''
     }, '精力已记录')
+  }
+
+  private changeHabit(row: Obj, enabled: boolean): void {
+    if (flag(row, 'active') === enabled) return
+    const id = str(row, 'id')
+    this.phase.save(async () => {
+      // Bind the native switch to the pending value, then restore the authoritative
+      // row on failure so a second tap immediately retries the failed action.
+      this.pendingSwitch = { id: id, active: enabled }
+      try {
+        await api.patch('/habits/' + id, { active: enabled })
+        this.items = habitActivity(this.items, id, enabled)
+      } finally {
+        this.pendingSwitch = {}
+      }
+    }, enabled ? '已恢复' : '已暂停')
   }
 
   private calendar(row: Obj): HabitCell[] {
@@ -320,6 +372,7 @@ export struct Routines {
     TimeChoice({ label: '开始', value: this.habit.start, write: (s: string) => { this.habit.start = s } })
     TimeChoice({ label: '结束', value: this.habit.end, write: (s: string) => { this.habit.end = s } })
     Caption({ label: '关联线程' })
+    Feedback({ phase: this.threadPhase, retry: () => this.loadThreads() })
     Flex({ wrap: FlexWrap.Wrap }) {
       Action({ label: '不关联', tap: () => { this.habit.outcome = '' }, active: !this.habit.outcome })
       ForEach(this.outcomes, (item: Obj) => {
@@ -469,19 +522,14 @@ export struct Routines {
           }
         }
       }.width('100%')
-      if (this.showRecords) {
+      if (this.showRecords && this.calendarMonth === this.currentMonth()) {
         this.CheckCalendar(row)
       }
       Row({ space: 8 }) {
         Text(flag(row, 'active') ? '已启用' : '已暂停').fontSize(14).fontColor($r('app.color.muted'))
-        Toggle({ type: ToggleType.Switch, isOn: flag(row, 'active') }).selectedColor($r('app.color.accent'))
-          .accessibilityText('启用' + str(row, 'name')).onChange((active: boolean) => {
-            if (active !== flag(row, 'active')) {
-              this.phase.save(async () => {
-                await api.patch('/habits/' + str(row, 'id'), { active: active })
-              }, active ? '已恢复' : '已暂停')
-            }
-          })
+        Toggle({ type: ToggleType.Switch, isOn: str(this.pendingSwitch, 'id') === str(row, 'id') ?
+          flag(this.pendingSwitch, 'active') : flag(row, 'active') }).selectedColor($r('app.color.accent'))
+          .accessibilityText('启用' + str(row, 'name')).onChange((active: boolean) => this.changeHabit(row, active))
         Blank()
         Button('···').accessibilityText('管理' + str(row, 'name')).bindMenu(this.habitMenu(row))
           .width(44).height(44).padding(0).fontSize(21)
@@ -538,9 +586,10 @@ export struct Routines {
   @Builder
   Catalog() {
     Action({ label: '返回日子', tap: () => { this.showCatalog = false; this.phase.clear() } })
+    Feedback({ phase: this.catalogPhase, retry: () => this.loadCatalog() })
     Search({ value: this.filter, placeholder: '搜索节日' }).height(48)
       .onChange((value: string) => { this.filter = value })
-    if (!this.matches().length) {
+    if (!this.catalogPhase.loading && !this.catalogPhase.loadError && !this.matches().length) {
       Caption({ label: '没有找到相关节日' })
     }
     ForEach(this.matches(), (entry: Obj) => {
@@ -588,7 +637,8 @@ export struct Routines {
       Action({ label: '记录精力', tap: () => this.go('energy', '') })
     }
     Heading({ label: '今日精力' })
-    if (!this.logs.length) {
+    Feedback({ phase: this.energyPhase, retry: () => this.loadEnergy() })
+    if (!this.energyPhase.loading && !this.energyPhase.loadError && !this.logs.length) {
       Caption({ label: '今天还没有记录' })
     }
     ForEach(this.logs, (log: Obj) => {
@@ -627,7 +677,10 @@ export struct Routines {
                     Action({ label: '节日库', tap: () => this.openCatalog() })
                   } else if (this.items.length) {
                     Action({ label: this.showRecords ? '收起月历' : '显示月历',
-                      tap: () => { this.showRecords = !this.showRecords } })
+                      tap: () => {
+                        this.showRecords = !this.showRecords
+                        if (this.showRecords) this.loadCalendar()
+                      } })
                   }
                 }
                 if (!this.phase.loading && !this.phase.loadError && !this.items.length) {
@@ -635,6 +688,7 @@ export struct Routines {
                 }
                 if (this.route === 'habits' && this.items.length && this.showRecords) {
                   this.MonthBar()
+                  Feedback({ phase: this.calendarPhase, retry: () => this.loadCalendar() })
                 }
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(this.items, (row: Obj) => {

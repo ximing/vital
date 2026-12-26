@@ -55,20 +55,22 @@ export struct AssistantPanel {
   }
 
   private load(): void {
-    this.phase.load((): Promise<Obj[]> => {
-      if (this.memory) return Promise.all([api.get('/agent/memory')])
-      return Promise.all([api.get('/agent/actions?days=7'), api.get('/agent/executions?days=7'), api.get('/agent/schedule')])
-    }, (result: Obj[]) => {
+    const area = this.area
+    const path = this.memory ? '/agent/memory' : area === '提议' ? '/agent/actions?days=7' :
+      area === '执行记录' ? '/agent/executions?days=7' : '/agent/schedule'
+    this.phase.load(() => Promise.all([api.get(path)]), (result: Obj[]) => {
       if (this.memory) {
         const order = Object.keys(KINDS)
         this.items = rows(result[0]).sort((a: Obj, b: Obj) =>
           order.indexOf(str(a, 'kind')) - order.indexOf(str(b, 'kind')) ||
           str(b, 'updatedAt').localeCompare(str(a, 'updatedAt')))
-      } else {
+      } else if (area === '提议') {
         this.items = rows(result[0]).sort((a: Obj, b: Obj) =>
           Number(str(b, 'feedback') === 'pending') - Number(str(a, 'feedback') === 'pending'))
-        this.executions = rows(result[1])
-        this.schedule = rows(result[2])
+      } else if (area === '执行记录') {
+        this.executions = rows(result[0])
+      } else {
+        this.schedule = rows(result[0])
       }
     }).finally(() => { this.refreshing = false })
   }
@@ -154,7 +156,7 @@ export struct AssistantPanel {
   @Builder
   Memories() {
     Heading({ label: '它眼中的你' })
-    if (!this.memories(true).length && !this.phase.loading) {
+    if (!this.memories(true).length && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '助手会从近期活动中总结你的工作节奏。持续记录约两周后再来看看。' })
     }
     ForEach(this.memories(true), (item: Obj) => {
@@ -165,7 +167,7 @@ export struct AssistantPanel {
       Action({ label: '新建记忆', tap: () => this.edit({}), active: true })
       Action({ label: '提炼记忆', tap: () => this.run('memory.distill') })
     }
-    if (this.memories(false).length === 0 && !this.phase.loading) {
+    if (this.memories(false).length === 0 && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '添加一条偏好或纠正，让助手了解你的习惯。' })
     }
     ForEach(this.memories(false), (item: Obj) => {
@@ -197,7 +199,7 @@ export struct AssistantPanel {
 
   @Builder
   Proposals() {
-    if (!this.items.length && !this.phase.loading) {
+    if (!this.items.length && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '近 7 天没有提议。' })
     }
     ForEach(this.items, (item: Obj) => {
@@ -227,7 +229,7 @@ export struct AssistantPanel {
 
   @Builder
   Runs() {
-    if (!this.executions.length && !this.phase.loading) {
+    if (!this.executions.length && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '近 7 天没有执行记录。' })
     }
     ForEach(this.executions, (item: Obj) => {
@@ -244,7 +246,7 @@ export struct AssistantPanel {
 
   @Builder
   Schedules() {
-    if (this.schedule.length === 0 && !this.phase.loading) {
+    if (this.schedule.length === 0 && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '暂无自动调度' })
     }
     ForEach(this.schedule, (item: Obj) => {
@@ -297,6 +299,9 @@ export struct AssistantPanel {
               Segment({ labels: ['提议', '执行记录', '调度'], selected: this.area, choose: (area: string) => {
                 this.area = area
                 this.phase.clear()
+                this.phase.loadError = ''
+                this.phase.resetLoading()
+                this.load()
               } })
               if (this.area === '提议') {
                 this.Proposals()

@@ -5,7 +5,7 @@ import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, obj, str, num } from '../../core/Json'
 import { notice, Chip, ChoiceStrip, Issue, markChecklist } from './Controls'
-import { draftEmbeds, insertEntity, notesOf, reportRefreshMode, ReportLine, reportPatch, writeNotes } from './Model'
+import { draftEmbeds, insertEntity, mergeReportDraft, notesOf, reportRefreshMode, ReportLine, reportPatch, writeNotes } from './Model'
 import { EditedText, formats, formatSelection, insertPicture, webUrl, weeklyExcerpt } from './Model'
 import { SearchPanel } from './Search'
 import { Review } from './Review'
@@ -75,11 +75,16 @@ export struct ReportEditor {
   }
 
   private adopt(report: Obj): void {
+    const replaced = this.body !== str(report, 'bodyMd')
+    if (replaced) this.cancelInsert()
     this.report = report
     this.embeds = obj(report, 'embeds')
     this.title = str(report, 'title')
     this.body = str(report, 'bodyMd')
     this.notes = notesOf(this.body, str(report, 'type'))
+    // Without a user selection, insertion follows the existing notes. A
+    // metadata-only synchronization must not move a live caret.
+    if (replaced) this.selectionStart = this.selectionEnd = this.textValue().length
     this.notesBase = this.body
     this.conflict = false
     this.saveError = ''
@@ -149,18 +154,15 @@ export struct ReportEditor {
         const submittedTitle = this.title
         const saved = await api.patch(this.path(), patch)
         if (!this.mounted) return false
-        const pinnedTask = submittedBody.includes('[[task:') && !str(this.report, 'bodyMd').includes('[[task:')
+        this.recordChecklist(saved, str(this.report, 'bodyMd'))
         this.report = saved
         this.embeds = this.body === submittedBody ? obj(saved, 'embeds') :
           draftEmbeds(obj(saved, 'embeds'), this.embeds, this.body)
-        if (pinnedTask) markChecklist('pinnedTask')
         if (this.body === submittedBody && this.title === submittedTitle) {
           this.body = str(saved, 'bodyMd')
           this.title = str(saved, 'title')
         }
         this.savedAt = this.clock()
-        if (this.daily()) markChecklist('wroteDaily')
-        if (str(saved, 'type') === 'weekly') markChecklist('openedWeekly')
       }
       return !this.conflict && !this.dirty()
     } catch (err) {
@@ -197,7 +199,7 @@ export struct ReportEditor {
   }
 
   private async canLeave(): Promise<boolean> {
-    if (this.action === '上传图片中…') return false
+    if (this.action === '上传图片中…' || this.action === '合并修改中…') return false
     if (await this.flush()) return true
     return this.confirmDiscard('当前复盘尚未保存。你可以返回编辑器，复制草稿后再离开。')
   }
@@ -212,7 +214,55 @@ export struct ReportEditor {
     }
   }
 
+  private async merge(): Promise<void> {
+    if (this.action || this.saving || !this.conflict) return
+    this.action = '合并修改中…'
+    this.sequence++
+    try {
+      const remote = await api.get(this.path())
+      if (!this.mounted) return
+      const choice = mergeReportDraft(this.report, remote, this.title, this.body)
+      const patch = reportPatch(remote, choice.title, choice.body)
+      if (patch) {
+        const overlap = choice.overwrites.length > 0
+        const explanation = overlap ? '双方都改过' + choice.overwrites.join('和') +
+          '。继续会用本机版本替换远端的' + choice.overwrites.join('和') + '。' :
+          '只应用本机修改的' + choice.changes.join('和') + '，保留远端其他修改。'
+        const answer = await this.getUIContext().getPromptAction().showDialog({
+          title: overlap ? '替换远端冲突内容？' : '合并本机与远端修改？',
+          message: '远端版本 ' + num(remote, 'revision').toString() + ' · ' + str(remote, 'title') + '\n' + explanation,
+          buttons: [{ text: '取消', color: $r('app.color.muted') },
+            { text: overlap ? '确认替换' : '合并并保存', color: overlap ? $r('app.color.danger') : $r('app.color.accent') }]
+        }).catch((): null => null)
+        if (!answer || answer.index !== 1 || !this.mounted) return
+        // PATCH still checks this exact revision. A later edit on another
+        // device leaves the local draft and conflict banner intact.
+        const saved = await api.patch(this.path(), patch)
+        if (!this.mounted) return
+        this.recordChecklist(saved, str(remote, 'bodyMd'))
+        this.adopt(saved)
+      } else {
+        this.adopt(remote)
+      }
+      this.savedAt = this.clock()
+      this.head = null
+    } catch (err) {
+      if (!this.mounted) return
+      this.toast(err instanceof ApiError && err.code === 'REPORT_REVISION_CONFLICT' ?
+        '远端再次更新，草稿已保留，请重新合并' : (err as Error).message)
+    } finally {
+      this.action = ''
+    }
+  }
+
+  private recordChecklist(saved: Obj, prior: string): void {
+    if (str(saved, 'bodyMd').includes('[[task:') && !prior.includes('[[task:')) markChecklist('pinnedTask')
+    if (str(saved, 'type') === 'daily') markChecklist('wroteDaily')
+    if (str(saved, 'type') === 'weekly') markChecklist('openedWeekly')
+  }
+
   private async reload(): Promise<void> {
+    if (this.action || this.saving) return
     if (!await this.confirmDiscard('将载入远端版本。建议先复制当前草稿。')) return
     this.action = '重新载入中…'
     try {
@@ -266,6 +316,14 @@ export struct ReportEditor {
     }
   }
 
+  private cancelInsert(): void {
+    // A search or link editor keeps an offset pair into one exact document.
+    // A remote refresh or typing over that selection invalidates those offsets.
+    this.insert = ''
+    this.showLink = false
+    this.href = ''
+  }
+
   private toggleInsert(kind: string): void {
     if (!this.insert) {
       this.insertStart = this.selectionStart
@@ -276,6 +334,7 @@ export struct ReportEditor {
   }
 
   private choose(kind: string, id: string, row: Obj): void {
+    if (this.insert !== kind || this.action) return
     this.insert = ''
     const token = '[[' + kind + ':' + id + ']]'
     if (this.body.includes(token)) {
@@ -298,9 +357,10 @@ export struct ReportEditor {
   }
 
   private switchMode(next: number): void {
-    this.insert = ''
+    if (this.mode === next) return
+    this.cancelInsert()
+    if (next === 2) this.getUIContext().getFocusController().clearFocus()
     this.mode = next
-    this.showLink = false
     this.notesBase = this.body
     this.selectionStart = this.selectionEnd = this.textValue().length
   }
@@ -310,11 +370,14 @@ export struct ReportEditor {
   }
 
   private onSelection(start: number, end: number): void {
+    if (start < 0 || end < 0) return
     this.selectionStart = start
     this.selectionEnd = end
   }
 
   private onText(value: string): void {
+    if (value === this.textValue()) return
+    if (this.insert || this.showLink) this.cancelInsert()
     if (this.mode === 0) {
       this.notes = value
       this.body = writeNotes(this.notesBase, str(this.report, 'type'), value)
@@ -330,7 +393,7 @@ export struct ReportEditor {
     this.onText(next.value)
     this.onSelection(next.start, next.end)
     setTimeout(() => {
-      if (!this.mounted || mode !== this.mode) return
+      if (!this.mounted || mode !== this.mode || next.value !== this.textValue()) return
       const controller = this.mode === 0 ? this.notesController : this.bodyController
       controller.setTextSelection(next.start, next.end)
     }, 30)
@@ -338,7 +401,7 @@ export struct ReportEditor {
 
   private formatText(index: number): void {
     if (index === 9 && !this.showLink) {
-      this.insert = ''
+      this.cancelInsert()
       this.insertStart = this.selectionStart
       this.insertEnd = this.selectionEnd
       this.showLink = true
@@ -355,7 +418,14 @@ export struct ReportEditor {
     if (this.action || this.saving || this.conflict) return
     const start = this.selectionStart
     const end = this.selectionEnd
+    const mode = this.mode
+    const before = this.textValue()
     if (!await this.flush() || !this.mounted || this.action) return
+    if (mode !== this.mode || before !== this.textValue()) {
+      this.toast('正文已修改，请重新选择图片插入位置')
+      return
+    }
+    this.cancelInsert()
     this.sequence++
     this.action = '上传图片中…'
     try {
@@ -411,12 +481,13 @@ export struct ReportEditor {
   private status() {
     if (this.conflict) {
       Column({ space: 8 }) {
-        Text('其他设备已更新此复盘。自动保存已暂停，当前草稿仍在。')
+        Text(this.action || '其他设备已更新此复盘。自动保存已暂停，当前草稿仍在。')
           .fontSize(14).fontColor($r('app.color.danger'))
         Row({ space: 8 }) {
           Chip({ label: '复制草稿', action: () => this.copyDraft() })
           Chip({ label: '载入远端', action: () => this.reload() })
-        }
+          Chip({ label: '合并', active: true, action: () => this.merge() })
+        }.enabled(!this.action)
       }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
     } else if (this.saveError) {
       Issue({ message: this.saveError, retry: () => this.flush() })
@@ -522,14 +593,15 @@ export struct ReportEditor {
           }.width('100%').alignItems(HorizontalAlign.Start)
         }.width('100%').layoutWeight(1).align(Alignment.Top)
         this.status()
-        Row({ space: 8 }) {
-          Chip({ label: '填充', action: () => this.run(false) })
-          if (this.daily()) {
-            Chip({ label: '生成记录', action: () => this.run(true) })
-          }
-          Chip({ label: '保存', active: true, action: () => this.flush() })
-        }.width('100%').justifyContent(FlexAlign.End).enabled(!this.action && !this.saving && !this.conflict)
-          .padding({ top: 2 })
+        if (!this.conflict) {
+          Row({ space: 8 }) {
+            Chip({ label: '填充', disabled: !!this.action || this.saving, action: () => this.run(false) })
+            if (this.daily()) {
+              Chip({ label: '生成记录', disabled: !!this.action || this.saving, action: () => this.run(true) })
+            }
+            Chip({ label: '保存', active: true, disabled: !!this.action || this.saving, action: () => this.flush() })
+          }.width('100%').justifyContent(FlexAlign.End).padding({ top: 2 })
+        }
       } else if (!this.error) {
         LoadingProgress().height(34).width(34).color($r('app.color.accent'))
       }

@@ -1,0 +1,24 @@
+# Optional HarmonyOS Push Kit V3 configuration.
+# Install alongside the production Compose file as docker-compose.override.yml.
+# The account JSON is supplied by the operator, outside the source checkout.
+x-harmony-push: &harmony-push
+  type: bind
+  source: ./secrets/vital-harmony-push.json
+  target: /run/secrets/vital-harmony-push.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-harmony-env: &harmony-env
+  HARMONY_PUSH_ACCOUNT_FILE: /run/secrets/vital-harmony-push.json
+  HARMONY_PUSH_PROJECT_ID: '101653523865158006'
+
+services:
+  server:
+    environment: *harmony-env
+    volumes:
+      - *harmony-push
+  worker:
+    environment: *harmony-env
+    volumes:
+      - *harmony-push

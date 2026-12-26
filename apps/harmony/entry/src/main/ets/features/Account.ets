@@ -7,6 +7,8 @@ import { device } from '../core/Device'
 import { Obj, str, flag, obj } from '../core/Json'
 import { qrTicket, titles } from '../core/Workspace'
 import { checklist, labels } from './Welcome'
+import { CalendarStatus, confirmWebLogin } from './AccountFlow'
+import { CalendarImport } from './personal/CalendarImport'
 
 const destinations = ['threads', 'habits', 'days', 'energy', 'activity', 'memory', 'settings']
 const icons: Resource[] = [$r('sys.symbol.flag'), $r('sys.symbol.checkmark_circle'), $r('sys.symbol.calendar'),
@@ -27,12 +29,21 @@ export struct Account {
   @State private busy: boolean = false
   @State private version: string = ''
   @State private mode: string = 'system'
-  @State private calendar: boolean = false
+  @State private calendar: CalendarStatus = new CalendarStatus()
   @State private notices: boolean = false
+  @State private blocked: boolean = false
+  private checkedNotices: number = 0
+  private triedNotices: boolean = false
   @State private calendarInfo: string = ''
+  private calendarCheck: number = 0
+  private supportsCalendarSync: boolean = false
+  private calendarAttempted: boolean = false
+  private active: boolean = false
   private originalName: string = ''
 
   aboutToAppear(): void {
+    this.active = true
+    this.supportsCalendarSync = this.route === 'account' && device.calendarAvailable()
     this.update()
     this.name = str(api.user, 'displayName')
     this.originalName = this.name
@@ -41,14 +52,21 @@ export struct Account {
       this.version = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName
     } catch {}
     this.mode = device.mode()
-    this.calendar = device.enabled('calendar')
     this.notices = device.enabled('notifications')
-    if (this.route === 'account') device.onCalendar = (s: string) => { this.calendarInfo = s }
+    if (this.supportsCalendarSync) {
+      device.onCalendar = (s: string) => {
+        this.calendarInfo = s
+        this.checkCalendar()
+      }
+    }
   }
 
   aboutToDisappear(): void {
+    this.active = false
+    this.calendarCheck++
+    this.checkedNotices++
     if (this.route === 'account') {
-      device.onCalendar = () => {}
+      if (this.supportsCalendarSync) device.onCalendar = () => {}
       guard.clear('account', '')
     }
   }
@@ -56,6 +74,16 @@ export struct Account {
   private update(): void {
     if (str(this.profile, 'avatarUrl') !== str(api.user, 'avatarUrl')) this.failed = false
     this.profile = api.user
+    if (this.supportsCalendarSync) this.checkCalendar()
+    if (this.route === 'account') this.readNotifications()
+  }
+
+  private async checkCalendar(): Promise<void> {
+    const request = ++this.calendarCheck
+    const granted = await device.calendarGranted().catch(() => false)
+    if (request !== this.calendarCheck || !this.active) return
+    this.calendar = new CalendarStatus(device.enabled('calendar'), granted, this.calendarAttempted)
+    if (this.calendar.blocked) this.calendarInfo = ''
   }
 
   private async run(work: () => Promise<void>): Promise<void> {
@@ -98,16 +126,37 @@ export struct Account {
     this.message = '昵称已保存'
   }
 
-  private async switchSetting(calendar: boolean, enabled: boolean): Promise<void> {
-    if (this.busy) return
-    if (calendar) this.calendar = enabled
-    else this.notices = enabled
+  private async changeCalendar(enabled: boolean, recover: boolean = false): Promise<void> {
+    if (this.busy || !this.supportsCalendarSync) return
+    const owner = str(api.user, 'id')
+    this.calendarCheck++
+    this.calendarAttempted = enabled
+    this.calendarInfo = ''
+    if (!recover) this.calendar = new CalendarStatus(enabled, true)
     await this.run(async () => {
-      if (calendar) await device.useCalendar(enabled)
-      else await device.notifications(enabled)
+      if (recover && !(await device.requestCalendarSettings())) return
+      if (!this.active || owner !== str(api.user, 'id')) return
+      await device.useCalendar(enabled)
     })
-    this.calendar = device.enabled('calendar')
+    await this.checkCalendar()
+  }
+
+  private async readNotifications(): Promise<void> {
+    const serial = ++this.checkedNotices
+    const allowed = await device.notificationsAllowed().catch(() => false)
+    if (!this.active || serial !== this.checkedNotices) return
+    const preferred = device.enabled('notifications')
+    if (!this.busy) this.notices = preferred
+    this.blocked = !allowed && (preferred || this.triedNotices)
+  }
+
+  private async changeNotifications(enabled: boolean): Promise<void> {
+    if (this.busy) return
+    this.triedNotices = enabled
+    this.notices = enabled
+    await this.run(() => device.notifications(enabled))
     this.notices = device.enabled('notifications')
+    await this.readNotifications()
   }
 
   private async checkUpdate(): Promise<void> {
@@ -126,29 +175,40 @@ export struct Account {
     if (str(api.user, 'id') !== owner) return
     const ticket = qrTicket(result.originalValue)
     if (!ticket) throw new Error('这不是 Vital 登录二维码')
-    const status = str(await api.post('/auth/qr/scan', ticket), 'status')
-    if (status === 'confirmed') {
-      this.message = '已确认网页登录'
-      return
-    }
-    if (status !== 'scanned') throw new Error('二维码已失效')
-    const accepted = await new Promise<boolean>((resolve) => {
+    this.message = await confirmWebLogin(
+      async (path: string) => str(await api.post(path, ticket), 'status'),
+      (step: string) => this.askLogin(step),
+      () => this.active && str(api.user, 'id') === owner)
+  }
+
+  private askLogin(step: string): Promise<boolean> {
+    const scanning = step === 'scan'
+    const retry = step === 'confirm'
+    const detail = '确认后，这台电脑将使用 ' + str(this.profile, 'email') + ' 登录。请确保二维码来自自己的电脑。'
+    return new Promise<boolean>((resolve) => {
       this.getUIContext().showAlertDialog({
-        title: '登录网页版？', message: '确认后，这台电脑将使用 ' + str(this.profile, 'email') + ' 登录。请确保二维码来自自己的电脑。',
+        title: scanning ? '未能连接扫码服务' : retry ? '尚未收到登录结果' : '登录网页版？',
+        message: scanning ? '网络恢复后可以重试本次扫码。' :
+          (retry ? '请先查看网页，若尚未登录可重试确认。' : '') + detail,
         primaryButton: { value: '取消', action: () => resolve(false) },
-        secondaryButton: { value: '确认登录', action: () => resolve(true) }, cancel: () => resolve(false)
+        secondaryButton: { value: scanning ? '重试' : retry ? '重试确认' : '确认登录', action: () => resolve(true) },
+        cancel: () => resolve(false)
       })
     })
-    if (str(api.user, 'id') !== owner) return
-    await api.post(accepted ? '/auth/qr/confirm' : '/auth/qr/cancel', ticket)
-    this.message = accepted ? '已确认网页登录' : '已取消登录'
   }
 
   private logout(): void {
+    const owner = str(api.user, 'id')
     this.getUIContext().showAlertDialog({
       title: '退出 Vital？', message: '本机登录信息将被清除。',
       primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '退出', action: () => { this.run(async () => { await api.logout() }) } }
+      secondaryButton: { value: '退出', action: () => {
+        this.run(async () => {
+          if (!this.active || owner !== str(api.user, 'id')) return
+          await device.detachNotifications()
+          if (owner === str(api.user, 'id')) await api.logout()
+        })
+      } }
     })
   }
 
@@ -239,10 +299,38 @@ export struct Account {
         Text(label).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
         Text(desc).fontSize(13).lineHeight(20).fontColor($r('app.color.muted'))
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Toggle({ type: ToggleType.Switch, isOn: calendar ? this.calendar : this.notices })
+      Toggle({ type: ToggleType.Switch, isOn: calendar ? this.calendar.active : this.notices })
         .selectedColor($r('app.color.accent')).accessibilityText(label)
-        .onChange((value: boolean) => { this.switchSetting(calendar, value) })
+        .onChange((value: boolean) => {
+          if (calendar) this.changeCalendar(value)
+          else this.changeNotifications(value)
+        })
     }.width('100%').padding(16).constraintSize({ minHeight: 64 })
+  }
+
+  @Builder
+  calendarSettings() {
+    if (this.supportsCalendarSync) {
+      this.settingSwitch('同步系统日历', '前台每 30 秒读取未来八天的日程标题和时间，同步为待办。关闭后保留已有任务。', true)
+      if (this.calendar.blocked) {
+        Column({ space: 8 }) {
+          Text(this.calendar.paused ? '日历权限已关闭，同步已暂停。恢复权限后将继续同步。' : '需要日历读取权限才能开始同步。')
+            .fontSize(14).lineHeight(21).fontColor($r('app.color.muted')).width('100%')
+          Button('授权并同步日历').width('100%').height(46).fontColor($r('app.color.deep'))
+            .backgroundColor($r('app.color.accentSoft')).onClick(() => { this.changeCalendar(true, true) })
+          if (this.calendar.paused) {
+            Button('停止日历同步').width('100%').height(46).fontColor($r('app.color.ink'))
+              .backgroundColor($r('app.color.mutedSurface')).onClick(() => { this.changeCalendar(false) })
+          }
+        }.width('100%').padding({ left: 16, right: 16, bottom: 12 })
+      } else if (this.calendarInfo) {
+        Text(this.calendarInfo).fontSize(13).fontColor($r('app.color.deep')).width('100%')
+          .padding({ left: 16, right: 16, bottom: 12 })
+      }
+    }
+    Column() {
+      CalendarImport()
+    }.width('100%').padding(16)
   }
 
   @Builder
@@ -268,13 +356,15 @@ export struct Account {
     }.width('100%').padding(4).borderRadius(26).backgroundColor($r('app.color.mutedSurface'))
     this.section('此设备')
     Column() {
-      this.settingSwitch('同步系统日历', '前台每 30 秒读取未来八天的日程标题和时间，同步为待办。关闭后保留已有任务。', true)
-      if (this.calendarInfo) {
-        Text(this.calendarInfo).fontSize(13).fontColor($r('app.color.deep')).width('100%')
-          .padding({ left: 16, right: 16, bottom: 12 })
+      this.settingSwitch('本机推送', this.blocked ? '系统通知权限已关闭，暂时无法收到提醒。' :
+        '允许接收任务与日子提醒。桌面角标显示今天的待办数量。', false)
+      if (this.blocked) {
+        Button('管理系统通知').height(46).fontColor($r('app.color.deep'))
+          .backgroundColor($r('app.color.accentSoft')).margin({ bottom: 14 })
+          .onClick(() => { this.run(() => device.openNotificationSettings()) })
       }
       Divider().color($r('app.color.line')).width('90%')
-      this.settingSwitch('本机推送', '允许接收任务与日子提醒。桌面角标显示今天的待办数量。', false)
+      this.calendarSettings()
     }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(20)
     this.section('关于 Vital')
     Row({ space: 12 }) {

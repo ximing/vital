@@ -1,11 +1,15 @@
+import { LengthMetrics } from '@kit.ArkUI'
+import { ReportImage } from './ReportImage'
 import { Obj, str, num, obj, rows } from '../../core/Json'
-import { mediaUrl, webUrl, plainText, markedText, MarkedText, ReportLine } from './Model'
+import { articleAssetId, articleSpan, mediaUrl, webUrl, plainText, markedText, MarkedText, ReportLine } from './Model'
 
 export class Block {
   kind: string
   parts: MarkedText[] = []
   url: string = ''
   label: string = ''
+  attachmentId: string = ''
+  imageRatio: number = 0
   indent: number = 0
   quote: boolean = false
   level: number = 0
@@ -92,21 +96,16 @@ function flatten(blocks: Obj[], assets: Obj[], target: Block[], depth: number, q
       block.level = num(attrs, 'level', 1)
       if (kind === 'image' || kind === 'video') {
         block.url = mediaUrl(str(attrs, 'src'), assets)
+        block.attachmentId = articleAssetId(str(attrs, 'src'), assets)
+        if (num(attrs, 'width') > 0 && num(attrs, 'height') > 0) {
+          block.imageRatio = num(attrs, 'width') / num(attrs, 'height')
+        }
         block.label = str(attrs, 'alt', kind === 'video' ? '播放视频' : '图片')
       } else {
         if (prefix) block.parts.push(plainText(prefix))
         for (const inline of content) {
-          const run = plainText(str(inline, 'type') === 'hardBreak' ? '\n' : str(inline, 'text'))
-          for (const mark of rows(inline, 'marks')) {
-            const type = str(mark, 'type')
-            if (type === 'link') run.link = webUrl(str(obj(mark, 'attrs'), 'href'))
-            if (type === 'bold') run.bold = true
-            if (type === 'italic') run.italic = true
-            if (type === 'strike') run.strike = true
-            if (type === 'code') run.code = true
-            if (type === 'underline') run.underline = true
-          }
-          block.parts.push(run)
+          const text = str(inline, 'type') === 'hardBreak' ? '\n' : str(inline, 'text')
+          block.parts.push(articleSpan(text, rows(inline, 'marks')))
         }
       }
       target.push(block)
@@ -129,11 +128,13 @@ export class ReaderSource implements IDataSource {
       if (!mime.startsWith('video/') && !mime.startsWith('audio/') && mime !== 'application/pdf') continue
       const file = new Block('file')
       file.url = webUrl(str(asset, 'url'))
+      file.attachmentId = str(asset, 'attachmentId')
       file.label = str(asset, 'originalSrc').split('/').pop() || mime
       blocks.push(file)
     }
+    const fileCount = blocks.length
     flatten(rows(obj(item, 'contentJson'), 'content'), assets, blocks, 0, false, '')
-    if (blocks.length === 0) {
+    if (blocks.length === fileCount && (!fileCount || str(item, 'extractedText') || str(item, 'excerpt'))) {
       const text = new Block('paragraph')
       text.parts.push(plainText(str(item, 'extractedText') || str(item, 'excerpt') || '这篇内容没有正文。'))
       blocks.push(text)
@@ -170,7 +171,7 @@ export struct ReadingBlock {
   @Prop fontPx: number
   follow: (url: string) => void = () => {}
   reference: (line: ReportLine) => void = () => {}
-  @State private failed: boolean = false
+  openFile: (url: string, id: string) => void = () => {}
   @State private tableWidth: number = 0
 
   // Keep columns aligned while the pane is resized, with horizontal scroll
@@ -184,6 +185,17 @@ export struct ReadingBlock {
     return 72 + (widths[index] - 72) * (this.tableWidth - floor) / (ideal - floor)
   }
 
+  private textSize(run: MarkedText): number {
+    const base = this.block.kind === 'heading' ? this.fontPx + Math.max(1, 9 - this.block.level * 2) :
+      this.block.kind === 'table' || this.block.kind === 'codeBlock' ? this.fontPx - 1 : this.fontPx
+    return run.script ? Math.max(10, Math.round(base * 0.7)) : base
+  }
+
+  private shift(run: MarkedText): LengthMetrics {
+    return LengthMetrics.fp(run.script === 'superscript' ? this.fontPx * 0.34 :
+      run.script === 'subscript' ? -this.fontPx * 0.15 : 0)
+  }
+
   @Builder
   private words(parts: MarkedText[], header: boolean, alignment: string) {
     Text() {
@@ -193,11 +205,16 @@ export struct ReadingBlock {
             .decoration({ type: run.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline })
             .onClick(() => { if (run.reference) this.reference(run.reference) })
         } else if (run.link) {
-          Span(run.text).fontColor($r('app.color.accent')).fontWeight(header || run.bold ? FontWeight.Bold : FontWeight.Normal)
+          Span(run.text).fontColor($r('app.color.accent'))
+            .fontWeight(header || run.bold || this.block.kind === 'heading' ? FontWeight.Bold : FontWeight.Normal)
+            .fontSize(this.textSize(run)).baselineOffset(this.shift(run))
+            .textBackgroundStyle({ color: run.highlight ? $r('app.color.accentSoft') : Color.Transparent, radius: 3 })
+            .fontFamily(run.code || this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
             .fontStyle(run.italic ? FontStyle.Italic : FontStyle.Normal).decoration({ type: run.strike ? TextDecorationType.LineThrough : TextDecorationType.Underline })
             .onClick(() => this.follow(run.link))
         } else {
-          Span(run.text)
+          Span(run.text).fontSize(this.textSize(run)).baselineOffset(this.shift(run))
+            .textBackgroundStyle({ color: run.highlight ? $r('app.color.accentSoft') : Color.Transparent, radius: 3 })
             .fontWeight(header || run.bold || this.block.kind === 'heading' ? FontWeight.Bold : FontWeight.Normal)
             .fontStyle(run.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontFamily(run.code || this.block.kind === 'codeBlock' ? 'monospace' : 'sans-serif')
@@ -243,15 +260,15 @@ export struct ReadingBlock {
       if (this.block.kind === 'horizontalRule') {
         Divider().color($r('app.color.line'))
       } else if (this.block.kind === 'image') {
-        if (!this.block.url || this.failed) {
-          Text('图片不可用 · ' + this.block.label).fontSize(14).fontColor($r('app.color.muted'))
+        if (this.block.attachmentId || this.block.url) {
+          ReportImage({ imageId: this.block.attachmentId || this.block.url, initialUrl: this.block.url,
+            initialRatio: this.block.imageRatio, label: this.block.label })
         } else {
-          Image(this.block.url).width('100%').autoResize(true).objectFit(ImageFit.Contain).borderRadius(10)
-            .accessibilityText(this.block.label).onError(() => { this.failed = true })
+          Text('图片不可用 · ' + this.block.label).fontSize(14).fontColor($r('app.color.muted'))
         }
       } else if (this.block.kind === 'video' || this.block.kind === 'file') {
-        Text(this.block.label + (this.block.url ? '  ↗' : '（附件不可用）')).fontSize(16).fontColor($r('app.color.accent'))
-          .constraintSize({ minHeight: 44 }).padding(10).onClick(() => this.follow(this.block.url))
+        Text(this.block.label + (this.block.url || this.block.attachmentId ? '  ↗' : '（附件不可用）')).fontSize(16).fontColor($r('app.color.accent'))
+          .constraintSize({ minHeight: 44 }).padding(10).onClick(() => this.openFile(this.block.url, this.block.attachmentId))
       } else if (this.block.kind === 'table') {
         this.table()
       } else if (this.block.kind === 'codeBlock') {

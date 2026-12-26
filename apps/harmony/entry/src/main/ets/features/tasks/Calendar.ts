@@ -36,6 +36,37 @@ export function firstColumn(selected: number, count: number): number {
   return Math.max(0, Math.min(7 - count, selected - Math.floor(count / 2)))
 }
 
+// A drag can leave the window, but it cannot move an event into an invisible
+// weekday. A partially visible column is still a valid drop target.
+export function weekdayShift(index: number, dx: number, width: number, scrollX: number, visible: number): number {
+  if (index < 0 || index > 6 || width <= 0 || visible < 2) return 0
+  const first = Math.max(0, Math.floor(scrollX / width + 0.001))
+  const last = Math.min(6, Math.ceil(scrollX / width - 0.001) + visible - 1)
+  if (index < first || index > last) return 0
+  return Math.min(last, Math.max(first, index + Math.round(dx / width))) - index
+}
+
+// Moving a 09:07 event preserves :07. An edge instead lands on a quarter-hour,
+// limiting the edited end against the real interval, not its minimum visual height.
+export function dragMinutes(block: Block, distance: number, edge: string, first: boolean, last: boolean): number {
+  if (edge === 'start') {
+    if (!first) return 0
+    const latest = last ? Math.floor((block.until - 15) / 15) * 15 : 1425
+    if (latest < 0) return 0
+    const target = Math.round((block.start + distance) / 15) * 15
+    return Math.max(0, Math.min(target, latest)) - block.start
+  }
+  if (edge === 'end') {
+    if (!last) return 0
+    const earliest = first ? Math.ceil((block.start + 15) / 15) * 15 : 15
+    if (earliest > 1440) return 0
+    const target = Math.round((block.until + distance) / 15) * 15
+    return Math.min(1440, Math.max(target, earliest)) - block.until
+  }
+  const start = Math.floor(block.start / 15)
+  return Math.max(-start, Math.min(95 - start, Math.round(distance / 15))) * 15
+}
+
 // Translate a long press into a cell in the same visible week or month. Clamp each
 // axis separately so dragging past Sunday never jumps into the following row.
 export function dragDay(index: number, width: number, dx: number, dy: number,

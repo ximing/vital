@@ -10,6 +10,11 @@ export const DEVICE_CALENDAR_SYNC_POLL_MS = 30_000;
 export const DEVICE_CALENDAR_SOURCES = ['mac', 'ios', 'android', 'harmony'] as const;
 export type DeviceCalendarSource = (typeof DEVICE_CALENDAR_SOURCES)[number];
 
+function calendarKeyPrefix(source: DeviceCalendarSource, installationId?: string): string | null {
+  if (source !== 'harmony') return `${source}:`;
+  return installationId ? `harmony:${installationId}:` : null;
+}
+
 const isoInstant = z.string().refine((value) => !Number.isNaN(Date.parse(value)), 'instant');
 
 export const deviceCalendarEventSchema = z.object({
@@ -36,10 +41,11 @@ export const deviceCalendarSyncSchema = z
     if (!(end > start) || end - start > 14 * 24 * 60 * 60 * 1000) {
       ctx.addIssue({ code: 'custom', message: 'window', path: ['windowEnd'] });
     }
-    if (value.source === 'harmony' && !value.installationId) {
+    const prefix = calendarKeyPrefix(value.source, value.installationId);
+    if (!prefix) {
       ctx.addIssue({ code: 'custom', message: 'installation', path: ['installationId'] });
+      return;
     }
-    const prefix = value.source === 'harmony' ? `harmony:${value.installationId}:` : `${value.source}:`;
     for (const [index, event] of value.events.entries()) {
       if (!event.key.startsWith(prefix)) {
         ctx.addIssue({ code: 'custom', message: 'key', path: ['events', index, 'key'] });
@@ -185,7 +191,8 @@ export function planDeviceCalendarSync(
 ): CalendarSyncPlan {
   const windowStart = new Date(input.windowStart).getTime();
   const windowEnd = new Date(input.windowEnd).getTime();
-  const prefix = input.source === 'harmony' ? `harmony:${input.installationId}:` : `${input.source}:`;
+  const prefix = calendarKeyPrefix(input.source, input.installationId);
+  if (!prefix) return { create: [], update: [], remove: [] };
   const seen = new Set<string>();
   const events: DeviceCalendarEvent[] = [];
   for (const event of input.events) {

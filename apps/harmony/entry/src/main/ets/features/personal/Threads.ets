@@ -3,6 +3,7 @@ import { Obj, str, num, flag, obj, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
 import { allowLeave, Segment, ProposalText, Action, Caption, Heading, InputLine, Feedback, RequestState, confirmChange, stamp } from './Controls'
 
+import { markTask, toggleTask } from '../tasks/Controls'
 import { LABELS } from './Copy'
 import { proposalBody, threadCandidates, threadTasks } from './Models'
 
@@ -90,6 +91,10 @@ export struct Threads {
     this.phase.save(async () => {
       const name = this.title.trim()
       if (!name) throw new Error('请填写线程名称')
+      if (this.renameId && name === this.initialTitle) {
+        this.editing = false
+        return
+      }
       if (this.renameId) await api.patch('/outcomes/' + this.renameId, { name: name })
       else await api.post('/outcomes', { name: name })
       this.editing = false
@@ -99,13 +104,7 @@ export struct Threads {
   }
 
   private toggleTask(task: Obj): void {
-    this.phase.save(async () => {
-      const path = '/tasks/' + str(task, 'id')
-      const completion = str(task, 'completionId')
-      if (str(task, 'status') !== 'done') await api.post(path + '/complete', {})
-      else if (completion) await api.post(path + '/uncomplete', { completionId: completion })
-      else await api.patch(path, { status: 'todo' })
-    })
+    this.phase.save(async () => { await toggleTask(task) }, str(task, 'status') === 'done' ? '已重新打开' : '已完成')
   }
 
   private createTask(): void {
@@ -121,6 +120,7 @@ export struct Threads {
       if (!list) throw new Error('未找到默认清单')
       await api.post('/tasks', { title: title, listId: list, outcomeId: this.entity })
       this.taskTitle = ''
+      markTask('createdTask')
     })
   }
 
@@ -157,7 +157,8 @@ export struct Threads {
   }
 
   private filterMaterials(): Obj[] {
-    return this.candidates.filter((item: Obj) => [str(item, 'title'), str(item, 'siteName'), str(item, 'excerpt')]
+    return threadCandidates(this.candidates, rows(this.data, 'materials'), this.entity)
+      .filter((item: Obj) => [str(item, 'title'), str(item, 'siteName'), str(item, 'excerpt')]
       .join(' ').toLowerCase().includes(this.query.trim().toLowerCase()))
   }
 
@@ -194,6 +195,10 @@ export struct Threads {
         Action({
           label: '撤销创建',
           tap: () => {
+            if (Date.parse(str(row, 'undoUntil')) <= Date.now()) {
+              this.phase.error = '已超过撤销时限'
+              return
+            }
             if (this.detail && (this.editing || this.taskTitle)) {
               this.phase.error = '请先保存或取消当前编辑'
               return

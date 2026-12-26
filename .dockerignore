@@ -15,3 +15,9 @@ apps/mobile/ios
 .env.*
 !.env.example
 !.env.production.example
+apps/harmony
+secrets/
+**/*.p12
+**/*.p7b
+**/*.pwd
+**/*.jks

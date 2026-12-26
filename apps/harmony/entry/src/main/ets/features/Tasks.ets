@@ -8,7 +8,8 @@ import { Schedule } from './tasks/Schedule'
 import { Today } from './tasks/Today'
 import { Lists } from './tasks/Lists'
 import {
-  calendarDays, calendarPath, quickCreate, listPath, localStamp, openToday, ordered, overdue, parseReady, PRIORITY, shortcutPatch,
+  calendarDays, calendarPath, draftDay, quickCreate, listPath, localStamp, newestTasks, openToday, ordered, overdue,
+  parseReady, postponePatch, PRIORITY, shortcutPatch,
   shiftDay, SMART_IDS, SMART_NAMES, taskSections, TaskSection, todayIn, WEEK
 } from './tasks/Model'
 
@@ -23,6 +24,9 @@ export struct Tasks {
   @Prop route: string
   @Prop entityId: string
   @Prop initialTitle: string = ''
+  @Prop initialList: string = ''
+  @Prop initialDay: string = ''
+  onDraftContext: (list: string, day: string) => void = () => {}
   @Prop @Watch('refresh') revision: number
   @Prop paneWidth: number
   @Prop selectedId: string = ''
@@ -40,6 +44,11 @@ export struct Tasks {
   @State private zone: string = 'UTC'
   @State private cursor: string = ''
   @State private loading: boolean = false
+  @State private pulling: boolean = false
+  @State private todayVersion: number = 0
+  private energyDirty: boolean = false
+  private energySaving: boolean = false
+  private closed: boolean = false
   @State private loaded: boolean = false
   @State private busy: boolean = false
   @State private error: string = ''
@@ -69,6 +78,7 @@ export struct Tasks {
   private pageCount: number = 1
 
   aboutToAppear(): void {
+    this.closed = false
     if (this.route === 'task' || this.route === 'schedule') return
     if (this.entityId && this.route === 'todos') this.listId = this.entityId
     guard.set(this.route, this.entityId, () => this.leave())
@@ -76,17 +86,21 @@ export struct Tasks {
   }
 
   aboutToDisappear(): void {
+    this.closed = true
     this.generation++
     clearTimeout(this.timer)
     if (this.route !== 'task' && this.route !== 'schedule') guard.clear(this.route, this.entityId)
   }
 
   private async leave(): Promise<boolean> {
-    if (!this.quick.trim() && !this.quickTag.trim() && !this.quickTags.length && this.priority < 0 && this.quickStamp === 'preset') return true
+    if (this.energySaving || this.creating) return false
+    if (!this.energyDirty && !this.quick.trim() && !this.quickTag.trim() && !this.quickTags.length && this.priority < 0 && this.quickStamp === 'preset') return true
     if (this.busy) return false
     return new Promise<boolean>((resolve) => {
       this.getUIContext().showAlertDialog({
-        title: '放弃未提交的任务？', message: this.quick || '日期、标签或优先级尚未提交。',
+        title: '放弃尚未保存的输入？',
+        message: this.energyDirty ? '心情或精力备注尚未记录，离开会丢弃这些输入和任务草稿。' :
+          this.quick || '日期、标签或优先级尚未提交。',
         primaryButton: { value: '继续编辑', action: () => resolve(false) },
         secondaryButton: { value: '放弃', action: () => resolve(true) }, cancel: () => resolve(false)
       })
@@ -99,6 +113,10 @@ export struct Tasks {
     return row ? str(row, 'name') : '清单'
   }
 
+  private shareContext(): void {
+    if (!this.closed) this.onDraftContext(this.listId, draftDay(this.listId, this.view === 2, this.day, this.today))
+  }
+
   private async refresh(): Promise<void> {
     if (this.route === 'task' || this.route === 'schedule') return
     const seq = ++this.generation
@@ -107,6 +125,7 @@ export struct Tasks {
     const prior = this.today
     this.today = todayIn(this.zone)
     if (!this.day || this.day === prior) this.day = this.today
+    this.shareContext()
     const todayView = this.route === 'today'
     try {
       const result = await Promise.all([
@@ -121,7 +140,11 @@ export struct Tasks {
       this.tags = rows(result[2])
       this.counts = obj(result[3], 'counts')
       this.instances = rows(result[5], 'instances')
-      if (todayView) this.dashboard = result[0]
+      if (todayView) {
+        result[0].tasks = newestTasks(rows(result[0], 'tasks'), rows(this.dashboard, 'tasks'))
+        this.dashboard = result[0]
+        this.todayVersion++
+      }
       let tasks = todayView ? rows(result[0], 'tasks').filter((task: Obj) =>
         !str(task, 'habitId') && openToday(task, this.today, this.zone)) : rows(result[0])
       let cursor = str(result[0], 'nextCursor')
@@ -134,7 +157,7 @@ export struct Tasks {
       const seen = new Set(tasks.map((task: Obj) => str(task, 'id')))
       const completed = rows(result[4]).filter((task: Obj) => !seen.has(str(task, 'id')) && task.status === 'done' &&
         localStamp(str(task, 'completedAt'), this.zone).slice(0, 10) === this.today)
-      this.items = tasks.concat(completed).filter((row: Obj) => !str(row, 'deletedAt') && str(row, 'status') !== 'canceled')
+      this.items = newestTasks(tasks.concat(completed), this.items).filter((row: Obj) => !str(row, 'deletedAt') && str(row, 'status') !== 'canceled')
       this.cursor = cursor
       this.loaded = true
       this.error = ''
@@ -175,30 +198,65 @@ export struct Tasks {
     }
   }
 
-  private async check(task: Obj): Promise<void> {
+  private applyTask(updated: Obj): void {
+    if (!updated.id) return
+    // Invalidate reads that began before the mutation was acknowledged. The API
+    // broadcasts another refresh, but the new value should be visible immediately.
+    this.generation++
+    this.loading = false
+    if (this.route === 'today') {
+      const data: Obj = {}
+      for (const key of Object.keys(this.dashboard)) data[key] = this.dashboard[key]
+      const tasks = rows(this.dashboard, 'tasks').filter((task: Obj) => task.id !== updated.id)
+      if (!updated.deletedAt && openToday(updated, this.today, this.zone)) tasks.push(updated)
+      data.tasks = tasks
+      this.dashboard = data
+      this.items = tasks.filter((task: Obj) => !task.habitId && openToday(task, this.today, this.zone))
+    } else {
+      this.items = this.items.map((row: Obj) => row.id === updated.id ? updated : row)
+        .filter((row: Obj) => !row.deletedAt && row.status !== 'canceled')
+    }
+  }
+
+  private async beforeAction(task: Obj): Promise<Obj | null> {
+    const id = str(task, 'id')
+    if (!id || this.closed) return null
+    if (id !== this.selectedId) return task
+    // A split-pane action can arrive before the editor's debounce timer fires.
+    // Complete the editor's leave check and base this action on its acknowledged row.
+    const owner = str(api.user, 'id')
+    if (!await guard.allow('task', id) || owner !== str(api.user, 'id') || this.closed) return null
+    const latest = await api.get('/tasks/' + id)
+    if (this.closed || latest.id !== id || latest.deletedAt || owner !== str(api.user, 'id')) return null
+    return latest
+  }
+
+  private async check(task: Obj): Promise<boolean> {
+    let success = false
     await this.mutate(async () => {
       const id = str(task, 'id')
       const list = this.listId
       this.changingId = id
       try {
-        const result = await toggleTask(task)
+        const live = await this.beforeAction(task)
+        if (!live || list !== this.listId) return
+        if (live.status === 'canceled' || (task.status === 'done') !== (live.status === 'done')) {
+          this.applyTask(live)
+          return
+        }
+        const result = await toggleTask(live)
+        success = true
         clearTimeout(this.timer)
         this.undo = str(obj(result, 'undo'), 'completionId')
         this.undoId = id
         if (this.undo) this.timer = setTimeout(() => { this.undo = '' }, 6500)
         if (list !== this.listId) return
-        // Immediately reconcile the optimistic row. Recurring completions can already point
-        // to the next date, and some habits live solely in the dashboard.
-        const updated = obj(result, 'task').id ? obj(result, 'task') : result
-        if (updated.id === id && this.route === 'todos') {
-          this.items = this.items.map((row: Obj) => row.id === id ? updated : row)
-        } else {
-          this.items = this.items.filter((row: Obj) => row.id !== id)
-        }
+        this.applyTask(obj(result, 'task').id ? obj(result, 'task') : result)
       } finally {
         this.changingId = ''
       }
     })
+    return success
   }
 
   private async shortcut(task: Obj, action: string, value: string): Promise<void> {
@@ -217,23 +275,31 @@ export struct Tasks {
         return
       }
       await this.mutate(async () => {
+        if (owner !== str(api.user, 'id') || this.closed) return
         await api.del('/tasks/' + id)
-        this.items = this.items.filter((row: Obj) => str(row, 'id') !== id)
+        this.applyTask({ id: id, deletedAt: true })
         if (this.selectedId === id) this.go(this.route, this.entityId)
       })
       return
     }
     await this.mutate(async () => {
-      const patch = shortcutPatch(task, action, value, this.zone)
+      const live = await this.beforeAction(task)
+      if (!live) return
+      if (action === 'pin' && Boolean(live.pinned) !== Boolean(task.pinned)) {
+        this.applyTask(live)
+        return
+      }
+      const patch = shortcutPatch(live, action, value, this.zone)
       if (!Object.keys(patch).length) return
       const updated = await api.patch('/tasks/' + id, patch)
-      this.items = this.items.map((row: Obj) => row.id === id ? updated : row)
+      this.applyTask(updated)
     })
   }
 
   private async reopen(): Promise<void> {
     await this.mutate(async () => {
-      await api.post('/tasks/' + this.undoId + '/uncomplete', { completionId: this.undo })
+      const result = await api.post('/tasks/' + this.undoId + '/uncomplete', { completionId: this.undo })
+      this.applyTask(obj(result, 'task').id ? obj(result, 'task') : result)
       this.undo = ''
     })
   }
@@ -263,7 +329,7 @@ export struct Tasks {
       const inbox = this.lists.find((row: Obj) => str(row, 'kind') === 'inbox')
       const id = this.listId.startsWith('smart:') ? (inbox ? str(inbox, 'id') : '') : this.listId
       const parse = this.willParse()
-      const day = this.view === 2 ? this.day : (this.listId === 'smart:today' ? this.today : '')
+      const day = draftDay(this.listId, this.view === 2, this.day, this.today)
       const input = quickCreate(this.quick, id, this.listId, this.zone, day, this.quickStamp,
         this.quickDayOnly, this.quickTags, this.priority, parse)
       if (this.quickTag.trim()) throw new Error('请先添加或清空新标签')
@@ -290,19 +356,35 @@ export struct Tasks {
   }
 
   private delayed(): Obj[] {
-    return this.items.filter((item: Obj) => !str(item, 'calendarKey') && overdue(item, this.zone))
+    const source = this.route === 'today' ? rows(this.dashboard, 'tasks') : this.items
+    return source.filter((item: Obj) => !item.deletedAt && !item.calendarKey && overdue(item, this.zone))
   }
 
   private postpone(): void {
     const overdueItems = this.delayed()
+    const owner = str(api.user, 'id')
+    const list = this.listId
     this.getUIContext().showAlertDialog({
       title: '将 ' + overdueItems.length + ' 项移至今天？',
-      message: '保留每项任务原来的截止时刻。',
+      message: '只调整截止日期，保留原来的开始时间和截止时刻。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '移至今天', action: () => this.mutate(async () => {
+        let failed = 0
         for (const row of overdueItems) {
-          await api.patch('/tasks/' + str(row, 'id'), shortcutPatch(row, 'date', this.today, this.zone))
+          if (owner !== str(api.user, 'id') || list !== this.listId || this.closed) return
+          try {
+            const live = await this.beforeAction(row)
+            if (!live) { failed++; continue }
+            const zone = str(live, 'timezone', this.zone)
+            const patch = postponePatch(live, todayIn(zone), zone)
+            if (!Object.keys(patch).length) continue
+            const result = await api.patch('/tasks/' + str(row, 'id'), patch)
+            if (owner === str(api.user, 'id') && list === this.listId && !this.closed) this.applyTask(result)
+          } catch {
+            failed++
+          }
         }
+        if (failed) throw new Error(failed + ' 项未能延期，请刷新后重试')
       }) }
     })
   }
@@ -399,7 +481,10 @@ export struct Tasks {
           .layoutWeight(1).constraintSize({ minHeight: 52 }).fontSize(13).lineHeight('19fp').textAlign(TextAlign.Center).borderRadius(12)
           .fontColor(day === this.day ? $r('app.color.onAccent') : $r('app.color.muted'))
           .backgroundColor(day === this.day ? $r('app.color.accent') : $r('app.color.surface'))
-          .onClick(() => this.day = day)
+          .onClick(() => {
+            this.day = day
+            this.shareContext()
+          })
       })
     }.width('100%')
   }
@@ -407,7 +492,7 @@ export struct Tasks {
   @Builder
   taskRows(items: Obj[]) {
     ForEach(items, (row: Obj) => {
-      TaskLine({ task: row, zone: this.zone, lists: this.lists, tags: this.tags, selected: this.selectedId === str(row, 'id'),
+      TaskLine({ task: row, zone: this.zone, showMenu: this.paneWidth >= 460 && this.view !== 1, lists: this.lists, tags: this.tags, selected: this.selectedId === str(row, 'id'),
         open: (id: string) => this.go('task', id), check: (task: Obj) => this.check(task),
         shortcut: (task: Obj, action: string, value: string) => this.shortcut(task, action, value) })
     })
@@ -454,7 +539,11 @@ export struct Tasks {
   @Builder
   content() {
     if (this.route === 'today' && this.loaded) {
-      Today({ dashboard: this.dashboard, revision: this.revision, zone: this.zone, go: this.go, check: (row: Obj) => this.check(row) })
+      Today({ dashboard: this.dashboard, revision: this.todayVersion, zone: this.zone, paneWidth: this.paneWidth, go: this.go,
+        check: (row: Obj) => this.check(row), energyChange: (dirty: boolean, saving: boolean) => {
+          this.energyDirty = dirty
+          this.energySaving = saving
+        } })
       Text('今天的待办  ·  ' + this.items.length).fontSize(17).fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.ink')).margin({ top: 10 })
     }
@@ -491,6 +580,18 @@ export struct Tasks {
     }
   }
 
+  private pickQuickDate(offset: number): void {
+    this.quickStamp = shiftDay(this.today, offset) + 'T09:00'
+    this.quickDayOnly = true
+  }
+
+  private toggleQuickTime(): void {
+    this.quickDayOnly = !this.quickDayOnly
+    if (!this.quickDayOnly && (!this.quickStamp || this.quickStamp === 'preset')) {
+      this.quickStamp = (this.view === 2 ? this.day : this.today) + 'T09:00'
+    }
+  }
+
   @Builder
   choices() {
     if (this.similar.length > 0) {
@@ -509,11 +610,20 @@ export struct Tasks {
     if (this.extra) {
       Scroll() {
         Row({ space: 6 }) {
-          Chip({ label: '默认', active: this.quickStamp === 'preset', tap: () => this.quickStamp = 'preset' })
-          Chip({ label: '无日期', active: this.quickStamp === '', tap: () => this.quickStamp = '' })
-          Chip({ label: '今天', tap: () => this.quickStamp = this.today + 'T09:00' })
-          Chip({ label: '明天', tap: () => this.quickStamp = shiftDay(this.today, 1) + 'T09:00' })
-          Chip({ label: '全天', active: this.quickDayOnly, tap: () => this.quickDayOnly = !this.quickDayOnly })
+          Chip({ label: '默认', active: this.quickStamp === 'preset', tap: () => {
+            this.quickStamp = 'preset'
+            this.quickDayOnly = true
+          } })
+          Chip({ label: '无日期', active: this.quickStamp === '', tap: () => {
+            this.quickStamp = ''
+            this.quickDayOnly = true
+          } })
+          ForEach([0, 1, 7], (offset: number, index: number) => {
+            Chip({ label: ['今天', '明天', '下周'][index],
+              active: this.quickStamp.slice(0, 10) === shiftDay(this.today, offset),
+              tap: () => this.pickQuickDate(offset) })
+          })
+          Chip({ label: this.quickDayOnly ? '添加时间' : '改为全天', tap: () => this.toggleQuickTime() })
         }
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
       DateField({ label: '截止', stamp: this.quickStamp === 'preset' ? '' : this.quickStamp,
@@ -588,20 +698,26 @@ export struct Tasks {
   build() {
     Column({ space: 6 }) {
       if (this.route === 'task') {
-        TaskEditor({ entityId: this.entityId, initialTitle: this.initialTitle, revision: this.revision, paneWidth: this.paneWidth, go: this.go, back: this.back })
+        TaskEditor({ entityId: this.entityId, initialTitle: this.initialTitle, initialList: this.initialList,
+          initialDay: this.initialDay, revision: this.revision, paneWidth: this.paneWidth, go: this.go, back: this.back })
       } else if (this.route === 'schedule') {
-        Schedule({ entityId: this.entityId, revision: this.revision, paneWidth: this.paneWidth, go: this.go })
+        Schedule({ entityId: this.entityId, revision: this.revision, paneWidth: this.paneWidth, go: this.go,
+          onDraftContext: this.onDraftContext })
       } else {
-        Scroll() {
-          Column({ space: 9 }) {
-            if (this.route === 'todos') {
-              this.listToolbar()
-            }
-            if (!this.showLists) {
-              this.content()
-            }
-          }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 8, bottom: 16 })
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+        Refresh({ refreshing: $$this.pulling }) {
+          Scroll() {
+            Column({ space: 9 }) {
+              if (this.route === 'todos') {
+                this.listToolbar()
+              }
+              if (!this.showLists) {
+                this.content()
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 8, bottom: 16 })
+          }.width('100%').height('100%').align(Alignment.Top)
+        }.width('100%').layoutWeight(1).onRefreshing(() => {
+          this.refresh().finally(() => { this.pulling = false })
+        })
         if (this.error) {
           Text(this.error + '  ·  点按刷新').fontColor($r('app.color.danger')).fontSize(13).onClick(() => this.refresh())
         }

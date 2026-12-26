@@ -1,6 +1,6 @@
 # Vital · HarmonyOS
 
-原生 ArkTS / ArkUI 客户端，使用 Stage 模型。手机、折叠屏和平板共用一个 entry 模块。首版包名为 `plus.aimo.vital`，版本为 `0.1.0`，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。[开发计划](PLAN.md)以同仓安卓客户端 `apps/mobile` 为基线。可按[功能对照与真机验收清单](PARITY.md)核对安卓 0.34.6 的入口和交互。
+原生 ArkTS / ArkUI 客户端，使用 Stage 模型。手机、折叠屏和平板共用一个 entry 模块。鸿蒙包名为 `plus.aimo.vitalos`，APP ID 为 `6917625475823718320`，版本为 `0.1.0`，最低 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。[开发计划](PLAN.md)以同仓安卓客户端 `apps/mobile` 为基线。可按[功能对照与真机验收清单](PARITY.md)核对安卓 0.34.6 的入口和交互。
 
 ## 在不同屏幕上使用
 
@@ -30,7 +30,7 @@
 | 账号 | 注册、登录、引导、安全存储、会话刷新、扫码确认网页登录、头像和退出 |
 | 今天 | 时间速览、天气、习惯、线程、逾期任务、精力记录、智能建议 |
 | 待办 | 快速新建与自然语言解析、列表与看板、周视图、清单、排序、标签、子任务、重复和提醒、完成与撤销、长按菜单、Markdown 备注与自动保存 |
-| 日程 | 日、周、月视图，按 15 分钟调整、移动时段或跨天拖选，用户授权后导入系统日历 |
+| 日程 | 日、周、月视图，按 15 分钟调整、移动时段或跨天拖选，导入 .ics 文件，用户授权后同步系统日历 |
 | 收集 | 文本或链接采集、正文阅读、标签、收藏、归档、转任务、分享和图片上传 |
 | 复盘 | 日报、周报、月报、年报、历史统计、Markdown 编辑与预览、插入内容、自动保存、版本冲突处理 |
 | 我的与搜索 | 全局搜索、线程、习惯、日子、精力、记忆、Agent 活动、模型与计价、Inwit、通知、外观和应用更新 |
@@ -44,18 +44,23 @@
 ```bash
 bash scripts/build.sh
 node scripts/check-hap.mjs
+# 可选，使用已开通日历 ACL 的本地调试 Profile
+VITAL_EXPECT_ORIGIN=https://vital.aimo.plus bash scripts/sign-debug.sh
 BUILD_MODE=release bash scripts/build.sh
 node scripts/check-hap.mjs
 ```
 
 产物在 `entry/build/default/outputs/default/`。仓库默认不带签名，未签名 HAP 无法直接装机。在 DevEco 的 Project Structure → Signing Configs 为包名及测试设备配置[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，再选中设备运行。签名信息只在本地维护，提交前检查 `build-profile.json5`，排除证书、口令、描述文件和机器路径。正式分发需要独立发布签名。应用版本来自 `AppScope/app.json5`，`entry/oh-package.json5` 的 1.0.0 是模块包版本。启动和回前台会检查[应用市场更新](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-v5/store-update-V5/)，也可在「我的 → 账号与设备」手动检查。
 
+[调试签名脚本](scripts/sign-debug.sh)使用 `VITAL_DEBUG_KEYS` 指定的私有目录，默认是 `~/.config/vital/harmony/debug`。需提供同名的 `vital-debug.p12`、`vital-debug.pwd`、`vital-debug.cer` 和 `vital-debug.p7b`。密钥别名为 `vital-debug`，密码文件仅一行，密钥库和私钥使用同一口令。目录权限设为 `700`，密钥及口令文件设为 `600`。Profile 必须包含目标设备、包名和 `READ_WHOLE_CALENDAR` 权限。脚本拒绝使用调试证书签署 Release 构建，输出前校验签名、Profile、包名和服务地址。签名包位于 `release/`，不要提交或公开分发。
+
 ## 后端与设备能力
 
 - [API 入口](entry/src/main/ets/core/Api.ets)默认连接 `https://vital.aimo.plus/api/v1`。前台同步通过 WebSocket 和增量请求刷新，退出时清理本机会话。图片用系统选择器和分片上传，预签名 URL 不带 Vital 授权头。
 - 既有任务编辑约 650 毫秒后自动保存。离开和切后台时会尝试提交剩余修改。新建任务须明确提交。新版 [PATCH 接口](../server/src/tasks/tasks.write.ts)接受可选的 `expectedUpdatedAt`，冲突返回 HTTP 409 和 `TASK_VERSION_CONFLICT`。先更新服务端才能获得多端冲突保护。旧客户端仍可以不传版本。
+- 「我的 → 账号与设备 → 导入日历文件」只处理本人选取并确认的 UTF-8 文件，最大 1 MB。预览未来八天内最多 200 条单次日程，跳过重复规则和例外。同一批次再次导入会更新或去重。安装和批次各自隔离，导入无需开通系统日历读取权限。
 - 日历同步默认关闭。开启后每 30 秒检查未来八天的标题和时间，镜像为待办。关闭后保留现有任务。新协议要求 `source=harmony` 携带 `installationId`，以设备安装为单位识别缺失事件。发布前核对 [READ_WHOLE_CALENDAR 的授权范围](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)。天气支持输入城市，用户主动选择定位后才申请大致位置权限，经纬度按 0.1 度取整后查询 Open-Meteo。
-- 鸿蒙与安卓推送独立注册。更新 DTO、执行数据库迁移 `0068_harmony_push.sql`，再更新 API 和 worker。按[部署说明](../../docs/deploy.md#鸿蒙原生推送)配置 `HARMONY_PUSH_ACCOUNT_FILE`。服务端未开通时会明确返回不可用。通知点击遵循[华为 Push Kit 的应用内跳转规则](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/push-send-alert/)，客户端只解析今天、任务和日子三种 Vital 链接。
+- 鸿蒙与安卓推送独立注册。更新 DTO、执行数据库迁移 `0068_harmony_push.sql`，再更新 API 和 worker。按[部署说明](../../docs/deploy.md#鸿蒙原生推送)配置 `HARMONY_PUSH_ACCOUNT_FILE` 和 `HARMONY_PUSH_PROJECT_ID`。首次启用请求系统授权，回前台检查通知权限，令牌变更时换绑。关闭开关或主动退出时注销当前用户的登记。服务端未开通时会明确返回不可用。通知点击遵循[华为 Push Kit 的应用内跳转规则](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/push-send-alert/)，客户端只解析今天、任务和日子三种 Vital 链接。
 
 ## 验证
 
@@ -83,11 +88,12 @@ pnpm --filter '@vital/server^...' build
 bash apps/harmony/scripts/test-server.sh
 ```
 
-脚本在空白临时目录初始化仅监听 Unix 套接字的 PostgreSQL，执行迁移，再用鸿蒙会话及业务代码向真实 Fastify 应用发起 62 次进程内请求，退出时清理临时数据库。覆盖注册、刷新、任务局部更新与冲突、时间调整、完成与撤销、跨设备日历隔离、采集转待办、复盘引用与冲突、习惯打卡、日子、线程里程碑与资料、记忆、同步、推送注册和退出。推送投递测试使用模拟的外部服务。
+脚本在空白临时目录初始化仅监听 Unix 套接字的 PostgreSQL，执行迁移，再用鸿蒙会话及业务代码向真实 Fastify 应用发起 67 次进程内请求，退出时清理临时数据库。覆盖注册、刷新、任务局部更新与冲突、时间调整、完成与撤销、跨设备日历隔离、采集转待办、复盘引用与冲突、习惯打卡、日子、线程里程碑与资料、记忆、同步、推送注册、重复解绑、重新登记和退出。自动化测试不向真实用户投递。
 
 ### 本次验收记录
 
 - Debug 和 Release 构建、HAP 清单、字节码、主入口、权限、通知跳转与手机/平板声明均通过检查。
-- 客户端 79 项、共享 DTO 120 项、安卓客户端 157 项、服务端相关 248 项测试通过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
+- 客户端 140 项、共享 DTO 120 项、安卓客户端 157 项、服务端 1,184 项测试通过。服务端已有 1 条假期建议用例标记为跳过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
 - DevEco 原生预览检查了登录、今天、任务、日程、阅读、复盘、习惯和账号页。连续调整宽度后保留了未保存标题和任务选择。延迟保存场景显示第二次输入和 v3，冲突场景保留本机输入并显示两个解决选项。
-- 待真机验收包括物理折叠和旋转、权限拒绝与恢复、系统日历、扫码、相册与上传、联网推送及点击跳转、角标和应用市场更新。还需用已配置的账号核对外部模型、天气和 Inwit 服务。
+- [MatePad 真机验收](PARITY.md#平板真机验证)覆盖登录、任务、精力、Markdown 收集转待办、合成日历文件导入、推送登记、单条实发收件与点击任务跳转。
+- 物理折叠和旋转、系统日历真实授权与读取、扫码、相册与上传、通知权限拒绝后恢复、角标和应用市场更新仍需分别验收。外部模型、天气和 Inwit 需要具备相应服务的账号。

@@ -12,6 +12,7 @@ describe('HarmonyOS reminders', () => {
       const target = kind === 'today' ? { kind } : { kind, id: 'event' };
       const msg = harmonyMessage({ token: 'test', title: '提醒', body: '内容', target });
       expect(msg.target.token).toEqual(['test']);
+      expect(msg.payload.notification.category).toBe(kind === 'task' ? 'WORK' : 'MARKETING');
       expect(msg.payload.notification.clickAction).toEqual({
         actionType: 1, uri: kind === 'today' ? 'vital://today' : `vital://${kind}/event`,
       });
@@ -31,6 +32,11 @@ describe('HarmonyOS reminders', () => {
     });
     expect(verified.protectedHeader.kid).toBe('key');
     expect(verified.payload.exp).toBe(now + 3600);
+  });
+
+  it('rejects mismatched credentials before attempting to sign or send', async () => {
+    const other = { project_id: '222', key_id: 'k', sub_account: 'test', private_key: 'unused' };
+    await expect(harmonyAuthorization(other, 1, '111')).rejects.toThrow('configured project');
   });
 
   it('keeps transient errors retryable without returning sensitive response data', () => {

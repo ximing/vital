@@ -10,7 +10,7 @@ import {
   type TaskDraftTrigger,
   type UncompleteTaskInput,
 } from '@vital/dto';
-import { and, desc, eq, gte, isNotNull, isNull, lt, or } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { toAgentActionDto } from '../agent/actions.service.js';
 import { recordTaskEdit } from '../agent/edit-events.service.js';
 import { executionResult, skipExecution, withExecution } from '../agent/executions.service.js';
@@ -240,7 +240,7 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
   const deferred = isDefer(oldDue, dueTouched ? dueAt : undefined, now);
   // Only columns this request decided. A title/notes/priority patch must not
   // write the schedule snapshot it read, or an overlapping due-date patch loses.
-  const patch: Partial<TaskRow> = { updatedAt: now };
+  const patch: Partial<TaskRow> = {};
   if (scheduleTouched) {
     patch.timezone = zone;
     patch.isAllDay = isAllDay;
@@ -309,9 +309,12 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
     const sameVersion = conditional
       ? and(gte(tasks.updatedAt, task.updatedAt), lt(tasks.updatedAt, new Date(task.updatedAt.getTime() + 1)))
       : undefined;
+    // Legacy clients can save without a version. Advance from the locked row
+    // so two such saves can never expose an identical version to a third client.
+    const nextVersion = sql`greatest(${now.toISOString()}::timestamptz, ${tasks.updatedAt} + interval '1 millisecond')`;
     const [current] = await tx
       .update(tasks)
-      .set(patch)
+      .set({ ...patch, updatedAt: nextVersion })
       .where(and(eq(tasks.id, task.id), eq(tasks.userId, userId), isNull(tasks.deletedAt), sameVersion))
       .returning();
     if (!current) {
@@ -321,7 +324,7 @@ export async function patchTask(userId: string, id: string, input: PatchTaskInpu
     if (input.listId !== undefined && input.listId !== task.listId && !task.parentId) {
       await tx
         .update(tasks)
-        .set({ listId: input.listId, updatedAt: now })
+        .set({ listId: input.listId, updatedAt: nextVersion })
         .where(and(eq(tasks.parentId, task.id), eq(tasks.userId, userId)));
     }
     if (input.tagIds !== undefined) await replaceTags(task.id, input.tagIds, tx);

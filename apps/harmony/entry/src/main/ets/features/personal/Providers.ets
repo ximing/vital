@@ -2,13 +2,16 @@ import { api } from '../../core/Api'
 import { Obj, obj, str, rows, flag } from '../../core/Json'
 import { Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, strings, confirmChange } from './Controls'
 import { ProviderDraft, PriceTier, parseSettings, catalogMatches } from './Models'
+import { configuredModels, invalidRoutes, providerChanges, routeUpdate } from './Settings'
 import { ROUTES, ROUTE_HINTS, RATES } from './Copy'
 
 @Component
 export struct Providers {
+  @Prop @Watch('syncSettings') revision: number
   @Prop paneWidth: number
+  @State refreshing: boolean = false
   @State limit: number = 20
-  track: (dirty: () => boolean) => void = () => {}
+  track: (dirty: () => boolean, busy: () => boolean) => void = () => {}
   private original: string = ''
   @State phase: RequestState = new RequestState()
   @State settings: Obj = {}
@@ -21,19 +24,36 @@ export struct Providers {
   @State prices: PriceTier = new PriceTier()
   @State periods: PriceTier[] = []
   @State filter: string = ''
-  private previousBase: string = ''
+  private previous: Obj = {}
   private scroll: Scroller = new Scroller()
 
   aboutToAppear(): void {
-    this.settings = obj(api.user, 'llm')
-    this.track(() => this.phase.saving || (this.editing && (!!this.selectedModel || JSON.stringify(this.draft) !== this.original)))
+    this.syncSettings()
+    this.track(() => this.editing && (!!this.selectedModel || JSON.stringify(this.draft) !== this.original),
+      () => this.phase.saving)
     this.load()
+  }
+
+  private syncSettings(): void {
+    if (!this.phase.saving) this.settings = configuredModels(obj(api.user, 'llm'), this.settings)
   }
 
   private load(): void {
     this.phase.load(() => Promise.all([api.get('/llm/catalog')]), (responses: Obj[]) => {
       this.catalog = rows(responses[0], 'providers')
     })
+  }
+
+  private async refresh(): Promise<void> {
+    try {
+      if (this.phase.saving || this.editing) return
+      await this.phase.load(() => Promise.all([api.get('/auth/me')]), (result: Obj[]) => {
+        this.settings = configuredModels(obj(result[0], 'llm'), this.settings)
+      })
+      if (!this.phase.loadError) this.load()
+    } finally {
+      this.refreshing = false
+    }
   }
 
   private edit(provider: Obj): void {
@@ -45,7 +65,7 @@ export struct Providers {
     draft.models = strings(provider, 'models').join(', ')
     draft.parameters = JSON.stringify(obj(provider, 'modelParameters'), null, 2)
     draft.pricing = JSON.stringify(obj(provider, 'modelPricing'), null, 2)
-    this.previousBase = draft.base
+    this.previous = provider
     this.draft = draft
     this.original = JSON.stringify(draft)
     this.selectedModel = ''
@@ -125,11 +145,16 @@ export struct Providers {
   private save(): void {
     this.phase.save(async () => {
       const body = this.draft.payload()
-      if (this.draft.id && this.draft.kind === 'custom' && this.draft.base.trim() !== this.previousBase && !this.draft.key.trim()) {
+      if (this.draft.id && this.draft.kind === 'custom' && this.draft.base.trim() !== str(this.previous, 'baseUrl') && !this.draft.key.trim()) {
         throw new Error('更换服务地址时请重新输入 API Key')
       }
-      this.settings = this.draft.id ? await api.patch('/llm/providers/' + this.draft.id, body) :
-        await api.post('/llm/providers', body)
+      if (this.draft.id) {
+        const patch = providerChanges(this.previous, body)
+        if (Object.keys(patch).length) this.settings = await api.patch('/llm/providers/' + this.draft.id, patch)
+      } else {
+        this.settings = await api.post('/llm/providers', body)
+      }
+      this.previous = {}
       this.draft = new ProviderDraft()
       this.editing = false
     })
@@ -146,7 +171,9 @@ export struct Providers {
     const active = obj(obj(this.settings, 'routing'), capability)
     const model = str(active, 'model')
     const provider = rows(this.settings, 'providers').find((p: Obj) => str(p, 'id') === str(active, 'providerId'))
-    if (!model || !provider) return capability === 'default' ? '未配置' : '跟随默认模型'
+    if (!model) return capability === 'default' ? '未配置' : '跟随默认模型'
+    if (!provider || !strings(provider, 'models').includes(model)) return '模型已移除，请重新分配'
+    if (!flag(provider, 'apiKeySet')) return '请先配置服务商密钥'
     return str(provider, 'label') + ' · ' + model
   }
 
@@ -155,14 +182,30 @@ export struct Providers {
     return str(route, 'model') === model && str(route, 'providerId') === provider
   }
 
-  private setRoute(provider: string, model: string): void {
-    this.phase.save(async () => {
-      const routing = JSON.parse(JSON.stringify(obj(this.settings, 'routing'))) as Obj
-      const target: Obj = { providerId: provider, model: model }
-      routing[this.routingKey] = model ? target : null
-      this.settings = await api.put('/llm/routing', { routing: routing })
+  private brokenRoutes(): string[] {
+    return invalidRoutes(obj(this.settings, 'routing'), rows(this.settings, 'providers'))
+  }
+
+  private setRoute(provider: string, model: string, cleanup: boolean = false): void {
+    const key = cleanup ? '' : this.routingKey
+    if (!cleanup && this.isRoute(key, provider, model)) {
       this.routingKey = ''
-    })
+      return
+    }
+    const invalid = this.brokenRoutes().filter((field: string) => field !== key)
+    const apply = (): void => {
+      this.phase.save(async () => {
+        const current = this.brokenRoutes().filter((field: string) => invalid.includes(field))
+        const routing = routeUpdate(obj(this.settings, 'routing'), current, key, provider, model)
+        this.settings = await api.put('/llm/routing', { routing: routing })
+        this.routingKey = ''
+      })
+    }
+    if (invalid.length) {
+      const affected = invalid.map((field: string) => ROUTES[field] || field).join('、')
+      confirmChange(this.getUIContext(), '以下功能的模型已被移除，保存时将清除失效的分配。\n' + affected,
+        '清除并保存', apply)
+    } else if (!cleanup) apply()
   }
 
   private configure(model: string): void {
@@ -326,7 +369,9 @@ export struct Providers {
       ForEach(strings(provider, 'models'), (model: string) => {
         Row({ space: 8 }) {
           Text(model).fontColor($r('app.color.ink')).fontSize(15).layoutWeight(1)
-          Action({ label: '测试', tap: () => this.test(provider, model) })
+          if (flag(provider, 'apiKeySet')) {
+            Action({ label: '测试', tap: () => this.test(provider, model) })
+          }
         }.width('100%')
       })
       Row() {
@@ -351,6 +396,11 @@ export struct Providers {
   @Builder
   Routes() {
     Heading({ label: '分配模型' })
+    if (this.brokenRoutes().length) {
+      Text('有 ' + this.brokenRoutes().length + ' 项功能的模型已移除。请重新选择模型，或清除失效的分配。')
+        .fontSize(14).lineHeight(22).fontColor($r('app.color.danger'))
+      Action({ label: '清除失效分配', tap: () => this.setRoute('', '', true) })
+    }
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(Object.keys(ROUTES), (key: string) => {
         Column({ space: 6 }) {
@@ -382,27 +432,33 @@ export struct Providers {
 
   build() {
     Column() {
-      Feedback({ phase: this.phase, retry: () => this.load() })
-      Scroll(this.scroll) {
-        Column({ space: 13 }) {
-          if (this.selectedModel) {
-            this.ModelEditor()
-          } else if (this.editing) {
-            this.Editor()
-          } else {
-            Action({ label: '新增服务商', tap: () => this.edit({}), active: true })
-            ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
-              this.ProviderCard(provider)
-            })
-            if (rows(this.settings, 'providers').length) {
-              this.Routes()
+      Feedback({ phase: this.phase, retry: () => {
+        if (this.editing) this.load()
+        else this.refresh()
+      } })
+      Refresh({ refreshing: $$this.refreshing }) {
+        Scroll(this.scroll) {
+          Column({ space: 13 }) {
+            if (this.selectedModel) {
+              this.ModelEditor()
+            } else if (this.editing) {
+              this.Editor()
             } else {
-              Caption({ label: '请添加模型服务商，再为助手选择默认模型。' })
+              Action({ label: '新增服务商', tap: () => this.edit({}), active: true })
+              ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
+                this.ProviderCard(provider)
+              })
+              if (rows(this.settings, 'providers').length) {
+                this.Routes()
+              } else {
+                Caption({ label: '请添加模型服务商，再为助手选择默认模型。' })
+              }
             }
-          }
-        }.width('100%').constraintSize({ maxWidth: this.editing ? 680 : 1024 }).alignItems(HorizontalAlign.Start)
-          .padding(this.paneWidth >= 620 ? 22 : 14).enabled(!this.phase.saving)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+          }.width('100%').constraintSize({ maxWidth: this.editing ? 680 : 1024 }).alignItems(HorizontalAlign.Start)
+            .padding(this.paneWidth >= 620 ? 22 : 14).enabled(!this.phase.saving && !this.refreshing)
+        }.width('100%').height('100%').align(Alignment.Top)
+      }.layoutWeight(1).width('100%').pullToRefresh(!this.phase.saving && !this.editing)
+        .onRefreshing(() => this.refresh())
     }.height('100%').width('100%')
   }
 }

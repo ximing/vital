@@ -162,7 +162,13 @@ export class Session {
     if ((path === '/auth/me' || path === '/auth/onboarding') && typeof result.id === 'string') {
       this.user = result
     }
-    if (path.startsWith('/llm/') && Array.isArray(result.providers)) this.user.llm = result
+    // The public model catalog also has a 'providers' list. Only settings writes
+    // return the account's own provider list and routing table.
+    if (method !== 'GET' && (path === '/llm/routing' || path.startsWith('/llm/providers')) &&
+      !path.endsWith('/test') && Array.isArray(result.providers) && result.routing &&
+      typeof result.routing === 'object' && !Array.isArray(result.routing)) {
+      this.user.llm = result
+    }
     // POST search and device registration are not workspace edits. Avoid refresh loops.
     if (method !== 'GET' && !path.startsWith('/search') && !path.startsWith('/uploads') &&
         !path.startsWith('/push-devices') && !path.startsWith('/auth/qr') &&

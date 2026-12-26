@@ -4,7 +4,7 @@ import { preferences } from '@kit.ArkData'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { api } from '../../core/Api'
 import { Obj, obj, rows, str } from '../../core/Json'
-import { captureSource, webUrl } from './Model'
+import { articleOpenPatch, captureSource, renewArticleAssets, webUrl } from './Model'
 import { notice, Chip, Issue, RelatedTasks, shareOriginal } from './Controls'
 import { Block, ReaderSource, ReadingBlock } from './Reader'
 
@@ -27,8 +27,8 @@ export struct Article {
   private labelSequence: number = 0
   @State private error: string = ''
   private scroller: Scroller = new Scroller()
+  private readerLoaded: number = 0
   private reader: ReaderSource = new ReaderSource()
-  private marked: boolean = false
   private sequence: number = 0
   private pref?: preferences.Preferences
 
@@ -79,6 +79,23 @@ export struct Article {
     }
   }
 
+  private async openAttachment(url: string, id: string): Promise<void> {
+    if (!id || (url && !renewArticleAssets(this.readerLoaded))) {
+      await this.follow(url)
+      return
+    }
+    const seq = this.sequence
+    try {
+      const result = await api.get('/uploads/' + encodeURIComponent(id) + '/url')
+      if (seq !== this.sequence) return
+      const signed = webUrl(str(result, 'url'))
+      if (!signed) throw new Error('附件暂不可用')
+      await this.follow(signed)
+    } catch {
+      if (seq === this.sequence) this.toast('附件暂不可用，请稍后再试')
+    }
+  }
+
   private async linkAction(share: boolean): Promise<void> {
     const link = webUrl(str(this.item, 'originalUrl'))
     if (!link) return
@@ -101,15 +118,15 @@ export struct Article {
       const next = await api.get(this.path())
       if (serial !== this.sequence) return
       this.error = ''
-      if (str(next, 'updatedAt') !== str(this.item, 'updatedAt') || !str(this.item, 'id')) {
+      const markRead = articleOpenPatch(!str(this.item, 'id'), next, new Date().toISOString())
+      if (str(next, 'updatedAt') !== str(this.item, 'updatedAt') || !str(this.item, 'id') ||
+        (rows(next, 'assets').length > 0 && renewArticleAssets(this.readerLoaded))) {
         this.reader.update(next)
+        this.readerLoaded = Date.now()
         this.item = next
         if (this.tagIds().length || str(next, 'outcomeId')) this.loadLabels()
       }
-      if (!this.marked && !str(next, 'readAt')) {
-        this.marked = true
-        await this.change('patch', { readAt: new Date().toISOString() })
-      }
+      if (markRead) await this.change('patch', markRead)
     } catch (err) {
       if (serial === this.sequence) this.error = (err as Error).message
     }
@@ -193,7 +210,6 @@ export struct Article {
         await api.del(this.path())
         this.back()
       } else if (mode === 'patch') {
-        if (data['readAt'] !== undefined) this.marked = true
         this.item = await api.patch(this.path(), data)
       } else if (mode === 'errand') {
         await api.post(this.path() + '/errand', {})
@@ -321,7 +337,8 @@ export struct Article {
           }
           LazyForEach(this.reader, (block: Block) => {
             ListItem() {
-              ReadingBlock({ block: block, fontPx: this.fontPx, follow: (url: string) => this.follow(url) })
+              ReadingBlock({ block: block, fontPx: this.fontPx, follow: (url: string) => this.follow(url),
+                openFile: (url: string, id: string) => this.openAttachment(url, id) })
             }
           }, (_block: Block, index: number) => this.reader.key(index))
         }.layoutWeight(1).width('100%')

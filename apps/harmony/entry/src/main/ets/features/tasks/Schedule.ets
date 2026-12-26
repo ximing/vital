@@ -2,13 +2,13 @@ import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, flag, num, rows, str } from '../../core/Json'
 import {
-  Block, dragDay, dragSpan, firstColumn, monthPreview, monthRows, place, PREVIEW_GAP, PREVIEW_HEIGHT, quarterAt,
-  visibleDays, WEEK_GAP
+  Block, dragDay, dragMinutes, dragSpan, firstColumn, monthPreview, monthRows, place, PREVIEW_GAP, PREVIEW_HEIGHT, quarterAt,
+  visibleDays, weekdayShift, WEEK_GAP
 } from './Calendar'
 import { Chip, DateField, markTask } from './Controls'
 import {
-  adjustDraft, atZone, calendarDays, calendarPath, draftMinutes, labelTime, localStamp, onDay, shiftDay, shiftPeriod,
-  todayIn, toMinute, versionedPatch, WEEK
+  adjustDraft, atZone, calendarDays, calendarPatch, calendarPath, calendarSource, draftMinutes, labelTime, localStamp, onDay, shiftDay, shiftPeriod,
+  shiftBlock, todayIn, toMinute, WEEK
 } from './Model'
 
 const HOURS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
@@ -20,9 +20,10 @@ const HOUR_HEIGHT = 72
 @Component
 export struct Schedule {
   @Prop @Watch('refresh') revision: number
-  @Prop paneWidth: number
+  @Prop @Watch('clearDrag') paneWidth: number
   @Prop entityId: string
   go: (route: string, id: string) => void = () => {}
+  onDraftContext: (list: string, day: string) => void = () => {}
   @State private view: string = 'week'
   @State private cursor: string = ''
   @State private days: string[] = []
@@ -52,7 +53,14 @@ export struct Schedule {
   @State private chartHeight: number = 410
   @State private dayFrom: string = ''
   @State private dayTo: string = ''
+  @State private draggingDay: string = ''
   private source: Obj = {}
+  private original: string[] = []
+  private proposed: string[] = []
+  private firstSlice: boolean = false
+  private lastSlice: boolean = false
+  private dayDelta: number = 0
+  private timeDelta: number = 0
   private closed: boolean = false
   private timer: number = -1
   private reposition: number = -1
@@ -91,7 +99,8 @@ export struct Schedule {
   }
 
   private async refresh(): Promise<void> {
-    if (!this.cursor) return
+    if (!this.cursor || this.closed) return
+    this.onDraftContext('smart:inbox', this.cursor)
     const token = ++this.generation
     if (!this.draft) this.zone = str(api.user, 'timezone', 'UTC')
     this.first = num(api.user, 'weekStartsOn', 1)
@@ -118,6 +127,7 @@ export struct Schedule {
 
   private open(day: string, view: string): void {
     clearTimeout(this.reposition)
+    this.clearDrag()
     this.cursor = day
     this.view = view
     this.refresh()
@@ -145,13 +155,21 @@ export struct Schedule {
     return Math.max(44, Math.floor((this.paneWidth - 36) / 7))
   }
 
+  private beginDate(day: string): void {
+    this.clearDrag()
+    if (this.busy || this.view === 'day') return
+    this.dayFrom = day
+    this.dayTo = day
+  }
+
   private dragDate(day: string, event: GestureEvent, index: number = -1): void {
-    if (this.view === 'day') return
+    if (this.dayFrom !== day || this.view === 'day') return
     const month = this.view === 'month'
     const w = month ? this.dateWidth() + 2 : this.columnWidth() + 1
     const origin = index < 0 ? 22 : 44 + PREVIEW_GAP + PREVIEW_HEIGHT / 2 + index * (PREVIEW_HEIGHT + PREVIEW_GAP)
-    const target = dragDay(this.days.indexOf(day), w, event.offsetX, event.offsetY, month ? this.monthPitches : [], origin)
-    this.dayFrom = day
+    const from = this.days.indexOf(day)
+    const target = month ? dragDay(from, w, event.offsetX, event.offsetY, this.monthPitches, origin) :
+      from + weekdayShift(from, event.offsetX, w, this.scrollX, visibleDays(this.paneWidth))
     this.dayTo = this.days[target]
   }
 
@@ -205,6 +223,8 @@ export struct Schedule {
       this.start = localStamp(onDay(day, Math.max(0, minute), this.zone), this.zone)
       this.due = minute < 0 ? this.start : localStamp(onDay(day, end, this.zone), this.zone)
       this.editing = ''
+      this.original = []
+      this.proposed = []
       this.title = ''
       this.allDay = minute < 0
       this.adjustPart = 1
@@ -234,20 +254,17 @@ export struct Schedule {
       if (str(task, 'calendarKey') || allDay !== flag(task, 'isAllDay') || (!repeat && stale)) {
         throw new Error('日程已在其他地方修改，请刷新后再试')
       }
+      this.original = allDay && !repeat ? [origin, finish] : [start, end]
+      this.proposed = []
       if (allDay) {
         const from = localStamp(repeat ? start : origin, this.zone)
         const until = localStamp(repeat ? end : finish, this.zone)
         this.start = shiftDay(from.slice(0, 10), shift) + 'T00:00'
         this.due = shiftDay(until.slice(0, 10), shift) + 'T00:00'
       } else {
-        const a = localStamp(start, this.zone)
-        const moved = shift ? atZone(shiftDay(a.slice(0, 10), shift) + a.slice(10), this.zone) : start
-        const delta = Date.parse(moved) - Date.parse(start) + minutes * 60000
-        const from = Date.parse(start) + (edge === 'end' ? 0 : delta)
-        const until = Date.parse(end) + (edge === 'start' ? 0 : delta)
-        if (edge && until - from < 900000) throw new Error('调整后的时段至少需要 15 分钟')
-        this.start = localStamp(new Date(from).toISOString(), this.zone)
-        this.due = localStamp(new Date(until).toISOString(), this.zone)
+        this.proposed = shiftBlock(start, end, block.day, this.zone, shift, minutes, edge)
+        this.start = localStamp(this.proposed[0], this.zone)
+        this.due = localStamp(this.proposed[1], this.zone)
       }
       this.source = task
       this.title = str(task, 'title')
@@ -263,6 +280,13 @@ export struct Schedule {
     }
   }
 
+  private instant(wall: string, index: number): string {
+    if (this.allDay) return atZone(wall.slice(0, 10), this.zone)
+    const exact = this.proposed[index]
+    if (exact && localStamp(exact, this.zone) === wall) return exact
+    return atZone(wall, this.zone)
+  }
+
   private async save(): Promise<void> {
     if (this.busy) return
     this.busy = true
@@ -270,13 +294,14 @@ export struct Schedule {
     try {
       if (!this.title.trim()) throw new Error('请填写标题')
       if (!this.start || !this.due) throw new Error('请设置起止时间')
-      const start = atZone(this.allDay ? this.start.slice(0, 10) : this.start, this.zone)
-      const end = atZone(this.allDay ? this.due.slice(0, 10) : this.due, this.zone)
-      if (end < start) throw new Error('结束不能早于开始')
-      const body: Obj = { startAt: start, dueAt: end, isAllDay: this.allDay, timezone: this.zone }
+      const start = this.instant(this.start, 0)
+      const end = this.instant(this.due, 1)
+      if (Date.parse(end) < Date.parse(start)) throw new Error('结束不能早于开始')
       if (this.editing) {
-        await api.patch('/tasks/' + this.editing, versionedPatch(this.source, body))
+        const patch = calendarPatch(this.source, this.original, start, end, this.allDay, this.zone)
+        if (Object.keys(patch).length) await api.patch('/tasks/' + this.editing, patch)
       } else {
+        const body: Obj = { startAt: start, dueAt: end, isAllDay: this.allDay, timezone: this.zone }
         const inbox = rows(await api.get('/lists')).find((row: Obj) => str(row, 'kind') === 'inbox')
         if (!inbox) throw new Error('没有可用的默认清单')
         body.listId = str(inbox, 'id')
@@ -299,6 +324,11 @@ export struct Schedule {
 
   private clearDrag(): void {
     this.dragKey = ''
+    this.draggingDay = ''
+    this.dayDelta = 0
+    this.timeDelta = 0
+    this.firstSlice = false
+    this.lastSlice = false
     this.dayFrom = ''
     this.dayTo = ''
     this.drawing = ''
@@ -308,19 +338,26 @@ export struct Schedule {
   }
 
   private pickEdge(block: Block, event: GestureEvent): void {
-    this.edge = ''
-    if (str(block.row, 'calendarKey') || !str(block.row, 'endsAt') || !event.fingerList.length) return
+    this.clearDrag()
+    if (this.busy || str(block.row, 'calendarKey')) return
+    this.dragKey = this.blockKey(block)
+    this.draggingDay = block.day
+    if (!str(block.row, 'endsAt') || !event.fingerList.length) return
+    const end = localStamp(str(block.row, 'endsAt'), this.zone)
+    this.firstSlice = localStamp(str(block.row, 'occurrenceAt'), this.zone).startsWith(block.day)
+    this.lastSlice = end.startsWith(block.day) || end === shiftDay(block.day, 1) + 'T00:00'
     const y = event.fingerList[0].localY
-    const height = (block.end - block.start) * HOUR_HEIGHT / 60
-    const band = Math.min(12, height / 4)
-    if (y <= band && localStamp(str(block.row, 'occurrenceAt'), this.zone).startsWith(block.day)) this.edge = 'start'
-    if (y >= height - band && localStamp(str(block.row, 'endsAt'), this.zone).startsWith(block.day)) this.edge = 'end'
+    const height = this.blockHeight(block)
+    const band = Math.min(16, height / 3)
+    if (y <= band && this.firstSlice) this.edge = 'start'
+    if (y >= height - band && this.lastSlice) this.edge = 'end'
   }
 
   private blockHeight(block: Block): number {
     const delta = this.dragKey !== this.blockKey(block) ? 0 :
       this.edge === 'start' ? -this.dy : (this.edge === 'end' ? this.dy : 0)
-    return Math.max(16, (block.end - block.start) * HOUR_HEIGHT / 60 - 2 + delta)
+    const end = delta ? block.until : block.end
+    return Math.max(16, (end - block.start) * HOUR_HEIGHT / 60 - 2 + delta)
   }
 
   private begin(day: string, hour: number, event: GestureEvent): void {
@@ -336,16 +373,18 @@ export struct Schedule {
   }
 
   private drag(block: Block, event: GestureEvent): void {
-    if (str(block.row, 'calendarKey')) return
-    this.dragKey = this.blockKey(block)
-    const w = this.columnWidth() + 1
-    this.dx = this.view === 'day' || this.edge ? 0 : Math.round(event.offsetX / w) * w
-    this.dy = Math.round(event.offsetY / (HOUR_HEIGHT / 4)) * (HOUR_HEIGHT / 4)
+    if (this.dragKey !== this.blockKey(block)) return
+    const width = this.columnWidth() + 1
+    this.dayDelta = this.view === 'day' || this.edge ? 0 : weekdayShift(this.days.indexOf(block.day),
+      event.offsetX, width, this.scrollX, visibleDays(this.paneWidth))
+    this.timeDelta = dragMinutes(block, event.offsetY * 60 / HOUR_HEIGHT, this.edge, this.firstSlice, this.lastSlice)
+    this.dx = this.dayDelta * width
+    this.dy = this.timeDelta * HOUR_HEIGHT / 60
   }
 
   private drop(block: Block): void {
-    if (this.dragKey === this.blockKey(block)) {
-      this.move(block, Math.round(this.dx / (this.columnWidth() + 1)), this.dy * 60 / HOUR_HEIGHT, this.edge)
+    if (this.dragKey === this.blockKey(block) && (this.dayDelta || this.timeDelta)) {
+      this.move(block, this.dayDelta, this.timeDelta, this.edge)
     }
     this.clearDrag()
   }
@@ -383,7 +422,9 @@ export struct Schedule {
       .padding({ left: 4, right: 4 }).accessibilityText(block.day + ' ' + str(block.row, 'title'))
       .onClick(() => this.go('task', str(block.row, 'taskId')))
       .gesture(GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 380 }),
+        LongPressGesture({ duration: 380 }).onAction(() => {
+          if (!str(block.row, 'calendarKey')) this.beginDate(block.day)
+        }),
         PanGesture({ direction: PanDirection.All }).onActionUpdate((e: GestureEvent) => {
           if (!str(block.row, 'calendarKey')) this.dragDate(block.day, e, index)
         }).onActionEnd(() => this.dropDate(block))
@@ -403,7 +444,7 @@ export struct Schedule {
         else this.create(day, -1)
       })
       .gesture(GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 380 }),
+        LongPressGesture({ duration: 380 }).onAction(() => this.beginDate(day)),
         PanGesture({ direction: PanDirection.All }).onActionUpdate((e: GestureEvent) => this.dragDate(day, e))
           .onActionEnd(() => this.dropDate())
       ).onCancel(() => this.clearDrag()))
@@ -458,7 +499,7 @@ export struct Schedule {
           Text(str(block.row, 'title')).fontSize(16).fontColor($r('app.color.ink'))
           Text((flag(block.row, 'isAllDay') ? '全天' : labelTime(block.start) +
             (str(block.row, 'endsAt') ? ' – ' + labelTime(block.until) : '')) +
-            (str(block.row, 'calendarKey') ? ' · 来自日历' : '')).fontColor($r('app.color.muted')).fontSize(13)
+            (str(block.row, 'calendarKey') ? ' · 来自' + calendarSource(block.row) : '')).fontColor($r('app.color.muted')).fontSize(13)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           .onClick(() => this.go('task', str(block.row, 'taskId')))
         if (!str(block.row, 'calendarKey')) {
@@ -576,7 +617,7 @@ export struct Schedule {
         Row().width('100%').height(2).position({ x: 0, y: this.nowMinute * HOUR_HEIGHT / 60 }).zIndex(2)
           .backgroundColor($r('app.color.danger')).hitTestBehavior(HitTestMode.None)
       }
-    }.width(this.columnWidth()).height(24 * HOUR_HEIGHT)
+    }.width(this.columnWidth()).height(24 * HOUR_HEIGHT).zIndex(this.draggingDay === day ? 4 : 1)
   }
 
   @Builder

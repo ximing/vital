@@ -32,6 +32,12 @@ export function mediaUrl(src: string, assets: Obj[]): string {
   return asset && typeof asset.url === 'string' ? webUrl(asset.url) : ''
 }
 
+/** Opening an article marks it read once. In a two-pane layout the user can
+ * mark it unread from the still-visible inbox without closing the reader. */
+export function articleOpenPatch(opening: boolean, item: Obj, stamp: string): Obj | null {
+  return opening && !!item.id && !item.deletedAt && !item.readAt ? { readAt: stamp } : null
+}
+
 export function captureSource(source: string): string {
   if (source === 'manual') return '手动记录'
   if (source === 'extension') return '插件收藏'
@@ -75,6 +81,42 @@ export function eventTime(iso: string, timezone: string, relative: boolean, now:
   if (change === 1) return relative ? '昨天 ' + clock : '昨天'
   if (relative && change > 1 && change < 7) return change.toString() + ' 天前'
   return when.slice(0, 4) === today.slice(0, 4) ? when.slice(5, 10) : when
+}
+
+/** Preserve API ranking while cursor pages move after an edit. Identical ids
+ * from two collections remain distinct. Insertion never accepts a wrong kind. */
+export function searchPage(previous: Obj[], incoming: Obj[], filter: string): Obj[] {
+  const results = new Map<string, Obj>()
+  for (const hit of previous.concat(incoming)) {
+    const type = String(hit.type)
+    if (filter && type !== filter) continue
+    if (!['task', 'inbox', 'report'].includes(type)) continue
+    const entry = hit[type] as Obj
+    if (!entry || typeof entry.id !== 'string' || !entry.id) continue
+    const key = type + ':' + entry.id
+    if (entry.deletedAt) results.delete(key)
+    else results.set(key, hit)
+  }
+  return Array.from(results.values())
+}
+
+export function heatOpacity(count: number): number {
+  if (!Number.isFinite(count) || count <= 0) return 0
+  return 0.18 + 0.62 * Math.min(count, 5) / 5
+}
+
+export function periodCaption(type: string, start: string, end: string): string {
+  if (type === 'monthly') return start.slice(0, 7)
+  if (type === 'yearly') return start.slice(0, 4)
+  const day = new Date(start + 'T12:00:00Z')
+  if (!Number.isFinite(day.getTime())) return start
+  if (type !== 'weekly') return start + ' · 周' + '日一二三四五六'.charAt(day.getUTCDay())
+  // ISO weeks belong to the year of their Thursday, even around January 1.
+  day.setUTCDate(day.getUTCDate() + 3 - (day.getUTCDay() + 6) % 7)
+  const year = Date.UTC(day.getUTCFullYear(), 0, 1, 12)
+  const week = 1 + Math.floor((day.getTime() - year) / 604800000)
+  const last = end > start && Number.isFinite(Date.parse(end)) ? shiftPeriod(end, 'daily', -1) : shiftPeriod(start, 'daily', 6)
+  return start.slice(5) + ' – ' + last.slice(5) + ' · W' + week.toString()
 }
 
 export const periods: string[] = ['daily', 'weekly', 'monthly', 'yearly']
@@ -150,6 +192,58 @@ export function reportPatch(live: Obj, title: string, body: string): Obj | null 
   return patch
 }
 
+export interface ReportMerge {
+  title: string
+  body: string
+  changes: string[]
+  overwrites: string[]
+}
+
+/** Rebase ONLY the edited fields on a freshly read revision. A notes edit may
+ * share a document with regenerated weekly sections or a newly filled list.
+ * Full-text edits that cannot be isolated must be explicitly confirmed. */
+export function mergeReportDraft(base: Obj, remote: Obj, title: string, body: string): ReportMerge {
+  if (!base.id || remote.id !== base.id || remote.type !== base.type ||
+    typeof remote.revision !== 'number' || !Number.isInteger(remote.revision) ||
+    typeof base.revision !== 'number' || remote.revision < base.revision ||
+    typeof remote.title !== 'string' || typeof remote.bodyMd !== 'string') {
+    throw new Error('远端复盘版本不完整，请稍后重试')
+  }
+  const type = String(base.type)
+  const initialTitle = String(base.title)
+  const localTitle = title.trim() || initialTitle
+  const initial = String(base.bodyMd)
+  const latest = remote.bodyMd
+  const merged: ReportMerge = { title: remote.title, body: latest, changes: [], overwrites: [] }
+  if (localTitle !== initialTitle && localTitle !== remote.title) {
+    merged.title = localTitle
+    merged.changes.push('标题')
+    if (remote.title !== initialTitle) merged.overwrites.push('标题')
+  }
+  if (body === initial || body === latest) return merged
+
+  const oldNotes = notesOf(initial, type)
+  const localNotes = notesOf(body, type)
+  const newNotes = notesOf(latest, type)
+  const notesLabel = type === 'daily' ? '记录段' : '复盘段'
+  if (body === writeNotes(initial, type, localNotes)) {
+    if (newNotes !== localNotes) {
+      merged.body = writeNotes(latest, type, localNotes)
+      merged.changes.push(notesLabel)
+      if (newNotes !== oldNotes) merged.overwrites.push(notesLabel)
+    }
+  } else if (latest !== initial && localNotes === oldNotes && latest === writeNotes(initial, type, newNotes)) {
+    // The local editor changed other sections while a second device wrote notes.
+    merged.body = writeNotes(body, type, newNotes)
+    merged.changes.push('记录以外的正文')
+  } else {
+    merged.body = body
+    merged.changes.push('正文')
+    if (latest !== initial) merged.overwrites.push('全部正文')
+  }
+  return merged
+}
+
 export function appendToken(body: string, kind: string, id: string): string {
   const token = '[[' + kind + ':' + id + ']]'
   if (body.includes(token)) return body
@@ -179,11 +273,45 @@ export interface MarkedText {
   strike: boolean
   code: boolean
   underline: boolean
+  highlight?: boolean
+  script?: string
   reference?: ReportLine
 }
 
 export function plainText(text: string): MarkedText {
   return { text: text, link: '', bold: false, italic: false, strike: false, code: false, underline: false }
+}
+
+/** ProseMirror marks stack, including marks on a link caption. */
+export function articleSpan(text: string, marks: Obj[]): MarkedText {
+  const run = plainText(text)
+  for (const mark of marks) {
+    const type = mark.type
+    if (type === 'link') {
+      const attrs = mark.attrs as Obj
+      if (typeof attrs?.href === 'string') run.link = webUrl(attrs.href)
+    } else if (type === 'bold') run.bold = true
+    else if (type === 'italic') run.italic = true
+    else if (type === 'strike') run.strike = true
+    else if (type === 'code') run.code = true
+    else if (type === 'underline') run.underline = true
+    else if (type === 'highlight') run.highlight = true
+    else if (type === 'superscript' || type === 'subscript') run.script = String(type)
+  }
+  return run
+}
+
+/** Only allow a private image retry for an attachment owned by this document. */
+export function articleAssetId(src: string, assets: Obj[]): string {
+  const ref = /\/api\/v1\/uploads\/([a-f0-9-]+)(?:$|[?#])/i.exec(src)
+  if (!ref || !assets.some((item: Obj) => item.attachmentId === ref[1])) return ''
+  return ref[1]
+}
+
+/** Asset URLs are signed for six hours, independently of article.updatedAt.
+ * Refresh in the last hour as a reader can stay open across sleep/resume. */
+export function renewArticleAssets(loadedAt: number, now: number = Date.now()): boolean {
+  return loadedAt <= 0 || now < loadedAt || now - loadedAt >= 5 * 3600000
 }
 
 // Match opening and closing delimiters in one pass. Inline code and escaped

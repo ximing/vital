@@ -12,6 +12,9 @@ export struct Library {
   @Prop selectedId: string = ''
   @Prop paneWidth: number
   @Prop compact: boolean = true
+  @Prop reportPeriod: string = ''
+  @Prop reportDate: string = ''
+  rememberReport: (period: string, at: string) => void = () => {}
   go: (route: string, id: string) => void = () => {}
   back: () => void = () => {}
 
@@ -24,11 +27,12 @@ export struct Library {
       } else if (this.route === 'capture') {
         Capture({ initial: this.entityId, back: this.back, go: this.go })
       } else if (this.route === 'reports') {
-        Reports({ initialPeriod: this.entityId, compact: this.compact && !this.selectedId, revision: this.revision, go: this.go, selectedId: this.selectedId })
+        Reports({ initialPeriod: this.reportPeriod || this.entityId, initialAt: this.reportDate,
+          remember: this.rememberReport, compact: this.compact && !this.selectedId, revision: this.revision, go: this.go, selectedId: this.selectedId })
       } else if (this.route === 'report') {
         ReportEditor({ reportId: this.entityId, revision: this.revision, go: this.go, paneWidth: this.paneWidth })
       } else {
-        SearchPanel({ selectedId: this.selectedId, choose: (kind: string, id: string) => this.go(kind === 'inbox' ? 'article' : kind, id) })
+        SearchPanel({ revision: this.revision, selectedId: this.selectedId, choose: (kind: string, id: string) => this.go(kind === 'inbox' ? 'article' : kind, id) })
       }
     }.width('100%').height('100%')
   }

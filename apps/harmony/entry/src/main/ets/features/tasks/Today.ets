@@ -4,11 +4,16 @@ import { LengthMetrics } from '@kit.ArkUI'
 import { preferences } from '@kit.ArkData'
 import { http } from '@kit.NetworkKit'
 import { api } from '../../core/Api'
+import { device } from '../../core/Device'
 import { proposalBody } from '../personal/Models'
 import { Obj, obj, rows, flag, num, str } from '../../core/Json'
 import { Chip } from './Controls'
-import { condition, nearestHoliday } from './Briefing'
-import { listPath, localStamp, openToday, todayIn, WEEK } from './Model'
+import {
+  AgendaDay, AgendaSlot, calendarBrief, canUndoThread, condition, DailyPlan, dayPlan, habitInstance, moduleRows, nearestHoliday,
+  PLAN_LABELS, PlanItem, rotatingPicks, targetFor, upcomingAgenda
+} from './Briefing'
+import { EnergyPad, ThreadCard } from './TodayCards'
+import { listPath, localStamp, parseReady, todayIn, WEEK } from './Model'
 
 // Public weather requests use an isolated transport with no Vital authorization header.
 async function weatherData(url: string): Promise<Obj> {
@@ -29,15 +34,21 @@ async function weatherData(url: string): Promise<Obj> {
 
 @Component
 export struct Today {
-  @Prop dashboard: Obj
+  @Prop @Watch('updatePlan') dashboard: Obj
+  @Prop paneWidth: number
   @Prop @Watch('load') revision: number
   @Prop zone: string
   go: (route: string, id: string) => void = () => {}
-  check: (task: Obj) => void = () => {}
+  check: (task: Obj) => Promise<boolean> = () => Promise.resolve(false)
+  energyChange: (dirty: boolean, saving: boolean) => void = () => {}
   @State private habits: Obj[] = []
   @State private proposals: Obj[] = []
   @State private openedProposal: string = ''
-  @State private upcoming: Obj[] = []
+  @State private upcoming: AgendaDay[] = []
+  @State private plan: DailyPlan = new DailyPlan()
+  @State private pickOffset: number = 0
+  @State private expandedDay: string = ''
+  @State private reopen: Obj = {}
   @State private executions: Obj[] = []
   @State private busy: boolean = false
   @State private error: string = ''
@@ -46,6 +57,10 @@ export struct Today {
   @State private weather: string = ''
   @State private locating: boolean = false
   @State private editing: boolean = false
+  private sample: Obj | null = null
+  private lastContext: string = ''
+  private publishing: boolean = false
+  private publishPending: boolean = false
   private store?: preferences.Preferences
   private owner: string = ''
   private seq: number = 0
@@ -54,6 +69,7 @@ export struct Today {
   aboutToAppear(): void {
     this.closed = false
     this.owner = str(api.user, 'id')
+    this.updatePlan()
     this.load()
     const context = this.getUIContext().getHostContext()
     if (context) {
@@ -79,6 +95,45 @@ export struct Today {
       this.store?.flush().catch(() => {})
     } catch {
       this.store = undefined
+    }
+  }
+
+  private calendarAllowed(): boolean {
+    if (!device.enabled('calendar')) return false
+    try {
+      const context = this.getUIContext().getHostContext()
+      return Boolean(context && abilityAccessCtrl.createAtManager().checkAccessTokenSync(
+        context.applicationInfo.accessTokenId, 'ohos.permission.READ_WHOLE_CALENDAR') === 0)
+    } catch {
+      return false
+    }
+  }
+
+  private async publishContext(): Promise<void> {
+    this.publishPending = true
+    if (this.publishing || !this.owner) return
+    this.publishing = true
+    try {
+      // Serialize weather and calendar changes so an older response cannot
+      // replace a more recent one. Recheck consent before every request.
+      while (this.publishPending && !this.closed && this.owner === str(api.user, 'id')) {
+        this.publishPending = false
+        const today = todayIn(this.zone)
+        const meetings = calendarBrief(rows(this.dashboard, 'tasks'), today,
+          (iso: string) => localStamp(iso, this.zone), this.calendarAllowed())
+        if (!meetings && !this.sample && !this.lastContext) return
+        const input: Obj = { weather: this.sample, meetings: meetings }
+        const key = today + JSON.stringify(input)
+        if (key === this.lastContext) continue
+        try {
+          await api.put('/today/layout-context', input)
+          this.lastContext = key
+        } catch {
+          // The next dashboard refresh retries without blocking the local briefing.
+        }
+      }
+    } finally {
+      this.publishing = false
     }
   }
 
@@ -125,10 +180,13 @@ export struct Today {
       this.place = here ? '' : city
       this.persist('city', this.place)
       this.editing = false
-      const sample: Obj = { status: 'ready', place: place, condition: sky, temperatureC: temperature, clothing: clothing }
-      await api.put('/today/layout-context', { weather: sample, meetings: null }).catch((): Obj => ({}))
+      this.sample = { status: 'ready', place: place.slice(0, 80), condition: sky, temperatureC: temperature, clothing: clothing }
+      this.publishContext()
     } catch {
+      if (this.closed || this.owner !== str(api.user, 'id')) return
       this.weather = here ? '定位或天气暂不可用，请输入城市' : '天气暂不可用，点按重试'
+      this.sample = { status: 'unavailable' }
+      this.publishContext()
     } finally {
       this.locating = false
     }
@@ -136,6 +194,7 @@ export struct Today {
 
   private async load(): Promise<void> {
     const seq = ++this.seq
+    this.publishContext()
     try {
       const results = await Promise.all([api.get('/habits'),
         api.get('/agent/actions?feedback=pending&days=7').catch((): Obj => ({})),
@@ -144,8 +203,8 @@ export struct Today {
       if (seq !== this.seq) return
       this.habits = rows(results[0]).filter((row: Obj) => flag(row, 'active'))
       this.proposals = rows(results[1]).slice(0, 3)
-      this.upcoming = rows(results[2]).filter((row: Obj) => this.when(row).slice(0, 10) > todayIn(this.zone))
-        .sort((a: Obj, b: Obj) => this.when(a).localeCompare(this.when(b))).slice(0, 4)
+      this.upcoming = upcomingAgenda(rows(results[2]), todayIn(this.zone),
+        (iso: string) => localStamp(iso, this.zone))
       this.executions = rows(results[3])
       this.error = ''
     } catch (err) {
@@ -153,36 +212,40 @@ export struct Today {
     }
   }
 
-  private when(row: Obj): string {
-    return localStamp(str(row, 'startAt') || str(row, 'dueAt'), this.zone)
-  }
-
-  private async act(path: string, input?: Obj): Promise<void> {
-    if (this.busy) return
+  private async act(path: string, input?: Obj): Promise<boolean> {
+    if (this.busy) return false
     this.busy = true
+    this.error = ''
     try {
       await api.post(path, input)
+      return !this.closed
     } catch (err) {
-      this.error = (err as Error).message
+      if (!this.closed) this.error = (err as Error).message
+      return false
     } finally {
       this.busy = false
     }
   }
 
-  private tick(habit: Obj): void {
-    if (num(habit, 'todayDone') >= num(habit, 'targetCount', 1)) return
+  private async tick(habit: Obj): Promise<void> {
+    if (this.busy || num(habit, 'todayDone') >= targetFor(habit)) return
     const id = str(habit, 'id')
-    const active = rows(this.dashboard, 'tasks').find((item: Obj) => str(item, 'habitId') === id &&
-      openToday(item, todayIn(this.zone), this.zone))
-    if (active) this.check(active)
-    else this.act('/habits/' + id + '/tick')
-  }
-
-  private modules(): Obj[] {
-    const result = rows(obj(this.dashboard, 'layout'), 'modules')
-    if (result.length) return result
-    const fallback: Obj[] = [{ id: 'lead' }, { id: 'weather' }, { id: 'upcoming' }, { id: 'holiday' }, { id: 'focus' }]
-    return fallback
+    const active = habitInstance(rows(this.dashboard, 'tasks'), id)
+    this.busy = true
+    this.error = ''
+    try {
+      if (active) {
+        if (!await this.check(active)) return
+      } else {
+        await api.post('/habits/' + id + '/tick')
+      }
+      // Do not expose the same relay task to the next tap while it is still being replaced.
+      if (!this.closed) await this.load()
+    } catch (err) {
+      if (!this.closed) this.error = (err as Error).message
+    } finally {
+      this.busy = false
+    }
   }
 
   private toggle(): void {
@@ -205,9 +268,13 @@ export struct Today {
         .fontColor($r('app.color.ink')).fontSize(18).fontWeight(FontWeight.Bold).layoutWeight(1)
       Chip({ label: '记录精力', tap: () => this.go('energy', '') })
     }.width('100%')
+    EnergyPad({ revision: this.revision, zone: this.zone, changed: this.energyChange })
     Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
       Chip({ label: '待处理 ' + num(data, 'inboxPending'), tap: () => this.go('inbox', '') })
-      Chip({ label: '复盘 ' + num(data, 'reportStreak') + ' 天', tap: () => {
+      if (num(data, 'reportStreak') > 0) {
+        Chip({ label: '连续复盘 ' + num(data, 'reportStreak') + ' 天', tap: () => this.go('reports', '') })
+      }
+      Chip({ label: str(data, 'todayReportId') ? '今日已复盘' : '写今日复盘', tap: () => {
         if (str(data, 'todayReportId')) this.go('report', str(data, 'todayReportId'))
         else this.go('reports', '')
       } })
@@ -215,8 +282,10 @@ export struct Today {
         Chip({ label: str(obj(data, 'upcomingDay'), 'name') + ' · ' + num(obj(data, 'upcomingDay'), 'daysUntil') + ' 天',
           tap: () => this.go('days', str(obj(data, 'upcomingDay'), 'id')) })
       }
-      Chip({ label: '活动 ' + this.agentCount('running') + ' 运行 · ' + this.agentCount('failed') + ' 失败',
-        tap: () => this.go('activity', '') })
+      if (this.agentCount('running') + this.agentCount('failed') > 0) {
+        Chip({ label: '活动 ' + this.agentCount('running') + ' 运行 · ' + this.agentCount('failed') + ' 失败',
+          tap: () => this.go('activity', '') })
+      }
     }
   }
 
@@ -236,51 +305,172 @@ export struct Today {
     }
   }
 
+  private updatePlan(): void {
+    this.publishContext()
+    this.plan = dayPlan(rows(this.dashboard, 'tasks'), rows(obj(this.dashboard, 'now'), 'recommendations'),
+      todayIn(this.zone), (iso: string) => localStamp(iso, this.zone))
+  }
+
+  private labels(pick: Obj): string {
+    const meta: string[] = []
+    const thread = rows(this.dashboard, 'outcomes').find((row: Obj) => row.id === pick.outcomeId)
+    if (thread) meta.push(str(thread, 'name'))
+    meta.push(pick.estimateMinutes === null || pick.estimateMinutes === undefined ?
+      '未估时' : num(pick, 'estimateMinutes') + ' 分钟')
+    const due = localStamp(str(pick, 'dueAt'), this.zone)
+    if (due) meta.push(due.slice(0, 10) === todayIn(this.zone) ?
+      '今天' + (due.endsWith('T00:00') ? '' : ' ' + due.slice(11)) : due.slice(5, 10))
+    return meta.join(' · ')
+  }
+
+  @Builder
+  recommendation(pick: Obj) {
+    Column({ space: 6 }) {
+      Text(str(pick, 'title')).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.labels(pick)).fontSize(13).lineHeight('19fp').fontColor($r('app.color.muted'))
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(12)
+      .backgroundColor($r('app.color.surface')).onClick(() => this.go('task', str(pick, 'taskId')))
+  }
+
+  @Builder
+  focus() {
+    if (this.plan.picks.length) {
+      Row() {
+        Text('建议先做').fontWeight(FontWeight.Medium).fontSize(16).fontColor($r('app.color.deep')).layoutWeight(1)
+        if (this.plan.picks.length > 1) {
+          Button('换一换').height(44).fontSize(14).fontColor($r('app.color.deep')).backgroundColor(Color.Transparent)
+            .onClick(() => this.pickOffset = (this.pickOffset + 1) % this.plan.picks.length)
+        }
+      }.width('100%')
+      if (this.paneWidth >= 440) {
+        Row({ space: 8 }) {
+          ForEach(rotatingPicks(this.plan.picks, this.pickOffset), (pick: Obj) => {
+            Column() {
+              this.recommendation(pick)
+            }.layoutWeight(1)
+          })
+        }.width('100%').alignItems(VerticalAlign.Top)
+      } else {
+        ForEach(rotatingPicks(this.plan.picks, this.pickOffset), (pick: Obj) => {
+          this.recommendation(pick)
+        })
+      }
+    }
+  }
+
+  @Builder
+  future() {
+    Text('未来七天').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+    if (!this.upcoming.length) {
+      Text('暂时没有安排').fontSize(14).fontColor($r('app.color.muted'))
+    }
+    ForEach(this.upcoming, (entry: AgendaDay) => {
+      Column({ space: 2 }) {
+        Row() {
+          Text(entry.day.slice(5) + '  周' + WEEK[new Date(entry.day + 'T00:00Z').getUTCDay()])
+            .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep')).layoutWeight(1)
+          if (entry.slots.length > 4) {
+            Button(this.expandedDay === entry.day ? '收起' : '另有 ' + (entry.slots.length - 4) + ' 项')
+              .height(44).fontSize(13).fontColor($r('app.color.deep')).backgroundColor(Color.Transparent)
+              .onClick(() => this.expandedDay = this.expandedDay === entry.day ? '' : entry.day)
+          }
+        }.width('100%')
+        ForEach(entry.slots.slice(0, this.expandedDay === entry.day ? entry.slots.length : 4), (slot: AgendaSlot) => {
+          Row({ space: 8 }) {
+            Text(slot.clock || '全天').fontSize(13).fontColor($r('app.color.muted'))
+            Text(slot.title + (slot.count > 1 ? ' × ' + slot.count : '')).fontSize(15)
+              .fontColor($r('app.color.ink')).layoutWeight(1)
+          }.width('100%').constraintSize({ minHeight: 44 }).onClick(() => this.go('task', slot.id))
+        })
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(10).borderRadius(12)
+        .backgroundColor($r('app.color.surface'))
+    })
+  }
+
+  @Builder
+  moduleItem(module: Obj) {
+    if (str(module, 'id') === 'note') {
+      Text(str(module, 'text')).fontSize(16).fontColor($r('app.color.ink'))
+    } else if (str(module, 'id') === 'lead') {
+      if (this.plan.tally) {
+        Text(this.plan.tally).fontSize(14).fontColor($r('app.color.deep'))
+      }
+      ForEach(this.plan.entries, (entry: PlanItem) => {
+        Row({ space: 8 }) {
+          Text(PLAN_LABELS[entry.rank]).fontSize(13)
+            .fontColor(entry.rank < 2 ? $r('app.color.danger') : $r('app.color.deep'))
+          Text(str(entry.task, 'title')).fontSize(15).fontColor($r('app.color.ink')).layoutWeight(1)
+          if (entry.when) {
+            Text(entry.when).fontSize(13).fontColor($r('app.color.muted'))
+          }
+        }.width('100%').constraintSize({ minHeight: 44 }).onClick(() => this.go('task', str(entry.task, 'id')))
+      })
+      if (!this.plan.titles.length) {
+        Text('今天的待办已清空').fontSize(14).fontColor($r('app.color.muted'))
+      } else if (this.plan.titles.length > this.plan.entries.length) {
+        Text((this.plan.entries.length ? '另有 ' : '共有 ') + (this.plan.titles.length - this.plan.entries.length) + ' 项待办')
+          .fontSize(14).fontColor($r('app.color.muted'))
+      }
+    } else if (str(module, 'id') === 'weather') {
+      this.weatherLine()
+    } else if (str(module, 'id') === 'upcoming') {
+      this.future()
+    } else if (str(module, 'id') === 'holiday') {
+      Text(nearestHoliday(todayIn(this.zone))).fontColor($r('app.color.deep')).fontSize(14)
+        .constraintSize({ minHeight: 44 }).onClick(() => this.go('days', ''))
+    } else if (str(module, 'id') === 'focus') {
+      this.focus()
+    }
+  }
+
   @Builder
   brief(now: Obj) {
-    Column({ space: 11 }) {
+    Column({ space: 8 }) {
       Row() {
         Text(flag(now, 'quiet') ? '安静时段' : '当前可用 ' + num(now, 'continuousMinutes') + ' 分钟')
           .fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.deep')).layoutWeight(1)
-        Text(this.expanded ? '收起 ⌃' : '速览 ⌄').fontSize(14).fontColor($r('app.color.accent'))
+        Text(this.expanded ? '收起 ⌃' : '展开速览 ⌄').fontSize(14).fontColor($r('app.color.accent'))
       }.width('100%').constraintSize({ minHeight: 44 }).onClick(() => this.toggle())
       if (this.expanded) {
-        ForEach(this.modules(), (item: Obj) => {
-          if (str(item, 'id') === 'note') {
-            Text(str(item, 'text')).fontSize(16).fontColor($r('app.color.ink'))
-          } else if (str(item, 'id') === 'lead' && str(now, 'reason')) {
-            Text(str(now, 'reason')).fontSize(15).lineHeight(21).fontColor($r('app.color.ink'))
-          } else if (str(item, 'id') === 'weather') {
-            this.weatherLine()
-          } else if (str(item, 'id') === 'upcoming') {
-            ForEach(this.upcoming, (row: Obj) => {
-              Text(this.when(row).slice(5, 10) + '   ' + str(row, 'title')).fontColor($r('app.color.ink')).fontSize(14)
-                .onClick(() => this.go('task', str(row, 'id')))
+        if (str(now, 'reason') && !flag(now, 'quiet')) {
+          Text(str(now, 'reason')).fontSize(14).lineHeight('20fp').fontColor($r('app.color.deep'))
+        }
+        ForEach(moduleRows(rows(obj(this.dashboard, 'layout'), 'modules'), this.plan.titles,
+          this.paneWidth >= 430 && !this.editing), (pair: Obj[]) => {
+          Row({ space: 8 }) {
+            ForEach(pair, (part: Obj) => {
+              Column({ space: 4 }) {
+                this.moduleItem(part)
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             })
-          } else if (str(item, 'id') === 'holiday') {
-            Text(nearestHoliday(todayIn(this.zone))).fontColor($r('app.color.deep')).fontSize(14)
-              .onClick(() => this.go('days', ''))
-          } else if (str(item, 'id') === 'focus') {
-            ForEach(rows(now, 'recommendations'), (pick: Obj) => {
-              Text('优先处理  ·  ' + str(pick, 'title')).fontSize(15).fontColor($r('app.color.deep'))
-                .onClick(() => this.go('task', str(pick, 'taskId')))
-            })
-          }
+          }.width('100%').alignItems(VerticalAlign.Top)
         })
+      } else {
+        if (this.weather) {
+          Text(this.weather).fontSize(14).fontColor($r('app.color.deep'))
+        }
+        Text(nearestHoliday(todayIn(this.zone)) + (this.plan.tally ? '    ' + this.plan.tally : ''))
+          .fontSize(14).lineHeight('21fp').fontColor($r('app.color.deep'))
+        if (this.plan.picks.length) {
+          Text('建议先做  ·  ' + str(this.plan.picks[0], 'title')).fontSize(15).fontWeight(FontWeight.Medium)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.deep'))
+            .constraintSize({ minHeight: 44 }).onClick(() => this.go('task', str(this.plan.picks[0], 'taskId')))
+        }
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(18).backgroundColor($r('app.color.accentSoft'))
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(18).backgroundColor($r('app.color.accentSoft'))
   }
 
   @Builder
   habitLane() {
     Row() {
       Text('习惯').fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
-      Text('管理  ›').fontSize(14).fontColor($r('app.color.accent')).padding(6).onClick(() => this.go('habits', ''))
+      Text('管理  ›').fontSize(14).fontColor($r('app.color.accent')).padding(6).constraintSize({ minHeight: 44 }).onClick(() => this.go('habits', ''))
     }.width('100%')
     Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
       ForEach(this.habits, (habit: Obj) => {
-        Chip({ label: str(habit, 'name') + '  ' + num(habit, 'todayDone') + '/' + num(habit, 'targetCount', 1),
-          active: num(habit, 'todayDone') >= num(habit, 'targetCount', 1), tap: () => this.tick(habit) })
+        Chip({ label: str(habit, 'name') + '  ' + Math.min(num(habit, 'todayDone'), targetFor(habit)) + '/' + targetFor(habit),
+          active: num(habit, 'todayDone') >= targetFor(habit), tap: () => this.tick(habit) })
       })
       if (!this.habits.length && !this.error) {
         Chip({ label: '＋ 喝水', tap: () => this.act('/habits', { name: '喝水', kind: 'count',
@@ -291,25 +481,45 @@ export struct Today {
     }
   }
 
+  private async threadAction(thread: Obj, command: string): Promise<void> {
+    if (this.busy) return
+    const id = str(thread, 'id')
+    if (command === 'open') {
+      this.go('thread', id)
+      return
+    }
+    if (command === 'undo' && !canUndoThread(thread)) {
+      this.error = '撤销时间已过，线程仍保留'
+      return
+    }
+    if (!['close', 'reopen', 'undo', 'refresh'].includes(command)) return
+    if (await this.act('/outcomes/' + id + '/' + command)) {
+      if (command === 'close') this.reopen = thread
+      else if (str(this.reopen, 'id') === id) this.reopen = {}
+    }
+  }
+
   @Builder
   threads() {
     Row() {
       Text('线程').fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
-      Text('全部  ›').fontSize(14).fontColor($r('app.color.accent')).padding(6).onClick(() => this.go('threads', ''))
+      Text('全部  ›').fontSize(14).fontColor($r('app.color.accent')).padding(6)
+        .constraintSize({ minHeight: 44 }).onClick(() => this.go('threads', ''))
     }.width('100%')
+    if (str(this.reopen, 'id')) {
+      Row({ space: 8 }) {
+        Text('已关闭「' + str(this.reopen, 'name') + '」').layoutWeight(1).fontSize(14).fontColor($r('app.color.muted'))
+        Chip({ label: '重开', tap: () => this.threadAction(this.reopen, 'reopen') })
+      }.width('100%').enabled(!this.busy)
+    }
     Scroll() {
       Row({ space: 8 }) {
         ForEach(rows(this.dashboard, 'outcomes'), (thread: Obj) => {
-          Column({ space: 6 }) {
-            Text(str(thread, 'name')).fontSize(15).maxLines(1).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-            Text(str(thread, 'agentHeadline') || str(thread, 'ruleNextStep') || num(thread, 'openTaskCount') + ' 项未完成')
-              .maxLines(2).fontSize(13).fontColor($r('app.color.muted')).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.width(190).height(104).padding(14).alignItems(HorizontalAlign.Start)
-            .backgroundColor($r('app.color.surface')).borderRadius(16)
-            .onClick(() => this.go('thread', str(thread, 'id')))
+          ThreadCard({ thread: thread, cardWidth: Math.max(208, Math.min(296, this.paneWidth - 74)),
+            act: (item: Obj, command: string) => this.threadAction(item, command) })
         })
         Chip({ label: '＋ 新建线程', tap: () => this.go('threads', 'new') })
-      }
+      }.alignItems(VerticalAlign.Top)
     }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
   }
 
@@ -317,17 +527,19 @@ export struct Today {
     Column({ space: 10 }) {
       this.pulse(obj(this.dashboard, 'pulse'))
       this.brief(obj(this.dashboard, 'now'))
-      if (!rows(obj(api.user, 'llm'), 'providers').length) {
+      if (!parseReady(api.user, 'agent.headline')) {
         Text('设置模型，开启智能建议  ›').fontSize(14).fontColor($r('app.color.accent')).onClick(() => this.go('settings', 'llm'))
       }
       if (this.error) {
         Text(this.error + ' · 点按重试').fontSize(14).fontColor($r('app.color.danger')).onClick(() => this.load())
       }
       this.habitLane()
-      if (rows(this.dashboard, 'outcomes').length) {
-        this.threads()
-      } else {
-        Chip({ label: '＋ 新建线程', tap: () => this.go('threads', 'new') })
+      this.threads()
+      if (this.proposals.length) {
+        Row() {
+          Text('智能建议').fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+          Chip({ label: '全部活动', tap: () => this.go('activity', '') })
+        }.width('100%')
       }
       ForEach(this.proposals, (proposal: Obj) => {
         Column({ space: 8 }) {

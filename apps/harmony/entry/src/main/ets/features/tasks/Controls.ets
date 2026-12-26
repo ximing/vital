@@ -1,7 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
 import { Obj, flag, num, obj, str, ymd } from '../../core/Json'
-import { labelTime, localStamp, overdue, PRIORITY, shiftDay, todayIn, versionedPatch } from './Model'
+import { calendarSource, labelTime, localStamp, overdue, PRIORITY, shiftDay, todayIn, versionedPatch } from './Model'
 
 export function markTask(key: string): void {
   if (flag(obj(api.user, 'onboarding'), key)) return
@@ -90,6 +90,7 @@ export struct DateField {
 export struct TaskLine {
   @Prop task: Obj
   @Prop selected: boolean = false
+  @Prop showMenu: boolean = false
   @Prop zone: string
   @Prop tags: Obj[] = []
   @Prop lists: Obj[] = []
@@ -162,7 +163,7 @@ export struct TaskLine {
     const due = localStamp(str(this.task, 'dueAt') || str(this.task, 'startAt'), this.zone)
     if (due) items.push((overdue(this.task, this.zone) ? '逾期 ' : '') +
       due.slice(5, 10) + (flag(this.task, 'isAllDay') ? '' : ' ' + due.slice(11)))
-    if (str(this.task, 'calendarKey')) items.push('来自日历')
+    if (str(this.task, 'calendarKey')) items.push('来自' + calendarSource(this.task))
     if (str(this.task, 'recurrence') || str(this.task, 'recurrenceKind')) items.push('重复')
     if (num(this.task, 'estimateMinutes')) items.push(num(this.task, 'estimateMinutes') + ' 分钟')
     if (num(this.task, 'priority', 3) < 3) items.push(PRIORITY[num(this.task, 'priority')])
@@ -202,6 +203,11 @@ export struct TaskLine {
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1).padding({ top: 12, bottom: 12, right: 8 })
         .onClick(() => this.open(str(this.task, 'id')))
+      if (this.showMenu && this.shortcut) {
+        Button('···', { type: ButtonType.Circle }).width(44).height(44)
+          .fontSize(18).backgroundColor(Color.Transparent).fontColor($r('app.color.muted'))
+          .accessibilityText('任务操作 ' + str(this.task, 'title')).bindMenu(this.quickMenu)
+      }
     }.width('100%').padding({ left: str(this.task, 'parentId') ? 24 : 4 })
       .backgroundColor(this.selected ? $r('app.color.accentSoft') : $r('app.color.surface')).borderRadius(16)
       .bindContextMenu(this.quickMenu, ResponseType.LongPress)

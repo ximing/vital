@@ -5,7 +5,7 @@ import { SaveQueue } from './SaveQueue'
 import { guard } from '../../core/Guard'
 import { Obj, flag, obj, rows, str } from '../../core/Json'
 import { Chip, DateField, TaskLine, toggleTask, markTask } from './Controls'
-import { editorBody, listPath, PRIORITY, shiftDay, TaskFields, todayIn, versionedPatch } from './Model'
+import { calendarHint, canDraft, editorBody, listPath, newTaskFields, newerVersion, PRIORITY, shiftDay, TaskFields, todayIn, versionedPatch } from './Model'
 
 const REPEAT = ['', 'daily', 'weekly', 'monthly', 'yearly', 'weekdays', 'weekends', 'holidays', 'legal_workdays']
 const REPEAT_LABEL = ['不重复', '每天', '每周', '每月', '每年', '周一至周五', '周末', '节假日', '法定工作日']
@@ -19,7 +19,9 @@ export struct TaskEditor {
   @Prop entityId: string
   @Prop paneWidth: number
   @Prop initialTitle: string = ''
-  @Prop @Watch('syncRelated') revision: number
+  @Prop initialList: string = ''
+  @Prop initialDay: string = ''
+  @Prop @Watch('syncVisible') revision: number
   go: (route: string, id: string) => void = () => {}
   back: () => void = () => {}
   @State private task: Obj = {}
@@ -28,6 +30,12 @@ export struct TaskEditor {
   @State private tags: Obj[] = []
   @State private threads: Obj[] = []
   @State private children: Obj[] = []
+  @State private parentTitle: string = ''
+  @State private childCursor: string = ''
+  @State private loadingChildren: boolean = false
+  private childList: string = ''
+  private childRequest: number = 0
+  private childPages: number = 1
   @State private proposals: Obj[] = []
   @State private agentStatus: string = ''
   @State private tagName: string = ''
@@ -83,6 +91,7 @@ export struct TaskEditor {
       return
     }
     const snapshot = JSON.stringify(this.form)
+    const wasDraftable = canDraft(this.task)
     this.writing = true
     this.saveError = ''
     try {
@@ -96,6 +105,7 @@ export struct TaskEditor {
       this.baseline = snapshot
       this.savedOnce = true
       this.pending = this.changed()
+      if (wasDraftable !== canDraft(this.task)) this.syncRelated()
     } catch (err) {
       if (!this.closed) {
         this.conflict = (err as ApiError).status === 409
@@ -184,12 +194,10 @@ export struct TaskEditor {
       this.tags = rows(result[1])
       this.accepting = true
       this.task = result[2]
-      this.form = new TaskFields(this.task, str(api.user, 'timezone', 'UTC'))
-      if (!this.entityId) {
-        const inbox = this.lists.find((row: Obj) => str(row, 'kind') === 'inbox')
-        if (inbox) this.form.listId = str(inbox, 'id')
-        this.form.due = todayIn(this.form.zone) + 'T09:00'
-      }
+      const zone = str(api.user, 'timezone', 'UTC')
+      this.form = this.entityId ? new TaskFields(this.task, zone) :
+        newTaskFields(this.lists, zone, this.initialList, this.initialDay, todayIn(zone))
+      if (!this.entityId && !this.form.listId) this.error = '原清单不可用，请重新选择清单'
       this.baseline = JSON.stringify(this.form)
       if (!this.entityId && this.initialTitle) this.form.title = this.initialTitle
       this.accepting = false
@@ -203,24 +211,30 @@ export struct TaskEditor {
     }
   }
 
-  private async syncRelated(): Promise<void> {
+  private syncVisible(): void {
+    this.syncRelated(true)
+  }
+
+  private async syncRelated(reload: boolean = false): Promise<void> {
     if (!this.ready || this.closed) return
-    // Refresh side data independently from the draft being edited.
     clearTimeout(this.poll)
     const seq = ++this.generation
-    if (this.entityId && !this.busy && !this.writing && !this.conflict && !this.changed()) {
-      // A list action or another device may have revised the task while a split editor is visible.
+    if (reload && this.entityId && !this.busy && !this.writing && !this.conflict && !this.changed()) {
+      // Refresh the parent before looking up its list. A move in the neighboring
+      // pane changes which list contains its children.
       const seen = str(this.task, 'updatedAt')
-      api.get('/tasks/' + this.entityId).then((current: Obj) => {
-        if (this.closed || seq !== this.generation || this.busy || this.writing || this.conflict ||
-          this.changed() || str(this.task, 'updatedAt') !== seen || str(current, 'updatedAt') === seen) return
-        this.adopt(current)
-      }).catch((err: Error) => {
+      try {
+        const current = await api.get('/tasks/' + this.entityId)
+        if (this.closed || seq !== this.generation) return
+        if (!this.busy && !this.writing && !this.conflict && !this.changed() &&
+          str(this.task, 'updatedAt') === seen && newerVersion(str(current, 'updatedAt'), seen)) this.adopt(current)
+      } catch (err) {
         if (!this.closed && seq === this.generation && err instanceof ApiError && err.status === 404) {
           this.error = '该任务已删除'
         }
-      })
+      }
     }
+    if (this.closed || seq !== this.generation) return
     try {
       const threads = await api.get('/outcomes?status=open')
       if (seq === this.generation) this.threads = rows(threads)
@@ -229,28 +243,77 @@ export struct TaskEditor {
     }
     if (!this.entityId || this.generation !== seq) return
     const id = this.entityId
-    if (!str(this.task, 'parentId')) {
+    const parentId = str(this.task, 'parentId')
+    if (parentId) {
       try {
-        const page = await api.get(listPath(str(this.task, 'listId')))
-        if (seq === this.generation) this.children = rows(page).filter((item: Obj) => str(item, 'parentId') === id)
-      } catch (err) {
-        if (seq === this.generation) this.error = (err as Error).message
+        const parent = await api.get('/tasks/' + parentId)
+        if (seq === this.generation) this.parentTitle = str(parent, 'title')
+      } catch {
+        if (seq === this.generation) this.parentTitle = ''
       }
+    } else {
+      await this.loadChildren(seq, false)
     }
     if (seq !== this.generation) return
-    try {
-      const result = await Promise.all([api.get('/tasks/' + id + '/draft'),
-        api.get('/agent/actions?targetType=task&targetId=' + id + '&feedback=pending')])
-      if (seq !== this.generation) return
-      this.agentStatus = str(result[0], 'status')
-      const proposals = rows(result[1]).filter((item: Obj) => str(item, 'actionType') === 'task.decompose')
-      const proposal = obj(result[0], 'action')
-      if (str(proposal, 'id')) proposals.unshift(proposal)
-      this.proposals = proposals
-      if (this.agentStatus === 'queued') this.poll = setTimeout(() => this.syncRelated(), 4500)
-    } catch {
-      if (seq === this.generation) this.agentStatus = 'failed'
+    // The draft endpoint rejects non-delegable and closed tasks. Decomposition proposals
+    // are independent, so one endpoint being unavailable must not hide the other.
+    const draft = canDraft(this.task) ?
+      api.get('/tasks/' + id + '/draft').catch((): Obj => ({ status: 'failed' })) : Promise.resolve<Obj>({})
+    const actions = api.get('/agent/actions?targetType=task&targetId=' + id + '&feedback=pending')
+      .catch((): Obj => ({}))
+    const result = await Promise.all([draft, actions])
+    if (seq !== this.generation || this.closed) return
+    this.agentStatus = str(result[0], 'status')
+    const proposals = rows(result[1]).filter((item: Obj) => str(item, 'actionType') === 'task.decompose')
+    const proposal = obj(result[0], 'action')
+    if (str(proposal, 'id') && canDraft(this.task)) proposals.unshift(proposal)
+    this.proposals = proposals
+    if (this.agentStatus === 'queued') this.poll = setTimeout(() => this.syncRelated(), 4500)
+  }
+
+  private async loadChildren(seq: number, more: boolean): Promise<void> {
+    const list = str(this.task, 'listId')
+    if (!list || !this.entityId || this.closed) return
+    const request = ++this.childRequest
+    const id = this.entityId
+    if (list !== this.childList) {
+      this.childList = list
+      this.childPages = 1
+      this.childCursor = ''
+      this.children = []
     }
+    this.loadingChildren = true
+    try {
+      const pages = more ? 1 : this.childPages
+      let cursor = more ? this.childCursor : ''
+      const entries: Obj[] = more ? this.children.slice() : []
+      const seen = new Set(entries.map((item: Obj) => str(item, 'id')))
+      for (let i = 0; i < pages; i++) {
+        const page = await api.get(listPath(list, cursor))
+        if (seq !== this.generation || request !== this.childRequest || list !== str(this.task, 'listId')) return
+        for (const item of rows(page)) {
+          const childId = str(item, 'id')
+          if (item.parentId !== id || item.deletedAt || seen.has(childId)) continue
+          entries.push(item)
+          seen.add(childId)
+        }
+        cursor = str(page, 'nextCursor')
+        if (!cursor) break
+      }
+      if (more) this.childPages++
+      this.children = entries
+      this.childCursor = cursor
+    } catch (err) {
+      if (seq === this.generation && request === this.childRequest) this.error = (err as Error).message
+    } finally {
+      if (request === this.childRequest) this.loadingChildren = false
+    }
+  }
+
+  private childLabel(): string {
+    if (!this.children.length) return '子任务'
+    const done = this.children.filter((row: Obj) => row.status === 'done').length
+    return '子任务  ·  ' + done + '/' + this.children.length
   }
 
   private async execute(work: () => Promise<void>, finish: boolean = false): Promise<void> {
@@ -284,13 +347,16 @@ export struct TaskEditor {
     this.tagName = ''
   }
 
-  private async addChild(): Promise<void> {
+  // ArkUI uses addChild to register the child components that receive @Prop updates.
+  private async createSubtask(): Promise<void> {
     if (!this.subTitle.trim() || !this.entityId) return
     await this.flush()
     const child = await api.post('/tasks', {
       title: this.subTitle.trim(), parentId: this.entityId, listId: str(this.task, 'listId')
     })
-    this.children = this.children.concat([child])
+    this.childRequest++
+    this.loadingChildren = false
+    this.children = this.children.filter((row: Obj) => row.id !== child.id).concat([child])
     this.subTitle = ''
   }
 
@@ -351,6 +417,11 @@ export struct TaskEditor {
 
   @Builder
   basics() {
+    if (str(this.task, 'parentId')) {
+      Text('‹  主任务' + (this.parentTitle ? '  ·  ' + this.parentTitle : '')).width('100%')
+        .fontSize(15).fontColor($r('app.color.accent')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ minHeight: 44 }).onClick(() => this.go('task', str(this.task, 'parentId')))
+    }
     TextArea({ text: this.form.title, placeholder: '任务标题' })
       .fontColor($r('app.color.ink')).fontSize(20).fontWeight(FontWeight.Medium)
       .backgroundColor($r('app.color.elevated')).constraintSize({ minHeight: 48 }).maxLength(500).maxLines(5).onChange((s: string) => this.form.title = s)
@@ -379,18 +450,34 @@ export struct TaskEditor {
         .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).maxLength(6)
         .height(48).layoutWeight(1).onChange((s: string) => this.form.estimate = s)
     }
+    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+      ForEach([15, 30, 60, 120], (minutes: number) => {
+        Chip({ label: minutes + ' 分', active: this.form.estimate === String(minutes),
+          tap: () => this.form.estimate = this.form.estimate === String(minutes) ? '' : String(minutes) })
+      })
+      if (this.form.estimate) {
+        Chip({ label: '清除估时', tap: () => this.form.estimate = '' })
+      }
+    }
   }
 
   @Builder
   schedule() {
     this.caption('时间  ·  ' + this.form.zone)
     if (str(this.task, 'calendarKey')) {
-      Text('来自系统日历，请在日历中调整时间。').fontColor($r('app.color.muted')).fontSize(14)
+      if (this.form.start || this.form.due) {
+        Text('开始  ·  ' + (this.form.allDay ? (this.form.start || this.form.due).slice(0, 10) + ' 全天' :
+          (this.form.start || this.form.due).replace('T', ' '))).fontColor($r('app.color.ink')).fontSize(16)
+      }
+      Text(calendarHint(this.task)).fontColor($r('app.color.muted')).fontSize(14)
     } else {
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
         Chip({ label: '全天', active: this.form.allDay, tap: () => this.switchAllDay() })
-        Chip({ label: '今天', tap: () => this.retime(todayIn(this.form.zone)) })
-        Chip({ label: '明天', tap: () => this.retime(shiftDay(todayIn(this.form.zone), 1)) })
+        ForEach([0, 1, 7], (offset: number, index: number) => {
+          Chip({ label: ['今天', '明天', '下周'][index],
+            active: this.form.due.slice(0, 10) === shiftDay(todayIn(this.form.zone), offset),
+            tap: () => this.retime(shiftDay(todayIn(this.form.zone), offset)) })
+        })
         Chip({ label: '不安排', tap: () => {
           this.form.start = ''
           this.changeDue('')
@@ -414,7 +501,10 @@ export struct TaskEditor {
       }
       if (this.form.reminder === 'custom') {
         DateField({ label: '时间', stamp: this.form.remindAt, dayOnly: false,
-          fallback: todayIn(this.form.zone), change: (s: string) => this.form.remindAt = s })
+          fallback: todayIn(this.form.zone), change: (s: string) => {
+            this.form.remindAt = s
+            if (!s) this.form.reminder = 'none'
+          } })
       }
       if (this.form.due || this.form.repeat) {
         this.caption('重复')
@@ -473,10 +563,15 @@ export struct TaskEditor {
     }
   }
 
+  private visibleProposals(): Obj[] {
+    return this.form.delegable ? this.proposals :
+      this.proposals.filter((action: Obj) => str(action, 'actionType') === 'task.decompose')
+  }
+
   @Builder
   related() {
     if (!str(this.task, 'parentId')) {
-      this.caption('子任务')
+      this.caption(this.childLabel())
       ForEach(this.children, (child: Obj) => {
         TaskLine({ task: child, zone: this.form.zone, open: (id: string) => this.go('task', id),
           check: (row: Obj) => this.execute(async () => {
@@ -484,34 +579,41 @@ export struct TaskEditor {
             this.syncRelated()
           }) })
       })
+      if (this.childCursor) {
+        Chip({ label: this.loadingChildren ? '正在查找…' : '查找更多子任务', tap: () => {
+          if (!this.loadingChildren) this.loadChildren(this.generation, true)
+        } })
+      }
       Row({ space: 8 }) {
         TextInput({ text: this.subTitle, placeholder: '添加子任务' }).height(48).maxLength(500).layoutWeight(1)
           .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
-          .onChange((s: string) => this.subTitle = s).onSubmit(() => this.execute(() => this.addChild()))
-        Chip({ label: '创建', tap: () => this.execute(() => this.addChild()) })
+          .onChange((s: string) => this.subTitle = s).onSubmit(() => this.execute(() => this.createSubtask()))
+        Chip({ label: '创建', tap: () => this.execute(() => this.createSubtask()) })
       }
     }
     if (this.form.status === 'todo' || this.form.status === 'doing') {
       this.caption('智能助手')
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
         Chip({ label: '允许代拟计划', active: this.form.delegable, tap: () => this.form.delegable = !this.form.delegable })
-        if (this.agentStatus === 'queued') {
+        if (this.form.delegable && this.agentStatus === 'queued') {
           Text('起草中…').fontColor($r('app.color.muted'))
-        } else if (this.agentStatus !== 'pending') {
+        } else if (this.form.delegable && this.agentStatus !== 'pending') {
           Chip({ label: this.agentStatus === 'failed' ? '重新起草' : '起草计划', tap: () => this.execute(async () => {
             await this.save()
+            if (!canDraft(this.task)) throw new Error('请先允许代拟计划并保存任务')
             const result = await api.post('/tasks/' + this.entityId + '/draft', {})
             this.agentStatus = str(result, 'status')
             this.syncRelated()
           }) })
         }
       }
-      ForEach(this.proposals, (action: Obj) => {
+      ForEach(this.visibleProposals(), (action: Obj) => {
         Column({ space: 8 }) {
           Text(str(obj(action, 'payload'), 'draft') || str(action, 'payloadSummary', '建议子任务'))
             .fontSize(15).fontColor($r('app.color.ink'))
           ForEach(rows(obj(action, 'payload'), 'subtasks'), (item: Obj) => {
-            Text('· ' + str(item, 'title')).fontSize(14).fontColor($r('app.color.muted'))
+            Text('· ' + str(item, 'title') + (typeof item.estimateMinutes === 'number' ?
+              '  ·  ' + item.estimateMinutes + ' 分钟' : '')).fontSize(14).fontColor($r('app.color.muted'))
           })
           Row({ space: 8 }) {
             Chip({ label: '采纳', active: true, tap: () => this.execute(() => this.settle(action, 'accepted')) })

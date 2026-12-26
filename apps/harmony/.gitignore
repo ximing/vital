@@ -19,3 +19,6 @@ oh_modules/
 agconnect-services.json
 build-profile.local.json5
 **/oh-package-lock.json5
+*.pwd
+*.csr
+release/

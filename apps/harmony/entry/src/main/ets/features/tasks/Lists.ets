@@ -130,7 +130,7 @@ export struct Lists {
       Chip({ label: flag(row, 'pinned') ? '取消置顶' : '置顶',
         tap: () => this.run(() => this.update({ pinned: !flag(row, 'pinned') })) })
       Chip({ label: '图片图标', tap: () => this.run(() => this.icon()) })
-      ForEach(['⭐', '📚', '💼', '🌱', '🏠', '✈️'], (icon: string) => {
+      ForEach(['📌', '📚', '🏃', '💡', '🏠', '💼', '🎯', '🌿', '✨', '📝', '🧪', '🧳', '⭐', '🌱', '✈️'], (icon: string) => {
         Chip({ label: icon, tap: () => this.run(() => this.update({ icon: icon, iconAttachmentId: null })) })
       })
       Chip({ label: '清除图标', tap: () => this.run(() => this.update({ icon: null, iconAttachmentId: null })) })

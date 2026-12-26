@@ -117,7 +117,7 @@ test('mutations refresh profile and lists, read-only POST queries do not invalid
   const client = new Session(async (_, path) => {
     if (path === '/auth/login') return response(1)
     if (path === '/auth/me') return { id: 'owner', displayName: '测试' }
-    return { providers: [] }
+    return { providers: [], routing: {} }
   }, vault())
   let revisions = 0
   client.onChange = () => { revisions++ }
@@ -130,6 +130,26 @@ test('mutations refresh profile and lists, read-only POST queries do not invalid
   await client.post('/tasks/device-calendar', {})
   await client.get('/inbox')
   assert.equal(revisions, 2)
+})
+
+test('opening the model catalog or testing a connection cannot replace the signed-in provider settings', async () => {
+  const configured = { providers: [{ id: 'configured' }], routing: { default: { model: 'm' } } }
+  const client = new Session(async (method, path) => {
+    if (path === '/auth/login') return { ...response(1), user: { id: 'owner', llm: configured } }
+    if (path === '/llm/catalog') return { providers: [{ id: 'catalog' }] }
+    if (path.endsWith('/test')) return { providers: [], routing: {}, ok: true }
+    if (method === 'PATCH') return { providers: [{ id: 'saved' }], routing: {} }
+    return { providers: [] }
+  }, vault())
+  await client.authenticate('a', 'b', null)
+  const catalog = await client.get('/llm/catalog')
+  assert.equal(catalog.providers[0].id, 'catalog')
+  assert.equal(client.user.llm, configured)
+  await client.post('/llm/providers/configured/test', {})
+  await client.put('/llm/routing', {})
+  assert.equal(client.user.llm, configured)
+  await client.patch('/llm/providers/configured', {})
+  assert.equal(client.user.llm.providers[0].id, 'saved')
 })
 
 test('a failed local logout still revokes the session and clears memory', async () => {

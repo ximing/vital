@@ -154,6 +154,13 @@ try {
   const android = await client.post('/push-devices', { provider: 'huawei', token: uid })
   assert.notEqual(native.id, android.id)
   assert.equal((await client.post('/push-devices', { provider: 'harmony', token: uid })).id, native.id)
+  const registration = '/push-devices/' + native.id
+  assert.equal((await client.del(registration)).ok, true)
+  assert.equal((await client.del(registration)).ok, true)
+  const reattached = await client.post('/push-devices', { provider: 'harmony', token: uid })
+  assert.notEqual(reattached.id, native.id)
+  assert.equal((await client.post('/push-devices', { provider: 'huawei', token: uid })).id, android.id)
+  await client.del('/push-devices/' + reattached.id)
   await client.logout()
   assert.equal(saved, '')
   console.log('HarmonyOS → Vital Fastify → PostgreSQL OK, ' + calls + ' requests')

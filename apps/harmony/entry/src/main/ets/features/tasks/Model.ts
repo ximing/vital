@@ -5,10 +5,10 @@ export const SMART_IDS = ['smart:today', 'smart:inbox', 'smart:upcoming', 'smart
 export const SMART_NAMES = ['今天', '收集箱', '最近', '无日期', '已完成']
 export const WEEK = ['日', '一', '二', '三', '四', '五', '六']
 // The Android composer falls back to the default route only if task.parse is absent.
-export function parseReady(user: Obj): boolean {
+export function parseReady(user: Obj, capability: string = 'task.parse'): boolean {
   const llm = user.llm as Obj | undefined
   const routes = llm?.routing as Obj | undefined
-  const route = (routes?.['task.parse'] ?? routes?.['default']) as Obj | undefined
+  const route = (routes?.[capability] ?? routes?.['default']) as Obj | undefined
   if (!route?.providerId || !route.model || !Array.isArray(llm?.providers)) return false
   return (llm.providers as Obj[]).some((p: Obj) => p.id === route.providerId && p.apiKeySet === true &&
     Array.isArray(p.models) && (p.models as string[]).includes(String(route.model)))
@@ -121,6 +121,56 @@ export function adjustDraft(start: string, due: string, part: number, minute: nu
 
 export function onDay(day: string, minute: number, zone: string): string {
   return atZone(shiftDay(day, Math.floor(minute / 1440)) + 'T' + labelTime((minute % 1440 + 1440) % 1440), zone)
+}
+
+// Move a timed block by a local day and elapsed quarters. Seconds and subsecond
+// precision on an unmodified endpoint survive the minute-resolution date controls.
+export function shiftBlock(start: string, end: string, day: string, zone: string, days: number,
+  minutes: number, edge: string): string[] {
+  let from = Date.parse(start)
+  let until = Date.parse(end)
+  if (edge === 'start') {
+    from = Date.parse(onDay(day, toMinute(localStamp(start, zone)) + minutes, zone))
+  } else if (edge === 'end') {
+    const wall = localStamp(end, zone)
+    until = Date.parse(onDay(day, (wall.startsWith(day) ? toMinute(wall) : 1440) + minutes, zone))
+  } else {
+    const wall = localStamp(start, zone)
+    const target = days ? Date.parse(atZone(shiftDay(wall.slice(0, 10), days) + wall.slice(10), zone)) +
+      ((from % 60000) + 60000) % 60000 : from
+    const delta = target - from + minutes * 60000
+    from += delta
+    until += delta
+  }
+  if (edge && until - from < 900000) throw new Error('调整后的时段至少需要 15 分钟')
+  return [new Date(from).toISOString(), new Date(until).toISOString()]
+}
+
+export function calendarSource(task: Obj): string {
+  if (!task.calendarKey) return ''
+  return /^harmony:[^:]+:ics:/.test(String(task.calendarKey)) ? '日历文件' : '系统日历'
+}
+
+export function calendarHint(task: Obj): string {
+  return calendarSource(task) === '日历文件' ?
+    '来自日历文件。时间以本次导入为准，文件更改后需重新导入。' : '来自系统日历，请在日历中调整时间。'
+}
+
+export function calendarPatch(task: Obj, before: string[], start: string, due: string,
+  allDay: boolean, zone: string): Obj {
+  if (task.calendarKey) throw new Error(calendarHint(task))
+  const patch: Obj = {}
+  const changedMode = allDay !== Boolean(task.isAllDay)
+  if (changedMode) patch.isAllDay = allDay
+  const interval = Date.parse(start) !== Date.parse(due)
+  if ((interval || task.startAt) && (!task.startAt || changedMode || Date.parse(start) !== Date.parse(before[0]))) {
+    patch.startAt = start
+  }
+  if ((interval || task.dueAt) && (!task.dueAt || changedMode || Date.parse(due) !== Date.parse(before[1]))) {
+    patch.dueAt = due
+  }
+  if (allDay && task.timezone !== zone && Object.keys(patch).length) patch.timezone = zone
+  return versionedPatch(task, patch)
 }
 
 export function openToday(task: Obj, day: string, zone: string): boolean {
@@ -241,6 +291,16 @@ export function quickCreate(text: string, listId: string, smartId: string, zone:
   return body
 }
 
+// Smart lists resolve to the inbox only when creating. Other lists remain the user's selection.
+export function draftDay(list: string, week: boolean, selected: string, today: string): string {
+  if (week && selected) return selected
+  return list === 'smart:today' ? today : ''
+}
+
+export function canDraft(task: Obj): boolean {
+  return !!task.id && !task.deletedAt && task.delegable === true && (task.status === 'todo' || task.status === 'doing')
+}
+
 export class TaskFields {
   title: string = ''
   notes: string = ''
@@ -281,6 +341,18 @@ export class TaskFields {
     this.reminder = task.reminderMode === 'offset' ? String(task.reminderOffsetMinutes) : String(task.reminderMode ?? 'none')
     if (this.reminder === 'custom') this.remindAt = localStamp(String(task.reminderAt ?? ''), this.zone)
   }
+}
+
+export function newTaskFields(lists: Obj[], zone: string, list: string, day: string, today: string): TaskFields {
+  const form = new TaskFields({}, zone)
+  const inbox = !list || list.startsWith('smart:')
+  const chosen = lists.find((row: Obj) => row.kind !== 'smart' && !row.isArchived &&
+    (inbox ? row.kind === 'inbox' : row.id === list))
+  // A stale custom list must never silently redirect a task to the inbox.
+  if (chosen) form.listId = String(chosen.id ?? '')
+  const due = day || draftDay(list || 'smart:today', false, '', today)
+  if (due) form.due = due + 'T09:00'
+  return form
 }
 
 // PATCH only fields touched in this editor. An unrelated sync or agent approval must not
@@ -370,7 +442,35 @@ export function shortcutPatch(task: Obj, action: string, value: string, zone: st
       }
     }
   } else {
-    throw new Error(task.calendarKey ? '请在系统日历中调整时间' : '当前任务不支持此操作')
+    throw new Error(task.calendarKey ? calendarHint(task) : '当前任务不支持此操作')
   }
   return versionedPatch(task, changes)
+}
+
+// Bulk postponement only shifts the deadline. A scheduled block's original start,
+// independent reminder and recurrence are still owned by the existing task.
+export function postponePatch(row: Obj, day: string, zone: string): Obj {
+  if (!row.dueAt || row.calendarKey || row.deletedAt || row.status === 'done' || row.status === 'canceled') return {}
+  const tz = String(row.timezone ?? zone)
+  const previous = localStamp(String(row.dueAt), tz)
+  if (previous.slice(0, 10) >= day) return {}
+  return versionedPatch(row, { dueAt: atZone(day + (row.isAllDay ? '' : previous.slice(10)), tz) })
+}
+
+export function newerVersion(candidate: string, current: string): boolean {
+  const time = Date.parse(candidate)
+  if (!Number.isFinite(time)) return false
+  return !current || time > Date.parse(current)
+}
+
+// A background load that started before a PATCH may return after its response.
+// Keep the most recent acknowledged version for rows present in both results.
+export function newestTasks(incoming: Obj[], current: Obj[]): Obj[] {
+  const known = new Map<string, Obj>()
+  for (const task of current) known.set(String(task.id), task)
+  return incoming.map((next: Obj) => {
+    const seen = known.get(String(next.id))
+    if (seen && newerVersion(String(seen.updatedAt ?? ''), String(next.updatedAt ?? ''))) return seen
+    return next
+  })
 }

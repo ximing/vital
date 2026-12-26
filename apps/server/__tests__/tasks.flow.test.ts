@@ -66,6 +66,27 @@ describe('tasks', () => {
     expect(legacy.json().title).toBe('继续编辑');
   });
 
+  it('advances the row version on simultaneous writes from clients without a version', async () => {
+    const alice = await registerUser(app);
+    const created = await injectJson(app, {
+      method: 'POST',
+      url: '/api/v1/tasks',
+      token: alice.token,
+      payload: { listId: await inboxId(app, alice.token), title: '旧版设备' },
+    });
+    const id = String(created.json().id);
+    const base = Date.now() + 60_000;
+    await getDb().update(tasks).set({ updatedAt: new Date(base) }).where(eq(tasks.id, id));
+    const patch = (notes: string) => injectJson(app, {
+      method: 'PATCH', url: '/api/v1/tasks/' + id, token: alice.token, payload: { notes },
+    });
+    const results = await Promise.all([patch('手机'), patch('平板')]);
+    expect(results.map(r => r.statusCode)).toEqual([200, 200]);
+    expect(results.map(r => Date.parse(r.json().updatedAt)).sort()).toEqual([base + 1, base + 2]);
+    const [last] = await getDb().select().from(tasks).where(eq(tasks.id, id));
+    expect(last!.updatedAt.getTime()).toBe(base + 2);
+  });
+
   it('Today includes overdue open tasks', async () => {
     const alice = await registerUser(app);
     const inbox = await inboxId(app, alice.token);

@@ -3,18 +3,27 @@ import { Obj, obj, str, num, flag, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
 import { allowLeave, Segment, stamp, Action, Caption, Heading, InputLine, TimeChoice, Feedback, RequestState, confirmChange } from './Controls'
 import { NOTIFICATIONS, TIMES, ZONES } from './Copy'
-import { notificationPayload, notificationDraft, withTime, preferredSection, executionCount } from './Models'
+import { notificationChanges, notificationDraft, withTime, preferredSection, executionCount } from './Models'
+import { changedFields, inwitSettings, mergeFields, preferencePayload, profileFields } from './Settings'
 import { Providers } from './Providers'
 
 @Component
 export struct Preferences {
+  @Prop @Watch('onRevision') revision: number
   @Prop paneWidth: number
-  @Prop entityId: string
-  private firstProfile: string = ''
-  private firstNotification: string = ''
+  @Prop @Watch('onTarget') entityId: string
+  @Prop @Watch('onSelection') selectionRevision: number = 0
+  private guardedId: string = ''
+  private firstProfile: Obj = {}
+  private firstNotification: Obj = {}
+  private writes: Promise<void> = Promise.resolve()
+  private usageRequest: number = 0
+  @State refreshing: boolean = false
+  @State providerRevision: number = 0
   private firstChannel: string = ''
   private firstTopic: string = ''
   private providerDirty: () => boolean = () => false
+  private providerBusy: () => boolean = () => false
   @State providersVisited: boolean = false
   go: (route: string, id: string) => void = () => {}
   @State phase: RequestState = new RequestState()
@@ -27,7 +36,6 @@ export struct Preferences {
   @State limit: string = ''
   @State archive: boolean = false
   @State notifications: Obj = {}
-  @State cap: string = ''
   @State channel: string = ''
   @State nickname: string = ''
   @State enabledChannel: boolean = true
@@ -41,48 +49,95 @@ export struct Preferences {
   @State topics: Obj[] = []
   @State tested: boolean = false
 
-  private profileKey(): string {
-    return JSON.stringify([this.timezone, this.limit, String(this.start), String(this.archive)])
+  private localProfile(): Obj {
+    return {
+      timezone: this.timezone, weekStartsOn: this.start, dailyModelCallLimit: this.limit,
+      convertArchiveOnComplete: this.archive
+    }
   }
 
-  private alertKey(): string {
-    return this.cap + JSON.stringify(this.notifications)
+  private applyUser(profile: Obj, sentProfile: Obj = {}, sentAlerts: Obj = {}): void {
+    const server = profileFields(profile)
+    const alerts = notificationDraft(obj(profile, 'notifications'))
+    alerts['scheduleDayCapMinutes'] = String(alerts['scheduleDayCapMinutes'])
+    const next = mergeFields(this.firstProfile, this.localProfile(), server, sentProfile)
+    this.notifications = mergeFields(this.firstNotification, this.notifications, alerts, sentAlerts)
+    this.timezone = str(next, 'timezone')
+    this.start = num(next, 'weekStartsOn')
+    this.limit = str(next, 'dailyModelCallLimit')
+    this.archive = flag(next, 'convertArchiveOnComplete')
+    this.firstProfile = server
+    this.firstNotification = alerts
+    this.providerRevision++
   }
 
   private channelKey(): string {
     return String(this.enabledChannel) + this.nickname
   }
 
+  private channelDirty(): boolean {
+    return this.channelLoaded && this.firstChannel !== this.channelKey()
+  }
+
+  private inwitDirty(): boolean {
+    return this.inwitLoaded && (this.previousBase !== this.base || this.firstTopic !== this.topic || !!this.accessKey)
+  }
+
   private dirty(): boolean {
-    return this.firstProfile !== this.profileKey() || this.firstNotification !== this.alertKey() ||
-      (this.channelLoaded && this.firstChannel !== this.channelKey()) ||
-      (this.inwitLoaded && (this.previousBase !== this.base || this.firstTopic !== this.topic || !!this.accessKey)) ||
-      this.providerDirty()
+    return Object.keys(changedFields(this.firstProfile, this.localProfile())).length > 0 ||
+      Object.keys(changedFields(this.firstNotification, this.notifications)).length > 0 ||
+      this.channelDirty() || this.inwitDirty() || this.providerDirty()
+  }
+
+  private onRevision(): void {
+    if (this.paneWidth <= 0 || this.phase.saving || this.refreshing) return
+    this.applyUser(api.user)
+    if (this.section === '偏好') this.loadUsage()
+  }
+
+  private async flushLimits(): Promise<void> {
+    this.saveField(false, 'dailyModelCallLimit')
+    this.saveField(true, 'scheduleDayCapMinutes')
+    await this.writes
   }
 
   aboutToAppear(): void {
-    const profile = api.user
-    this.timezone = str(profile, 'timezone', 'Asia/Shanghai')
-    this.start = num(profile, 'weekStartsOn', 1)
-    this.limit = String(num(profile, 'dailyModelCallLimit', 100))
-    this.archive = flag(profile, 'convertArchiveOnComplete')
-    this.notifications = notificationDraft(obj(profile, 'notifications'))
-    this.cap = String(num(this.notifications, 'scheduleDayCapMinutes', 540))
-    this.firstProfile = this.profileKey()
-    this.firstNotification = this.alertKey()
+    this.applyUser(api.user)
     this.open(preferredSection(this.entityId))
-    this.loadUsage()
-    guard.set('settings', this.entityId, () => allowLeave(this.getUIContext(), this.dirty(), this.phase.saving))
+    this.installGuard()
+  }
+
+  // A left-pane shortcut can target a section other than the one selected inside
+  // a still-mounted settings page. Keep drafts and only switch on explicit navigation.
+  private onSelection(): void {
+    const requested = preferredSection(this.entityId)
+    if (this.section !== requested) this.open(requested)
+  }
+
+  private onTarget(): void {
+    guard.clear('settings', this.guardedId)
+    this.installGuard()
+    this.onSelection()
+  }
+
+  private installGuard(): void {
+    this.guardedId = this.entityId
+    guard.set('settings', this.guardedId, async (): Promise<boolean> => {
+      await this.flushLimits()
+      return allowLeave(this.getUIContext(), this.dirty(), this.phase.saving || this.providerBusy())
+    }, () => this.flushLimits())
   }
 
   aboutToDisappear(): void {
-    guard.clear('settings', this.entityId)
+    this.usageRequest++
+    guard.clear('settings', this.guardedId)
   }
 
   private loadUsage(): void {
+    const ticket = ++this.usageRequest
     api.get('/agent/executions?days=1').then((result: Obj) => {
-      this.daily = executionCount(rows(result))
-    }).catch(() => { this.daily = -1 })
+      if (ticket === this.usageRequest) this.daily = executionCount(rows(result))
+    }).catch(() => { if (ticket === this.usageRequest) this.daily = -1 })
   }
 
   private chooseZone(): void {
@@ -92,7 +147,7 @@ export struct Preferences {
       onAccept: (res: TextPickerResult) => {
         if (typeof res.index === 'number') {
           this.timezone = options[res.index]
-          this.saveProfile()
+          this.saveField(false, 'timezone')
         }
       }
     })
@@ -105,6 +160,10 @@ export struct Preferences {
   }
 
   private applyInwit(result: Obj): void {
+    if (this.previousBase !== str(result, 'baseUrl') || !flag(result, 'accessKeySet')) {
+      this.topics = []
+      this.tested = false
+    }
     this.base = str(result, 'baseUrl') || 'https://inwit.aimo.plus'
     this.previousBase = this.base
     this.connected = flag(result, 'accessKeySet')
@@ -114,52 +173,72 @@ export struct Preferences {
     this.inwitLoaded = true
   }
 
+  private applyChannel(response: Obj): void {
+    if (this.channelDirty()) return
+    const channel = rows(response).find((row: Obj) => str(row, 'type') === 'meow')
+    this.channel = channel ? str(channel, 'id') : ''
+    this.nickname = channel ? str(obj(channel, 'config'), 'nickname') : ''
+    this.enabledChannel = !channel || flag(channel, 'enabled')
+    this.channelStatus = ''
+    if (channel) {
+      this.channelStatus = str(channel, 'lastError') ? '上次发送失败，请确认配置后再试。' :
+        (str(channel, 'lastSuccessAt') ? '最近发送成功  ' + stamp(str(channel, 'lastSuccessAt')) : '')
+    }
+    this.firstChannel = this.channelKey()
+    this.channelLoaded = true
+  }
+
   private open(section: string): void {
-    if (section !== this.section) this.scroll.scrollEdge(Edge.Top)
+    if (section !== this.section && this.section !== 'AI 模型') this.scroll.scrollEdge(Edge.Top)
     this.section = section
-    if (section === 'AI 模型') this.providersVisited = true
     this.phase.clear()
     this.phase.loadError = ''
-    this.phase.resetLoading()
-    if (section === '通知' && !this.channelLoaded) {
-      this.phase.load(() => Promise.all([api.get('/notification-channels')]), (data: Obj[]) => {
-        const channel = rows(data[0]).find((row: Obj) => str(row, 'type') === 'meow')
-        if (channel) {
-          this.channel = str(channel, 'id')
-          this.channelStatus = str(channel, 'lastError') ? '上次发送失败，请确认配置后再试。' :
-            (str(channel, 'lastSuccessAt') ? '最近发送成功  ' + stamp(str(channel, 'lastSuccessAt')) : '')
-          this.nickname = str(obj(channel, 'config'), 'nickname')
-          this.enabledChannel = flag(channel, 'enabled')
-        }
-        this.firstChannel = this.channelKey()
-        this.channelLoaded = true
+    if (section === 'AI 模型') {
+      this.providersVisited = true
+      this.providerRevision++
+    } else if (section === '偏好') {
+      this.loadUsage()
+    } else if (section === '通知' && !this.channelDirty()) {
+      this.phase.resetLoading()
+      this.phase.load(() => Promise.all([api.get('/notification-channels')]),
+        (data: Obj[]) => this.applyChannel(data[0]))
+    } else if (section === 'Inwit' && !this.inwitDirty()) {
+      this.phase.resetLoading()
+      this.phase.load(() => Promise.all([api.get('/integrations/inwit')]), (data: Obj[]) => {
+        if (!this.inwitDirty()) this.applyInwit(data[0])
       })
-    } else if (section === 'Inwit' && !this.inwitLoaded) {
-      this.phase.load(() => Promise.all([api.get('/integrations/inwit')]),
-        (data: Obj[]) => this.applyInwit(data[0]))
     }
   }
 
-  private saveProfile(): void {
-    this.phase.save(async () => {
-      const limit = Number(this.limit)
-      if (!Number.isInteger(limit) || limit < 1 || limit > 10000) throw new Error('每日模型调用额度应为 1 至 10000')
-      if (!this.timezone.trim()) throw new Error('请填写所在时区')
-      await api.patch('/auth/me', {
-        timezone: this.timezone.trim(), weekStartsOn: this.start, dailyModelCallLimit: limit,
-        convertArchiveOnComplete: this.archive
-      })
-      this.firstProfile = this.profileKey()
-      this.loadUsage()
-    })
+  private async refresh(): Promise<void> {
+    try {
+      await this.writes
+      if (this.phase.saving) return
+      this.phase.resetLoading()
+      await this.phase.load(() => Promise.all([api.get('/auth/me')]), (data: Obj[]) => this.applyUser(data[0]))
+      if (!this.phase.loadError) this.open(this.section)
+    } finally {
+      this.refreshing = false
+    }
   }
 
-  private saveNotifications(): void {
-    this.phase.save(async () => {
-      const values = notificationPayload(this.notifications, this.cap, Object.keys(TIMES))
-      await api.patch('/auth/me', { notifications: values })
-      this.notifications = values
-      this.firstNotification = this.alertKey()
+  // Blur, switch and lifecycle events can arrive in the same frame. Serialize them,
+  // computing each delta against the last acknowledged profile, not an older snapshot.
+  private saveField(notifications: boolean, field: string = ''): void {
+    this.writes = this.writes.then(async () => {
+      const changes = notifications ? changedFields(this.firstNotification, this.notifications, field) :
+        changedFields(this.firstProfile, this.localProfile(), field)
+      if (!Object.keys(changes).length) return
+      await this.phase.save(async () => {
+        if (notifications) {
+          const values = notificationChanges(this.firstNotification, changes, Object.keys(TIMES))
+          const result = await api.patch('/auth/me', { notifications: values })
+          this.applyUser(result, {}, changes)
+        } else {
+          const result = await api.patch('/auth/me', preferencePayload(changes))
+          this.applyUser(result, changes)
+        }
+      })
     })
   }
 
@@ -180,17 +259,8 @@ export struct Preferences {
 
   private saveInwit(): void {
     this.phase.save(async () => {
-      const address = this.base.trim()
-      if (!/^https?:\/\/\S+$/i.test(address)) throw new Error('请检查 Inwit 服务地址')
-      if (this.connected && this.previousBase !== address && !this.accessKey.trim()) {
-        throw new Error('更换服务地址时请重新输入访问令牌')
-      }
-      if (this.accessKey.trim() && !/^iwt_[A-Za-z0-9_-]{40,}$/.test(this.accessKey.trim())) {
-        throw new Error('请检查 Inwit 访问令牌格式')
-      }
-      const newConnection = address !== this.previousBase || !!this.accessKey.trim()
-      const data: Obj = { baseUrl: address, defaultTopicId: newConnection ? null : this.topic || null }
-      if (this.accessKey.trim()) data['accessKey'] = this.accessKey.trim()
+      const data = inwitSettings(this.base, this.previousBase, this.connected, this.accessKey, this.topic)
+      const newConnection = this.base.trim() !== this.previousBase || !!this.accessKey.trim()
       const result = await api.put('/integrations/inwit', data)
       if (newConnection) {
         this.topics = []
@@ -224,12 +294,12 @@ export struct Preferences {
     })
     Caption({ label: '每周开始于' })
     Segment({ labels: ['周一', '周日'], selected: this.start ? '周一' : '周日',
-      choose: (day: string) => { this.start = day === '周一' ? 1 : 0; this.saveProfile() } })
+      choose: (day: string) => { this.start = day === '周一' ? 1 : 0; this.saveField(false, 'weekStartsOn') } })
     Row({ space: 12 }) {
       Text('完成任务时归档对应的收集条目').fontColor($r('app.color.ink')).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.archive }).selectedColor($r('app.color.accent'))
         .accessibilityText('完成任务时归档对应的收集条目').onChange((v: boolean) => {
-          if (this.archive !== v) { this.archive = v; this.saveProfile() }
+          if (this.archive !== v) { this.archive = v; this.saveField(false, 'convertArchiveOnComplete') }
         })
     }.width('100%')
     Heading({ label: '助手' })
@@ -238,9 +308,10 @@ export struct Preferences {
       Action({ label: '查看记录', tap: () => this.go('activity', 'runs') })
     }.width('100%')
     Caption({ label: '每日后台模型调用上限，手动调用不计入' })
-    InputLine({ label: '1 至 10000', numeric: true, value: this.limit, write: (v: string) => { this.limit = v }, limit: 5 })
+    InputLine({ label: '1 至 10000', numeric: true, value: this.limit, write: (v: string) => { this.limit = v },
+      commit: () => this.saveField(false, 'dailyModelCallLimit'), limit: 5 })
     Flex({ wrap: FlexWrap.Wrap }) {
-      Action({ label: '保存偏好', tap: () => this.saveProfile(), active: true })
+      Action({ label: '保存偏好', tap: () => this.saveField(false), active: true })
       Action({ label: '账号与设备', tap: () => this.go('account', '') })
     }
   }
@@ -255,7 +326,7 @@ export struct Preferences {
           .selectedColor($r('app.color.accent')).accessibilityText(NOTIFICATIONS[key]).onChange((v: boolean) => {
             if (flag(this.notifications, key) !== v) {
               this.notifications[key] = v
-              this.saveNotifications()
+              this.saveField(true, key)
             }
           })
       }.width('100%')
@@ -268,14 +339,16 @@ export struct Preferences {
           label: TIMES[key], value: str(this.notifications, key), optional: key.startsWith('quietHours'),
           write: (v: string) => {
             this.notifications = withTime(this.notifications, key, v)
-            this.saveNotifications()
+            this.saveField(true, key)
           }
         })
       }.width('100%').enabled(this.timeEnabled(key)).opacity(this.timeEnabled(key) ? 1 : 0.5)
     })
     Caption({ label: '每日排程上限（分钟）' })
-    InputLine({ label: '30 至 1440', numeric: true, value: this.cap, write: (v: string) => { this.cap = v }, limit: 4 })
-    Action({ label: '保存通知设置', tap: () => this.saveNotifications(), active: true })
+    InputLine({ label: '30 至 1440', numeric: true, value: str(this.notifications, 'scheduleDayCapMinutes'),
+      write: (v: string) => { this.notifications['scheduleDayCapMinutes'] = v },
+      commit: () => this.saveField(true, 'scheduleDayCapMinutes'), limit: 4 })
+    Action({ label: '保存通知设置', tap: () => this.saveField(true), active: true })
     if (this.channelLoaded) {
       Row() {
         Heading({ label: '喵提醒' })
@@ -315,6 +388,9 @@ export struct Preferences {
       write: (v: string) => { this.base = v },
       limit: 512
     })
+    if (this.base.trim() !== this.previousBase && this.firstTopic) {
+      Caption({ label: '切换服务地址后需要重新选择默认主题。' })
+    }
     Caption({ label: this.connected ? '访问令牌已配置，留空保持不变' : '访问令牌' })
     TextInput({ text: this.accessKey, placeholder: 'Inwit 访问令牌' }).type(InputType.Password).height(48)
       .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink'))
@@ -349,25 +425,29 @@ export struct Preferences {
           choose: (section: string) => this.open(section) })
       }.padding({ top: 10, left: 14, right: 14, bottom: 6 }).width('100%').constraintSize({ maxWidth: 700 })
         .enabled(!this.phase.saving && !this.phase.loading)
-      Feedback({ phase: this.phase, retry: () => this.open(this.section) })
+      Feedback({ phase: this.phase, retry: () => this.refresh() })
       if (this.providersVisited) {
         Column() {
-          Providers({ paneWidth: this.paneWidth, track: (dirty: () => boolean) => { this.providerDirty = dirty } })
+          Providers({ revision: this.providerRevision, paneWidth: this.paneWidth,
+            track: (dirty: () => boolean, busy: () => boolean) => { this.providerDirty = dirty; this.providerBusy = busy } })
         }.layoutWeight(1).width('100%').visibility(this.section === 'AI 模型' ? Visibility.Visible : Visibility.None)
       }
       if (this.section !== 'AI 模型') {
-        Scroll(this.scroll) {
-          Column({ space: 14 }) {
-            if (this.section === '偏好') {
-              this.Profile()
-            } else if (this.section === '通知') {
-              this.Notifications()
-            } else if (this.inwitLoaded) {
-              this.Inwit()
-            }
-          }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)
-            .padding(this.paneWidth >= 620 ? 24 : 16).enabled(!this.phase.saving)
-        }.layoutWeight(1).width('100%').align(Alignment.Top)
+        Refresh({ refreshing: $$this.refreshing }) {
+          Scroll(this.scroll) {
+            Column({ space: 14 }) {
+              if (this.section === '偏好') {
+                this.Profile()
+              } else if (this.section === '通知') {
+                this.Notifications()
+              } else if (this.inwitLoaded) {
+                this.Inwit()
+              }
+            }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)
+              .padding(this.paneWidth >= 620 ? 24 : 16).enabled(!this.phase.saving && !this.refreshing)
+          }.height('100%').width('100%').align(Alignment.Top)
+        }.layoutWeight(1).width('100%').pullToRefresh(!this.phase.saving && !this.phase.loading)
+          .onRefreshing(() => this.refresh())
       }
     }.height('100%').width('100%')
   }

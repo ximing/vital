@@ -82,6 +82,7 @@ export const envSchema = z.object({
   HUAWEI_PUSH_CLIENT_SECRET: optionalNonEmpty(z.string().min(1)),
   // HarmonyOS Push Kit v3 service account JSON, mounted outside the repository.
   HARMONY_PUSH_ACCOUNT_FILE: optionalNonEmpty(z.string().min(1)),
+  HARMONY_PUSH_PROJECT_ID: optionalNonEmpty(z.string().regex(/^\d+$/)),
   NOTIFY_ICON_URL: z.string().url().optional(),
   WORKER_POLL_MS: z.coerce.number().int().min(1_000).default(15_000),
   WORKER_CLAIM_LIMIT: z.coerce.number().int().min(1).max(100).default(20),

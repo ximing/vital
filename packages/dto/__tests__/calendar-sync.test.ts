@@ -40,6 +40,9 @@ describe('device calendar sync plan', () => {
     expect(deviceCalendarSyncSchema.parse(snapshot)).toEqual(snapshot);
     expect(deviceCalendarSyncSchema.safeParse(input([event], 'android')).success).toBe(false);
     expect(deviceCalendarSyncSchema.safeParse(input([], 'harmony')).success).toBe(false);
+    expect(planDeviceCalendarSync(input([], 'harmony'), [
+      task({ calendarKey: 'harmony:undefined:work:12' }),
+    ])).toEqual({ create: [], update: [], remove: [] });
     const existing = [
       task({ id: 'android', calendarKey: 'android:work:12' }),
       task({ id: 'tablet', calendarKey: key }),

@@ -39,7 +39,10 @@ struct Index {
   @State private quickBusy: boolean = false
   @State private avatarError: string = ''
   @State private useModel: boolean = false
-  private previousTab: string = 'today'
+  @State private selectionRevision: number = 0
+  private previousTab: Page = new Page('today')
+  private reportPeriod: string = ''
+  private reportDate: string = ''
   private updateTimer: number = -1
   private seq: number = 0
   private navigating: boolean = false
@@ -76,7 +79,7 @@ struct Index {
     this.state = 'boot'
     this.error = ''
     try {
-      if (await api.restore()) this.enter()
+      if (await api.restore()) this.ready('today')
       else this.state = 'login'
     } catch (err) {
       if (this.state !== 'login') this.error = (err as Error).message
@@ -106,7 +109,9 @@ struct Index {
     this.quickText = ''
     this.quickError = ''
     this.quickBusy = false
-    this.previousTab = 'today'
+    this.previousTab = new Page('today')
+    this.reportPeriod = ''
+    this.reportDate = ''
     this.avatarError = ''
     this.state = 'login'
     this.pending = ''
@@ -154,7 +159,7 @@ struct Index {
   }
 
   private display(pages: Page[]): void {
-    if (this.stack[0].route !== 'me' && pages[0].route === 'me') this.previousTab = this.stack[0].route
+    if (this.stack[0].route !== 'me' && pages[0].route === 'me') this.previousTab = this.stack[0]
     this.stack = pages
     this.reflow()
   }
@@ -163,7 +168,7 @@ struct Index {
     this.layout = new PaneLayout(this.widthVp, this.stack.length > 1, this.crease)
   }
 
-  private async change(next: Page[]): Promise<void> {
+  private async change(next: Page[], reselectSettings: boolean = false): Promise<void> {
     if (this.navigating || this.state !== 'ready' || next.length < 1) return
     this.navigating = true
     const owner = str(api.user, 'id')
@@ -173,7 +178,10 @@ struct Index {
         if (next.some((page: Page) => page.key === item.key)) break
         if (!(await guard.allow(item.route, item.id))) return
       }
-      if (this.state === 'ready' && owner === str(api.user, 'id')) this.display(next)
+      if (this.state === 'ready' && owner === str(api.user, 'id')) {
+        this.display(next)
+        if (reselectSettings) this.selectionRevision++
+      }
     } catch (e) {
       this.toast((e as Error).message)
     } finally {
@@ -183,7 +191,9 @@ struct Index {
   }
 
   private open(from: Page, route: string, id: string = ''): void {
-    this.change(navigate(this.stack, from, route, id, ++this.seq))
+    const next = navigate(this.stack, from, route, id, ++this.seq)
+    const last = next[next.length - 1]
+    this.change(next, route === 'settings' && last.route === route && last.id === id && last.key !== this.seq)
   }
 
   private back(page: Page): void {
@@ -199,7 +209,7 @@ struct Index {
     }
     if (this.stack.length === 1) {
       if (this.stack[0].route !== 'me' || this.layout.rail > 0) return false
-      this.open(this.stack[0], this.previousTab)
+      this.open(this.stack[0], this.previousTab.route, this.previousTab.id)
       return true
     }
     this.back(this.stack[this.stack.length - 1])
@@ -370,7 +380,7 @@ struct Index {
         if (page.key !== this.stack[0].key) {
           this.tool($r('sys.symbol.chevron_left'), '返回', () => this.back(page))
         } else if (page.route === 'me' && !this.layout.rail) {
-          this.tool($r('sys.symbol.chevron_left'), '返回', () => this.open(page, this.previousTab))
+          this.tool($r('sys.symbol.chevron_left'), '返回', () => this.open(page, this.previousTab.route, this.previousTab.id))
         }
         Text(page.route === 'task' && !page.id ? '新建任务' : titles[page.route]).layoutWeight(1)
           .fontColor($r('app.color.ink')).fontSize(page.key === this.stack[0].key ? 26 : 21)
@@ -390,11 +400,22 @@ struct Index {
       Column() {
         if (['today', 'todos', 'schedule', 'task'].includes(page.route)) {
           Tasks({ route: page.route, entityId: page.id, initialTitle: page.initialTitle, revision: this.revision,
+            initialList: page.route === 'task' ? page.initialList : '',
+            initialDay: page.route === 'task' ? page.initialDay : '',
+            onDraftContext: (list: string, day: string) => {
+              page.initialList = list
+              page.initialDay = day
+            },
             selectedId: this.stack[this.stack.length - 1].id,
             paneWidth: this.layout.widthFor(this.stack, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         } else if (['inbox', 'capture', 'article', 'reports', 'report', 'search'].includes(page.route)) {
           Library({ route: page.route, entityId: page.id, revision: this.revision, compact: this.widthVp < 600,
+            reportPeriod: this.reportPeriod, reportDate: this.reportDate,
+            rememberReport: (period: string, at: string) => {
+              this.reportPeriod = period
+              this.reportDate = at
+            },
             selectedId: this.stack[this.stack.length - 1].id,
             paneWidth: this.layout.widthFor(this.stack, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
@@ -402,7 +423,7 @@ struct Index {
           Account({ route: page.route, revision: this.revision, compact: this.widthVp < 600,
             go: (route: string, id: string) => this.open(page, route, id) })
         } else {
-          Personal({ route: page.route, entityId: page.id, revision: this.revision,
+          Personal({ route: page.route, entityId: page.id, revision: this.revision, selectionRevision: this.selectionRevision,
             paneWidth: this.layout.widthFor(this.stack, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         }

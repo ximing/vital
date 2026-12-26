@@ -1,10 +1,11 @@
-import { abilityAccessCtrl, common, ConfigurationConstant } from '@kit.AbilityKit'
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { calendarManager } from '@kit.CalendarKit'
 import { notificationManager } from '@kit.NotificationKit'
 import { pushService } from '@kit.PushKit'
 import { util } from '@kit.ArkTS'
 import { api } from './Api'
+import { PushBinding } from './PushBinding'
 import { sync } from './Sync'
 import { Obj, str, num } from './Json'
 import { atZone, localStamp, shiftDay, todayIn } from '../features/tasks/Model'
@@ -15,7 +16,28 @@ class Device {
   private context?: common.UIAbilityContext
   private store?: preferences.Preferences
   private syncing: boolean = false
-  private token: string = ''
+  private binding: PushBinding = new PushBinding({
+    owner: (): string => str(api.user, 'id'),
+    enabled: (): boolean => this.enabled('notifications'),
+    currentId: (): string => {
+      try { return this.store?.getSync(this.key('pushDevice'), '') as string || '' } catch { return '' }
+    },
+    saveId: (id: string): void => { this.remember(this.key('pushDevice'), id) },
+    saveEnabled: (on: boolean): void => { this.remember(this.key('notifications'), on ? 'yes' : '') },
+    allowed: (): Promise<boolean> => this.notificationsAllowed(),
+    prompt: async (): Promise<void> => {
+      if (this.context) await notificationManager.requestEnableNotification(this.context)
+    },
+    acquire: (): Promise<string> => pushService.getToken(),
+    invalidate: (): Promise<void> => pushService.deleteToken(),
+    attach: async (token: string): Promise<string> => {
+      const result = await api.post('/push-devices', { provider: 'harmony', token: token })
+      return str(result, 'id')
+    },
+    detach: async (id: string): Promise<void> => {
+      await api.del('/push-devices/' + encodeURIComponent(id))
+    }
+  })
   private lastSnapshot: string = ''
   private lastUpload: number = 0
   onCalendar: (message: string) => void = () => {}
@@ -97,53 +119,75 @@ class Device {
 
   async disconnect(): Promise<void> {
     this.stop()
-    this.token = ''
-    // A previous launch may still have a valid device registration after a cold start.
-    try { await pushService.deleteToken() } catch {}
+    await this.binding.reset()
     try { await notificationManager.setBadgeNumber(0) } catch {}
+  }
+
+  async notificationsAllowed(): Promise<boolean> {
+    try { return await notificationManager.isNotificationEnabled() } catch {
+      throw new Error('暂时无法读取通知权限，请稍后重试')
+    }
+  }
+
+  async openNotificationSettings(): Promise<void> {
+    if (!this.context) return
+    try { await notificationManager.openNotificationSettings(this.context) } catch {
+      throw new Error('请从系统设置中打开 Vital 的通知权限')
+    }
+  }
+
+  tokenUpdated(token: string): void {
+    if (token && this.enabled('notifications')) this.binding.enable(false, token).catch(() => {})
   }
 
   async notifications(on: boolean, ask: boolean = true): Promise<void> {
     if (!this.context) return
-    const owner = str(api.user, 'id')
-    let token = ''
+    if (on) await this.binding.enable(ask)
+    else await this.binding.disable()
+    sync.badge()
+  }
+
+  async detachNotifications(): Promise<void> {
+    await this.binding.detach().catch(() => {})
+  }
+
+  calendarAvailable(): boolean {
     try {
-      if (!on) {
-        await pushService.deleteToken()
-        this.token = ''
-        this.remember(this.key('notifications'), '')
-        return
-      }
-      if (!(await notificationManager.isNotificationEnabled())) {
-        if (!ask) return
-        await notificationManager.requestEnableNotification(this.context)
-      }
-      if (!(await notificationManager.isNotificationEnabled())) {
-        throw new Error('未授权通知')
-      }
-      sync.badge()
-      token = await pushService.getToken()
-      if (!token) throw new Error('推送服务没有返回令牌')
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_REQUESTED_PERMISSION)
+      return info.reqPermissionDetails.some(permission => permission.name === 'ohos.permission.READ_WHOLE_CALENDAR')
     } catch {
-      throw new Error('推送服务不可用，请检查通知权限和应用签名')
+      return false
     }
-    if (owner !== str(api.user, 'id') || token === this.token) return
-    await api.post('/push-devices', { provider: 'harmony', token: token })
-    if (owner !== str(api.user, 'id')) return
-    this.token = token
+  }
+
+  async calendarGranted(): Promise<boolean> {
+    if (!this.context || !this.calendarAvailable()) return false
     try {
-      this.remember(this.key('notifications'), 'yes')
+      return abilityAccessCtrl.createAtManager().checkAccessTokenSync(
+        this.context.applicationInfo.accessTokenId, 'ohos.permission.READ_WHOLE_CALENDAR') === 0
     } catch {
-      this.token = ''
-      try { await pushService.deleteToken() } catch {}
-      throw new Error('未能保存推送偏好，请稍后重试')
+      return false
     }
+  }
+
+  async requestCalendarSettings(): Promise<boolean> {
+    if (!this.context || !this.calendarAvailable()) return false
+    if (await this.calendarGranted()) return true
+    try {
+      await abilityAccessCtrl.createAtManager().requestPermissionOnSetting(
+        this.context, ['ohos.permission.READ_WHOLE_CALENDAR'])
+    } catch {
+      return false
+    }
+    return this.calendarGranted()
   }
 
   async useCalendar(enabled: boolean): Promise<void> {
     if (!this.context) return
     const key = this.key('calendar')
-    if (enabled) {
+    if (enabled && !this.calendarAvailable()) throw new Error('当前安装包支持手动导入日程')
+    if (enabled && !(await this.calendarGranted())) {
       const manager = abilityAccessCtrl.createAtManager()
       try {
         const request = await manager.requestPermissionsFromUser(this.context, ['ohos.permission.READ_WHOLE_CALENDAR'])
@@ -159,7 +203,7 @@ class Device {
   }
 
   private async calendar(): Promise<void> {
-    if (!this.context || !this.active || !this.enabled('calendar') || this.syncing) return
+    if (!this.context || !this.active || !this.enabled('calendar') || this.syncing || !this.calendarAvailable()) return
     this.syncing = true
     const owner = str(api.user, 'id')
     try {

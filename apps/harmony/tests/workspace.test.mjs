@@ -120,3 +120,22 @@ test('saving a capture replaces its form so back returns to the previous screen'
   assert.deepEqual(article.map(p => p.route), ['inbox', 'article'])
   assert.equal(article[0], inbox)
 })
+
+test('new tasks inherit the active list and date without changing an existing draft or editor', () => {
+  for (const route of ['todos', 'today', 'schedule', 'reports']) {
+    const root = new Page(route, '', 1)
+    root.initialList = 'project-list'
+    root.initialDay = '2026-12-28'
+    const stack = navigate([root], root, 'task', '', 2, 'review')
+    const draft = stack.at(-1)
+    assert.equal(draft.initialList, route === 'reports' ? '' : 'project-list')
+    assert.equal(draft.initialDay, route === 'reports' ? '' : '2026-12-28')
+    root.initialDay = '2026-12-30'
+    assert.equal(navigate(stack, root, 'task', '', 3).at(-1), draft)
+    assert.equal(draft.initialTitle, 'review')
+    assert.notEqual(draft.initialDay, root.initialDay)
+    const existing = navigate(stack, root, 'task', 'existing', 4).at(-1)
+    assert.equal(existing.initialList, '')
+    assert.equal(existing.initialDay, '')
+  }
+})

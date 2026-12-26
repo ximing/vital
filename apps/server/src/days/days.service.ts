@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import type {
   CoverPreset,
@@ -32,6 +32,13 @@ import { addDaysYmd, leapMonthOf, solarToLunar } from './lunar.js';
 import { cancelDayNotifications, syncDayNotifications } from './outbox.js';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+// Match the partial unique index days_user_catalog_uidx. Custom days have
+// no catalog key, and unrelated uniqueness errors must still surface.
+const catalogConflict = {
+  target: [days.userId, days.catalogKey],
+  where: isNotNull(days.catalogKey),
+};
 
 function todayOf(now: Date, timezone: string): string {
   const day = DateTime.fromJSDate(now).setZone(timezone).toISODate();
@@ -317,14 +324,13 @@ export async function ensureStatutoryDays(
   if (missing.length === 0) return;
   const user = await getUserEntity(userId);
   await getDb().transaction(async (tx) => {
-    for (const key of missing) {
-      const values = catalogRowValues(userId, key, now, today);
-      await tx.insert(days).values(values);
-    }
+    // Parallel first requests may have observed the same missing keys.
+    // Only the transaction that inserts a day schedules its reminders.
     const rows = await tx
-      .select()
-      .from(days)
-      .where(and(eq(days.userId, userId), inArray(days.catalogKey, missing)));
+      .insert(days)
+      .values(missing.map((key) => catalogRowValues(userId, key, now, today)))
+      .onConflictDoNothing(catalogConflict)
+      .returning();
     for (const row of rows) {
       await syncDayNotifications(row, user, now, tx);
     }
@@ -450,16 +456,28 @@ export async function createDay(
       values.pinned = true;
     }
     const row = await getDb().transaction(async (tx) => {
-      if (values.pinned) {
-        await enforcePinLimit(userId, values.id, tx);
-        values.pinOrder = await nextPinOrder(userId, tx);
+      if (values.pinned) values.pinOrder = await nextPinOrder(userId, tx);
+      const [created] = await tx
+        .insert(days)
+        .values(values)
+        .onConflictDoNothing(catalogConflict)
+        .returning();
+      if (created) {
+        if (created.pinned) await enforcePinLimit(userId, created.id, tx);
+        await syncDayNotifications(created, user, now, tx);
+        return created;
       }
-      const [created] = await tx.insert(days).values(values).returning();
-      if (!created) throw AppError.of(500, 'INTERNAL_ERROR');
-      await syncDayNotifications(created, user, now, tx);
-      return created;
+      // The other transaction committed while our insert waited. Preserve
+      // its settings just like the existing-day path above.
+      const [winner] = await tx
+        .select()
+        .from(days)
+        .where(and(eq(days.userId, userId), eq(days.catalogKey, def.key)))
+        .limit(1);
+      if (!winner) throw AppError.of(404, 'NOT_FOUND');
+      return winner;
     });
-    if (input.coverAttachmentId) {
+    if (row.id === values.id && input.coverAttachmentId) {
       const coverId = await attachCover(userId, row.id, input.coverAttachmentId, null);
       const [next] = await getDb()
         .update(days)

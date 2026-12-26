@@ -22,7 +22,9 @@ export function harmonyMessage(input: Message) {
   return {
     payload: {
       notification: {
-        category: 'WORK',
+        // Only user-scheduled tasks (including calendar tasks) qualify for WORK.
+        // Insights, digests and personal day counters keep the default category.
+        category: target.kind === 'task' ? 'WORK' : 'MARKETING',
         title,
         body,
         clickAction: { actionType: 1, uri },
@@ -33,8 +35,11 @@ export function harmonyMessage(input: Message) {
 }
 
 // Huawei v3 accepts the signed assertion directly. Android's OAuth credentials are separate.
-export async function harmonyAuthorization(account: unknown, now: number) {
+export async function harmonyAuthorization(account: unknown, now: number, expectedProject?: string) {
   const key = accountSchema.parse(account);
+  if (expectedProject && key.project_id !== expectedProject) {
+    throw new Error('HarmonyOS push credential does not match the configured project');
+  }
   const privateKey = await importPKCS8(key.private_key, 'PS256');
   const jwt = await new SignJWT({})
     .setProtectedHeader({ kid: key.key_id, typ: 'JWT', alg: 'PS256' })
@@ -63,7 +68,11 @@ export async function sendHarmonyPush(input: Message): Promise<HuaweiSendResult>
     const file = config.HARMONY_PUSH_ACCOUNT_FILE;
     if (!file) throw new Error('missing configuration');
     const account: unknown = JSON.parse(await readFile(file, 'utf8'));
-    const { url, headers } = await harmonyAuthorization(account, Math.floor(Date.now() / 1000));
+    const { url, headers } = await harmonyAuthorization(
+      account,
+      Math.floor(Date.now() / 1000),
+      config.HARMONY_PUSH_PROJECT_ID,
+    );
     const { request } = await import('undici');
     const res = await request(url, {
       method: 'POST',

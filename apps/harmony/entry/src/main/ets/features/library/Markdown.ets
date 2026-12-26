@@ -25,15 +25,19 @@ export struct Markdown {
   @Builder
   private token(line: ReportLine) {
     Row({ space: 8 }) {
-      SymbolGlyph(line.kind === 'task' ? (line.done ? $r('sys.symbol.checkmark_circle') :
-        $r('sys.symbol.checkmark_square')) : $r('sys.symbol.bookmark'))
-        .fontSize(18).fontColor([$r('app.color.deep')])
+      if (line.kind === 'task' && !line.done) {
+        Row().width(16).height(16).borderRadius(5)
+          .border({ width: 1.5, color: line.gone ? $r('app.color.muted') : $r('app.color.deep') })
+      } else {
+        SymbolGlyph(line.kind === 'task' ? $r('sys.symbol.checkmark_circle') : $r('sys.symbol.bookmark'))
+          .fontSize(18).fontColor([line.gone ? $r('app.color.muted') : $r('app.color.deep')])
+      }
       Text(line.text + (line.gone ? '（已删除）' : '')).fontSize(this.fontPx - 1).lineHeight(this.fontPx + 8)
         .fontColor(line.gone ? $r('app.color.muted') : $r('app.color.deep')).layoutWeight(1)
         .decoration({ type: line.done || line.gone ? TextDecorationType.LineThrough : TextDecorationType.None })
     }.width('100%').constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8, left: 12, right: 12 })
     .backgroundColor($r('app.color.accentSoft')).borderRadius(14).enabled(!line.gone)
-    .accessibilityGroup(true).accessibilityText((line.kind === 'task' ? (line.done ? '已完成任务 ' : '任务 ') :
+    .accessibilityGroup(true).accessibilityText((line.kind === 'task' ? (line.done ? '已完成任务 ' : '未完成任务 ') :
       '收集 ') + line.text + (line.gone ? ' 已删除' : '')).onClick(() => this.reference(line))
   }
 

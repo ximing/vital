@@ -44,6 +44,7 @@ export struct TaskNotes {
   }
 
   private finish(): void {
+    this.getUIContext().getFocusController().clearFocus()
     this.editing = false
     this.linkOpen = false
     this.problem = ''

@@ -1,9 +1,12 @@
 import { UIAbility, Want } from '@kit.AbilityKit'
 import { display, window } from '@kit.ArkUI'
+import { pushService } from '@kit.PushKit'
+import { device } from '../core/Device'
 import { FoldGap } from '../core/Workspace'
 
 export default class EntryAbility extends UIAbility {
   private main?: window.Window
+  private readonly tokenChanged = (token: string): void => { device.tokenUpdated(token) }
   private readonly keyboardChanged = (height: number): void => {
     AppStorage.setOrCreate('vital.keyboard', height > 0)
   }
@@ -31,7 +34,12 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want): void {
+    try { pushService.on('tokenUpdate', this, this.tokenChanged) } catch {}
     this.receive(want)
+  }
+
+  onDestroy(): void {
+    try { pushService.off('tokenUpdate', this.tokenChanged) } catch {}
   }
 
   onNewWant(want: Want): void {

@@ -145,11 +145,13 @@ export struct InputLine {
   @Prop value: string
   @Prop limit: number = 120
   @Prop numeric: boolean = false
+  commit: () => void = () => {}
   write: (text: string) => void = () => {}
 
   build() {
     TextInput({ placeholder: this.label, text: this.value }).maxLength(this.limit).height(48)
       .type(this.numeric ? InputType.Number : InputType.Normal).accessibilityText(this.label)
+      .onBlur(() => this.commit())
       .backgroundColor($r('app.color.mutedSurface')).fontColor($r('app.color.ink'))
       .borderRadius(12).onChange((v: string) => this.write(v))
   }

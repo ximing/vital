@@ -358,6 +358,14 @@ export function notificationPayload(draft: Obj, cap: string, timeKeys: string[])
   return out
 }
 
+export function notificationChanges(saved: Obj, changes: Obj, timeKeys: string[]): Obj {
+  // Validate against persisted values. A partially typed cap must not block a switch.
+  const candidate = notificationDraft(saved)
+  for (const key of Object.keys(changes)) candidate[key] = changes[key]
+  const normalized = notificationPayload(candidate, String(candidate['scheduleDayCapMinutes']), timeKeys)
+  return compactMap(normalized, Object.keys(changes))
+}
+
 export function withTime(draft: Obj, key: string, value: string): Obj {
   const next: Obj = {}
   for (const field of Object.keys(draft)) next[field] = draft[field]
@@ -445,6 +453,18 @@ export class HabitCell {
   state: string = 'blank'
   current: boolean = false
   description: string = ''
+}
+
+// A refresh may have replaced the row while the PATCH was in flight. Keep its latest
+// progress and any other edits, and never recreate a habit removed on another device.
+export function habitActivity(items: Obj[], id: string, active: boolean): Obj[] {
+  return items.map((row: Obj) => {
+    if (row['id'] !== id || row['active'] === active) return row
+    const next: Obj = {}
+    for (const key of Object.keys(row)) next[key] = row[key]
+    next['active'] = active
+    return next
+  })
 }
 
 export function habitCalendar(month: string, start: number, habit: Obj, checkins: Obj[], now: string,

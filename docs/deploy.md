@@ -103,7 +103,14 @@ rm /tmp/obscura.tar.gz
 
 鸿蒙客户端使用独立的 `harmony` 渠道，安卓华为推送继续使用 `huawei`。先部署共享 DTO 和数据库迁移 `0068_harmony_push.sql`，再更新 API 和 worker。日历同步也需要新版 DTO。
 
-为 `plus.aimo.vital` 开通 Push Kit，把 [Push Kit v3 服务账号](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/push-jwt-token/) JSON 以只读文件挂载到服务进程可访问的仓库外路径，在 API 和 worker 的环境变量 `HARMONY_PUSH_ACCOUNT_FILE` 中指定此路径并重启两者。未配置时 API 明确拒绝鸿蒙设备注册，worker 跳过鸿蒙渠道。两种渠道的凭据独立，私钥和签名配置均不得提交。详见[鸿蒙工程](../apps/harmony/README.md)。
+在华为开发者中心选择 [Vital 鸿蒙应用](https://developer.huawei.com/consumer/cn/hdc-console/index.html#/app/101653523124950145?appId=6917625475823718320&projectId=101653523865158006)。鸿蒙包名为 `plus.aimo.vitalos`，APP ID 为 `6917625475823718320`，与安卓应用同属项目 `101653523865158006`。标准推送和工作事项提醒（`WORK`）均已开通。仅任务、日程的到期或提醒事件使用 `WORK`。日子和摘要不使用该类别。自建服务应申请自己项目的[分类权益](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/push-apply-right/)，并按授权范围设置类别。
+
+1. 在 Vital 项目创建专用的 [Push Kit v3 服务账号](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/push-jwt-token/)，仅绑定该项目。下载的 JSON 只在受控目录存放，目录权限设为 `700`，文件为 `600`。不得提交私钥、签名文件或访问令牌。
+2. 使用独立的 Compose 部署目录时，将 JSON 安放在该目录的 `secrets/vital-harmony-push.json`。把 [鸿蒙推送配置](../docker-compose.harmony.yml) 作为 `docker-compose.override.yml` 与主配置一同加载。已有覆盖配置时合并对应的两个服务，避免覆盖原配置。以 `docker compose config --quiet` 校验。勿把包含其他环境变量的完整配置输出到日志。
+3. 该配置仅为 server 和 worker 挂载只读文件。自定义部署需为这两个进程设置 `HARMONY_PUSH_ACCOUNT_FILE` 指向容器内文件，`HARMONY_PUSH_PROJECT_ID` 指向实际项目。配置项目号后，服务端会在签发推送请求前检查归属。未提供账号文件时 API 拒绝鸿蒙设备注册，worker 跳过鸿蒙渠道。安卓仍用自己的凭据。
+4. 核对镜像提交号，保留上一版镜像，先运行迁移，确认 `push_devices_provider_check` 同时允许 `huawei` 和 `harmony`。更新 server 和 worker，确认两个进程均能读取专用文件并签发断言，检查 `/api/v1/health/ready`。轮换文件后须重建两个容器以更新只读挂载。回滚时可恢复旧镜像与配置，保留兼容旧版的数据库约束。
+
+[鸿蒙客户端](../apps/harmony/README.md)在开启时登记设备，收到令牌更新时换绑。关闭推送或退出会按当前登录用户注销登记，旧回执保留在原用户下。
 
 ## 华为推送
 

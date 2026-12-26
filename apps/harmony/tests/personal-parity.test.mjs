@@ -2,10 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DayDraft, RhythmProfile, ProviderDraft, PriceTier, proposalBody, threadTasks, threadCandidates,
-  habitCalendar, notificationDraft, notificationPayload, withTime, preferredSection, executionCount,
+  habitActivity, habitCalendar, notificationDraft, notificationPayload, withTime, preferredSection, executionCount,
   catalogMatches, modelParameters
 } from '../entry/src/main/ets/features/personal/Models.ts'
 import { TIMES, SCOPES, ROUTES, ROUTE_HINTS } from '../entry/src/main/ets/features/personal/Copy.ts'
+
+test('acknowledging a habit switch preserves concurrent progress and never revives a deleted habit', () => {
+  const rows = [{ id: 'water', active: true, todayDone: 6 }, { id: 'walk', active: false }]
+  const paused = habitActivity(rows, 'water', false)
+  assert.deepEqual(paused[0], { id: 'water', active: false, todayDone: 6 })
+  assert.equal(paused[1], rows[1])
+  assert.equal(rows[0].active, true)
+  assert.deepEqual(habitActivity(paused, 'water', true), rows)
+  assert.deepEqual(habitActivity([], 'water', true), [])
+})
 
 test('activity and Today display full text, number valid subtasks and fall back to summaries', () => {
   for (const [actionType, field] of [

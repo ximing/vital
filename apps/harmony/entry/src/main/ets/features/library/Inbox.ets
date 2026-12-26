@@ -378,7 +378,12 @@ export struct Capture {
           .backgroundColor($r('app.color.accentSoft')).borderRadius(16)
         } else {
           ChoiceStrip({ labels: ['正文', '预览'], selected: this.showPreview ? 1 : 0,
-            select: (index: number) => { this.showPreview = index === 1 } })
+            select: (index: number) => {
+              // Clear focus before the TextArea disappears. Otherwise ArkUI
+              // moves it to the URL field and leaves the soft keyboard open.
+              if (index === 1) this.getUIContext().getFocusController().clearFocus()
+              this.showPreview = index === 1
+            } })
           if (this.showPreview) {
             if (this.notes.trim()) {
               Markdown({ body: this.notes, follow: (url: string) => this.follow(url),

@@ -1,5 +1,6 @@
 import { api } from '../core/Api'
-import { Obj, flag, obj } from '../core/Json'
+import { Obj, flag, obj, str } from '../core/Json'
+import { leaveWelcome } from './AccountFlow'
 
 export const checklist: string[] = ['createdTask', 'completedTask', 'capturedInbox', 'openedWeekly', 'pinnedTask']
 export const labels: string[] = ['新建一条任务', '完成一条任务', '收集一篇文章', '打开周报', '把任务钉进报告']
@@ -13,16 +14,16 @@ export function showWelcome(user: Obj): boolean {
 export struct Welcome {
   @State private index: number = 0
   @State private busy: boolean = false
-  @State private error: string = ''
   finish: (route: string) => void = () => {}
 
-  private async dismiss(): Promise<void> {
+  private async complete(skip: boolean): Promise<void> {
+    if (this.busy) return
     this.busy = true
+    const owner = str(api.user, 'id')
     try {
-      await api.patch('/auth/onboarding', { dismissed: true })
-      this.finish('today')
-    } catch (e) {
-      this.error = (e as Error).message
+      await leaveWelcome(skip, () => api.patch('/auth/onboarding', { dismissed: true }), () => {
+        if (owner === str(api.user, 'id')) this.finish('today')
+      })
     } finally {
       this.busy = false
     }
@@ -44,16 +45,13 @@ export struct Welcome {
           .fontSize(16).lineHeight(25).fontColor($r('app.color.muted'))
         Button(['去收集', '去今天', '去复盘'][this.index]).width('100%').height(50).backgroundColor($r('app.color.accent'))
           .fontColor($r('app.color.onAccent')).onClick(() => this.finish(['inbox', 'today', 'reports'][this.index]))
-        if (this.error) {
-          Text(this.error).fontColor($r('app.color.danger'))
-        }
         Row() {
           Button('跳过引导').height(48).backgroundColor(Color.Transparent).fontColor($r('app.color.muted'))
-            .onClick(() => { this.dismiss() })
+            .onClick(() => { this.complete(true) })
           Blank()
           Button(this.index < 2 ? '下一步' : '开始使用').height(48).backgroundColor($r('app.color.accentSoft'))
             .fontColor($r('app.color.deep'))
-            .onClick(() => { if (this.index < 2) this.index++; else this.dismiss() })
+            .onClick(() => { if (this.index < 2) this.index++; else this.complete(false) })
         }.width('100%')
       }.enabled(!this.busy).width('100%').constraintSize({ maxWidth: 480 }).padding(28)
         .alignItems(HorizontalAlign.Start)

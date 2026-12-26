@@ -4,6 +4,8 @@ export class Page {
   id: string
   key: number
   initialTitle: string = ''
+  initialList: string = ''
+  initialDay: string = ''
 
   constructor(route: string, id: string = '', key: number = 0) {
     this.route = route
@@ -27,7 +29,13 @@ export function navigate(stack: Page[], source: Page, route: string, id: string,
   const index = stack.findIndex((p: Page) => p.key === source.key)
   if (index < 0 || !Object.hasOwnProperty.call(titles, route)) return stack
   const page = new Page(route, id, seq)
-  if (route === 'task' && !id) page.initialTitle = initialTitle
+  if (route === 'task' && !id) {
+    page.initialTitle = initialTitle
+    if (['today', 'todos', 'schedule'].includes(source.route)) {
+      page.initialList = source.initialList
+      page.initialDay = source.initialDay
+    }
+  }
   if (tabs.includes(route)) return stack[0].route === route && stack[0].id === id ? [stack[0]] : [page]
   const match = stack.findIndex((p: Page) => p.route === route && p.id === id)
   if (match >= 0) return stack.slice(0, match + 1)
