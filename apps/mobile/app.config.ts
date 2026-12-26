@@ -91,7 +91,7 @@ const config: ExpoConfig = {
   splash: {
     image: './assets/splash-icon.png',
     resizeMode: 'contain',
-    backgroundColor: '#F3F5F2',
+    backgroundColor: '#cbf8ef',
   },
   ios: { bundleIdentifier: 'plus.aimo.vital', supportsTablet: true },
   android: {
@@ -102,7 +102,7 @@ const config: ExpoConfig = {
     blockedPermissions: ['android.permission.WRITE_CALENDAR'],
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
-      backgroundColor: '#FFFFFF',
+      backgroundColor: '#cbf8ef',
     },
   },
   plugins: [
