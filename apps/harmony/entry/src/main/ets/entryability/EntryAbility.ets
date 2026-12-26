@@ -1,3 +1,4 @@
+import { callbackPrefix } from '../core/LoginAttempt'
 import { Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { display, window } from '@kit.ArkUI'
 import { pushService } from '@kit.PushKit'
@@ -58,6 +59,10 @@ export default class EntryAbility extends UIAbility {
   }
 
   private receive(want: Want): void {
+    if (want.uri?.startsWith(callbackPrefix)) {
+      AppStorage.setOrCreate('oidc.return', want.uri)
+      return
+    }
     if (want.uri) AppStorage.setOrCreate('vital.link', want.uri)
   }
 

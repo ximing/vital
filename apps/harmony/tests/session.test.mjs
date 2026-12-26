@@ -166,3 +166,17 @@ test('a failed local logout still revokes the session and clears memory', async 
   assert.deepEqual(client.user, {})
   assert.deepEqual(calls, ['/auth/login', '/auth/logout'])
 })
+
+test('unified sign-in uses the standard session and stores only the refresh token', async () => {
+  const store = vault()
+  const session = new Session(async (method,path,bearer,body) => {
+    assert.equal(method,'POST')
+    assert.equal(path,'/auth/oidc/mobile-exchange')
+    assert.equal(bearer,'')
+    assert.deepEqual(body,{code:'01234567',verifier:'v'})
+    return response(7)
+  },store)
+  await session.exchangeSignIn('01234567','v')
+  assert.equal(store.saved,'r7')
+  assert.equal(session.user.id,'owner')
+})

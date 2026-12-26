@@ -64,6 +64,12 @@ export class Session {
     return true
   }
 
+  async exchangeSignIn(code: string, verifier: string): Promise<void> {
+    const epoch = ++this.generation
+    const body: Obj = { code: code, verifier: verifier }
+    this.accept(epoch, await this.send('POST', '/auth/oidc/mobile-exchange', '', body))
+  }
+
   async authenticate(email: string, password: string, displayName: string | null): Promise<void> {
     const epoch = ++this.generation
     const input: Obj = { email: email.trim().toLowerCase(), password: password }

@@ -26,7 +26,8 @@
           "actions": ["ohos.want.action.viewData"],
           "entities": ["entity.system.browsable"],
           "uris": [{ "scheme": "vital", "host": "task" }, { "scheme": "vital", "host": "day" }, { "scheme": "vital", "host": "today" }]
-        }
+        },
+        { "actions": ["ohos.want.action.viewData", ""], "uris": [{ "scheme": "vital", "host": "auth", "path": "callback" }] }
       ]
     }],
     "requestPermissions": [
