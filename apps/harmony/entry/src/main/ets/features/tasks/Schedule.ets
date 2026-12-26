@@ -1,6 +1,7 @@
 import { VScroll } from '../../design/Scrolling'
-import { VType, VSpace, VRadius, VSize, VEventText } from '../../design/Tokens'
-import { VAction, VIconButton, VSegment } from '../../design/Controls'
+import { VType, VSpace, VRadius, VSize, VEventText, VShadow } from '../../design/Tokens'
+import { VAction, VIconButton, VSegment, VSectionHeader } from '../../design/Controls'
+import { VAvatar } from '../../design/Rows'
 import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, flag, num, rows, str } from '../../core/Json'
@@ -25,6 +26,7 @@ export struct Schedule {
   @Prop @Watch('refresh') revision: number
   @Prop @Watch('clearDrag') paneWidth: number
   @Prop entityId: string
+  @Prop showProfile: boolean = false
   go: (route: string, id: string) => void = () => {}
   onDraftContext: (list: string, day: string) => void = () => {}
   @State private view: string = 'week'
@@ -415,12 +417,23 @@ export struct Schedule {
     this.clearDrag()
   }
 
+  private inlineModes(): boolean {
+    return !this.showProfile ? this.paneWidth >= 450 : this.paneWidth >= 560
+  }
+
+  private inlineArrows(): boolean {
+    return !this.showProfile ? this.paneWidth >= 340 : this.paneWidth >= 420
+  }
+
   @Builder
-  period() {
-    Row({ space: VSpace.sm }) {
-      Row({ space: VSpace.xs }) {
-        Text(this.periodTitle()).fontSize(this.paneWidth < 350 ? VType.section : VType.title).fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.ink')).flexShrink(1)
+  navBar() {
+    // Unified Schedule top navigation bar: clickable date title + mode (wide) / today / arrows / add / avatar
+    Row({ space: 2 }) {
+      Row({ space: 4 }) {
+        Text(this.periodTitle() || '日程')
+          .fontSize(this.paneWidth < 340 ? VType.title : (this.inlineModes() && this.paneWidth < 520 ? 19 : VType.hero))
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
         SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(VType.caption).fontColor([$r('app.color.subtle')])
       }.layoutWeight(1).constraintSize({ minHeight: VSize.hit }).accessibilityText('选择日期 ' + this.cursor)
         .onClick(() => {
@@ -430,28 +443,52 @@ export struct Schedule {
               + '-' + d.getDate().toString().padStart(2, '0'), this.view)
           })
         })
-      if (this.paneWidth >= 510) {
-        Column() {
-          this.modePicker()
-        }.width(168)
+      if (!this.draft) {
+        if (this.inlineModes()) {
+          Column() {
+            this.modePicker()
+          }.width(142).margin({ right: VSpace.xs })
+        }
+        if (this.paneWidth >= 340) {
+          VAction({ mode: 'choice', active: this.cursor === this.today, label: '今', tap: () => this.open(this.today, this.view) })
+        }
+        if (this.inlineArrows()) {
+          VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '上一' + LABELS[MODES.indexOf(this.view)],
+            tap: () => this.open(shiftPeriod(this.cursor, this.view, -1), this.view) })
+          VIconButton({ glyph: $r('sys.symbol.chevron_right'), label: '下一' + LABELS[MODES.indexOf(this.view)],
+            tap: () => this.open(shiftPeriod(this.cursor, this.view, 1), this.view) })
+        }
+        VIconButton({ glyph: $r('sys.symbol.plus'), label: '新建任务', tap: () => this.go('task', '') })
       }
-      if (this.paneWidth >= 350) {
-        VAction({ mode: 'plain', label: '今天', tap: () => this.open(this.today, this.view) })
+      if (this.showProfile) {
+        Button({ type: ButtonType.Circle }) {
+          VAvatar({ name: str(api.user, 'displayName'), url: str(api.user, 'avatarUrl'), small: true })
+        }.padding(0).height(VSize.hit).width(VSize.hit).backgroundColor(Color.Transparent).accessibilityText('我的')
+          .id('tab-me-schedule').onClick(() => this.go('me', ''))
       }
-      VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '上一' + LABELS[MODES.indexOf(this.view)],
-        tap: () => this.open(shiftPeriod(this.cursor, this.view, -1), this.view) })
-      VIconButton({ glyph: $r('sys.symbol.chevron_right'), label: '下一' + LABELS[MODES.indexOf(this.view)],
-        tap: () => this.open(shiftPeriod(this.cursor, this.view, 1), this.view) })
-    }.width('100%')
-    if (this.paneWidth < 350) {
-      Row({ space: VSpace.sm }) {
-        Column() {
-          this.modePicker()
-        }.layoutWeight(1)
-        VAction({ mode: 'plain', label: '今天', tap: () => this.open(this.today, this.view) })
-      }.width('100%')
-    } else if (this.paneWidth < 510) {
-      this.modePicker()
+    }.width('100%').constraintSize({ minHeight: VSize.nav })
+      .padding({ left: this.paneWidth < 340 ? VSpace.md : VSpace.lg, right: VSpace.xs })
+  }
+
+  @Builder
+  period() {
+    if (!this.inlineModes()) {
+      if (!this.inlineArrows()) {
+        Row({ space: VSpace.xs }) {
+          Column() {
+            this.modePicker()
+          }.layoutWeight(1)
+          if (this.paneWidth < 340) {
+            VAction({ mode: 'choice', active: this.cursor === this.today, label: '今', tap: () => this.open(this.today, this.view) })
+          }
+          VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '上一' + LABELS[MODES.indexOf(this.view)],
+            tap: () => this.open(shiftPeriod(this.cursor, this.view, -1), this.view) })
+          VIconButton({ glyph: $r('sys.symbol.chevron_right'), label: '下一' + LABELS[MODES.indexOf(this.view)],
+            tap: () => this.open(shiftPeriod(this.cursor, this.view, 1), this.view) })
+        }.width('100%')
+      } else {
+        this.modePicker()
+      }
     }
   }
 
@@ -500,82 +537,108 @@ export struct Schedule {
 
   @Builder
   calendar() {
-    Text(this.monthColumns() < 7 ? '左右滑动看整周，长按拖选，拖动日程改期' : '点日期查看当天，长按拖选多天，拖动日程改期')
-      .fontSize(VType.caption).fontColor($r('app.color.subtle')).margin({ top: VSpace.xs, bottom: VSpace.xs })
-    Scroll(this.monthScroll) {
-      Column({ space: WEEK_GAP }) {
-        Row({ space: 2 }) {
-          ForEach(COL, (col: number) => {
-            Text(WEEK[(col + this.first) % 7]).width(this.dateWidth()).textAlign(TextAlign.Center)
-              .fontColor($r('app.color.subtle')).fontSize(VType.caption).height(VSize.action)
-          })
-        }
-        ForEach([0, 1, 2, 3, 4, 5], (week: number) => {
+    Column({ space: VSpace.xs }) {
+      Text(this.monthColumns() < 7 ? '左右滑动看整周，长按拖选，拖动日程改期' : '点日期查看当天，长按拖选多天，拖动日程改期')
+        .fontSize(VType.caption).fontColor($r('app.color.subtle')).padding({ left: VSpace.xs, top: VSpace.xs })
+      Scroll(this.monthScroll) {
+        Column({ space: WEEK_GAP }) {
           Row({ space: 2 }) {
-            ForEach(this.days.slice(week * 7, week * 7 + 7), (day: string) => {
-              Column({ space: PREVIEW_GAP }) {
-                this.dateTarget(day)
-                ForEach(monthPreview(this.cells(day)), (item: Block, index: number) => {
-                  this.dayItem(item, index)
-                })
-                if (this.cells(day).length > 3) {
-                  Text('+' + (this.cells(day).length - 2)).fontSize(VType.control).width('100%').textAlign(TextAlign.Center)
-                    .fontColor(this.daySelected(day) ? $r('app.color.deep') : $r('app.color.deep'))
-                    .accessibilityText('查看 ' + day + ' 的全部日程').height(PREVIEW_HEIGHT).onClick(() => this.open(day, 'day'))
-                }
-              }.width(this.dateWidth()).height(this.monthPitches[week] - WEEK_GAP).borderRadius(VRadius.small).padding({ left: 2, right: 2 })
-                .backgroundColor(this.daySelected(day) ? $r('app.color.selected') :
-                  (day === this.today ? $r('app.color.accentSoft') : $r('app.color.surface')))
-                .opacity(day.slice(0, 7) === this.cursor.slice(0, 7) ? 1 : 0.55)
+            ForEach(COL, (col: number) => {
+              Text(WEEK[(col + this.first) % 7]).width(this.dateWidth()).textAlign(TextAlign.Center)
+                .fontColor($r('app.color.subtle')).fontSize(VType.caption).fontWeight(FontWeight.Medium).height(VSize.action)
             })
           }
+          ForEach([0, 1, 2, 3, 4, 5], (week: number) => {
+            Row({ space: 2 }) {
+              ForEach(this.days.slice(week * 7, week * 7 + 7), (day: string) => {
+                Column({ space: PREVIEW_GAP }) {
+                  this.dateTarget(day)
+                  ForEach(monthPreview(this.cells(day)), (item: Block, index: number) => {
+                    this.dayItem(item, index)
+                  })
+                  if (this.cells(day).length > 3) {
+                    Text('+' + (this.cells(day).length - 2)).fontSize(VType.micro).fontWeight(FontWeight.Medium)
+                      .width('100%').textAlign(TextAlign.Center)
+                      .fontColor($r('app.color.deep'))
+                      .accessibilityText('查看 ' + day + ' 的全部日程').height(PREVIEW_HEIGHT).onClick(() => this.open(day, 'day'))
+                  }
+                }.width(this.dateWidth()).height(this.monthPitches[week] - WEEK_GAP).borderRadius(VRadius.control)
+                  .padding({ left: 2, right: 2 })
+                  .backgroundColor(this.daySelected(day) ? $r('app.color.selected') :
+                    (day === this.today ? $r('app.color.accentSoft') : $r('app.color.secondarySurface')))
+                  .border({ width: day === this.today || this.daySelected(day) ? 0.75 : 0.5,
+                    color: day === this.today ? $r('app.color.accent') : $r('app.color.line') })
+                  .opacity(day.slice(0, 7) === this.cursor.slice(0, 7) ? 1 : 0.45)
+              })
+            }
+          })
+        }
+      }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+        .edgeEffect(VScroll.edge, VScroll.nested)
+        .initialOffset({ xOffset: this.monthOffset(), yOffset: 0 })
+        .onAreaChange((from: Area, to: Area) => {
+          if (Number(from.width) !== Number(to.width)) this.revealMonth()
         })
-      }
-    }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
-      .edgeEffect(VScroll.edge, VScroll.nested)
-      .initialOffset({ xOffset: this.monthOffset(), yOffset: 0 })
-      .onAreaChange((from: Area, to: Area) => {
-        if (Number(from.width) !== Number(to.width)) this.revealMonth()
-      })
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: VSpace.xs, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.sm })
+      .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+      .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card)
   }
 
   @Builder
   agenda() {
-    Row({ space: VSpace.xs }) {
-      Text(Number(this.cursor.slice(5, 7)) + '月' + Number(this.cursor.slice(8)) + '日  ·  ' + this.cells(this.cursor).length + ' 项')
-        .fontColor($r('app.color.ink')).fontSize(VType.body).fontWeight(FontWeight.Medium).layoutWeight(1)
-      VAction({ mode: 'plain', label: '＋ 全天', tap: () => this.create(this.cursor, -1) })
-      VAction({ mode: 'plain', label: '＋ 时段', tap: () => this.create(this.cursor, 540, 600) })
-    }.width('100%').margin({ top: VSpace.sm })
-    Column() {
-      ForEach(this.cells(this.cursor), (block: Block) => {
-        Row({ space: VSpace.sm }) {
-          Row({ space: VSpace.md }) {
-            Column({ space: 2 }) {
-              Text(flag(block.row, 'isAllDay') ? '全天' : labelTime(block.start))
-                .fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
-              if (!flag(block.row, 'isAllDay') && str(block.row, 'endsAt')) {
-                Text(labelTime(block.until)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
-              }
-            }.constraintSize({ minWidth: VSize.timeColumn })
-            Column({ space: 2 }) {
-              Text(str(block.row, 'title')).fontSize(VType.body).lineHeight('21fp').fontColor($r('app.color.ink'))
-              if (str(block.row, 'calendarKey')) {
-                Text('来自' + calendarSource(block.row)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
-              }
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          }.layoutWeight(1).constraintSize({ minHeight: VSize.hit })
-            .onClick(() => this.go('task', str(block.row, 'taskId')))
-          if (!str(block.row, 'calendarKey')) {
-            VAction({ mode: 'plain', label: '调整', tap: () => this.move(block) })
-          }
-        }.width('100%').padding({ left: VSpace.sm, right: VSpace.sm, top: VSpace.xs, bottom: VSpace.xs })
-          .border({ width: { bottom: 0.5 }, color: $r('app.color.line') })
-      })
-    }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.field).clip(true)
-    if (!this.cells(this.cursor).length && !this.loading) {
-      Text('这一天还没有安排').fontSize(VType.label).fontColor($r('app.color.muted')).padding(8)
-    }
+    Column({ space: VSpace.xs }) {
+      Row({ space: VSpace.xs }) {
+        VSectionHeader({
+          title: Number(this.cursor.slice(5, 7)) + '月' + Number(this.cursor.slice(8)) + '日',
+          count: this.cells(this.cursor).length + ' 项',
+          tone: 'accent'
+        }).layoutWeight(1)
+        VAction({ mode: 'plain', label: '＋ 全天', tap: () => this.create(this.cursor, -1) })
+        VAction({ mode: 'plain', label: '＋ 时段', tap: () => this.create(this.cursor, 540, 600) })
+      }.width('100%').margin({ top: VSpace.sm })
+      if (this.cells(this.cursor).length) {
+        Column() {
+          ForEach(this.cells(this.cursor), (block: Block) => {
+            Column() {
+              Row({ space: VSpace.sm }) {
+                Row({ space: VSpace.md }) {
+                  Row().width(3).height(30).borderRadius(2)
+                    .backgroundColor(str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent'))
+                  Column({ space: 2 }) {
+                    Text(flag(block.row, 'isAllDay') ? '全天' : labelTime(block.start))
+                      .fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+                    if (!flag(block.row, 'isAllDay') && str(block.row, 'endsAt')) {
+                      Text(labelTime(block.until)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+                    }
+                  }.constraintSize({ minWidth: VSize.timeColumn }).alignItems(HorizontalAlign.Start)
+                  Column({ space: 2 }) {
+                    Text(str(block.row, 'title')).fontSize(VType.body).fontWeight(FontWeight.Medium)
+                      .lineHeight('21fp').fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (str(block.row, 'calendarKey')) {
+                      Text('来自' + calendarSource(block.row)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+                    }
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                }.layoutWeight(1).constraintSize({ minHeight: 52 })
+                  .onClick(() => this.go('task', str(block.row, 'taskId')))
+                if (!str(block.row, 'calendarKey')) {
+                  VAction({ mode: 'choice', label: '调整', tap: () => this.move(block) })
+                }
+              }.width('100%').padding({ left: VSpace.md, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.xs })
+              Divider().strokeWidth(0.5).color($r('app.color.line')).margin({ left: VSpace.md })
+            }.width('100%')
+          })
+        }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+          .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card).clip(true)
+      } else if (!this.loading) {
+        Column({ space: VSpace.xs }) {
+          SymbolGlyph($r('sys.symbol.calendar')).fontSize(24).fontColor([$r('app.color.subtle')])
+          Text('这一天还没有安排').fontSize(VType.label).fontColor($r('app.color.muted'))
+        }.width('100%').padding({ top: VSpace.xl, bottom: VSpace.xl })
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+          .border({ width: 0.5, color: $r('app.color.line') })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   private eventLines(block: Block): number {
@@ -588,15 +651,16 @@ export struct Schedule {
     Text(str(block.row, 'title'))
       .fontSize(this.blockHeight(block) < VEventText.compactHeight ? '12vp' : VType.caption)
       .lineHeight(this.blockHeight(block) < VEventText.compactHeight ? '14vp' : VEventText.lineFp + 'fp')
+      .fontWeight(FontWeight.Medium)
       .fontColor($r('app.color.deep')).maxLines(this.eventLines(block))
       .textOverflow({ overflow: TextOverflow.Ellipsis }).accessibilityText(labelTime(block.start) + ' ' + str(block.row, 'title'))
       .height(this.blockHeight(block))
       .width(Math.max(4, this.columnWidth() / block.lanes - 2))
-      .padding({ left: VSpace.xs, right: VSpace.xs,
+      .padding({ left: VSpace.xs + 2, right: VSpace.xs,
         top: VEventText.inset(this.blockHeight(block)), bottom: VEventText.inset(this.blockHeight(block)) })
       .backgroundColor(str(block.row, 'calendarKey') ? $r('app.color.mutedSurface') : $r('app.color.accentSoft'))
       .borderRadius(VRadius.small).align(Alignment.TopStart).clip(true)
-      .border({ width: { left: 2 }, color: str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent') })
+      .border({ width: { left: 3 }, color: str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent') })
       .position({ x: block.lane * this.columnWidth() / block.lanes, y: block.start * HOUR_HEIGHT / 60 })
       .translate({ x: this.dragKey === this.blockKey(block) ? this.dx : 0,
         y: this.dragKey === this.blockKey(block) && this.edge !== 'end' ? this.dy : 0 })
@@ -611,65 +675,72 @@ export struct Schedule {
 
   @Builder
   grid() {
-    Text('长按空白或 ＋ 拖选，拖动日程或边缘调整时间')
-      .fontSize(VType.caption).fontColor($r('app.color.subtle')).margin({ top: VSpace.xs, bottom: VSpace.xs })
-    Scroll(this.columns) {
+    Column({ space: VSpace.xs }) {
+      Text('长按空白或 ＋ 拖选，拖动日程或边缘调整时间')
+        .fontSize(VType.caption).fontColor($r('app.color.subtle')).padding({ left: VSpace.xs })
       Column() {
-        Row({ space: 1 }) {
-          Text('全天').fontSize(VType.caption).fontColor($r('app.color.muted')).width(40).textAlign(TextAlign.Center)
-            .alignSelf(ItemAlign.Stretch).padding({ top: 66 }).backgroundColor($r('app.color.canvas'))
-            .translate({ x: this.scrollX }).zIndex(5)
-          ForEach(this.days, (day: string) => {
-            Column({ space: 2 }) {
-              Column({ space: 1 }) {
-                Text('周' + WEEK[new Date(day + 'T00:00Z').getUTCDay()])
-                  .fontSize(VType.caption).fontColor($r('app.color.subtle'))
-                Text(String(Number(day.slice(8)))).fontSize(VType.body).fontWeight(FontWeight.Medium)
-                  .width(28).height(28).borderRadius(14).textAlign(TextAlign.Center)
-                  .fontColor(day === this.cursor ? $r('app.color.onAccent') :
-                    (day === this.today ? $r('app.color.deep') : $r('app.color.ink')))
-                  .backgroundColor(day === this.cursor ? $r('app.color.accent') : Color.Transparent)
-              }.width('100%').constraintSize({ minHeight: VSize.hit })
-                .accessibilityText(day).accessibilitySelected(day === this.cursor)
-                .onClick(() => this.open(day, 'day'))
-              Column({ space: 2 }) {
-                this.dateTarget(day)
-                ForEach(this.allDayItems(day), (item: Block) => {
-                  this.dayItem(item, -1)
-                })
-              }.width('100%').borderRadius(VRadius.small).padding({ left: 2, right: 2 })
-                .backgroundColor(this.daySelected(day) ? $r('app.color.selected') : $r('app.color.surface'))
-            }.width(this.columnWidth())
-          })
-        }.alignItems(VerticalAlign.Top)
-        Scroll(this.hours) {
-          Row({ space: 1 }) {
-            Column() {
-              ForEach(HOURS, (h: number) => {
-                Text(labelTime(h * 60)).fontSize(VType.micro).fontColor($r('app.color.muted'))
-                  .height(HOUR_HEIGHT).align(Alignment.TopStart)
+        Scroll(this.columns) {
+          Column() {
+            Row({ space: 1 }) {
+              Text('全天').fontSize(VType.micro).fontColor($r('app.color.subtle')).width(40).textAlign(TextAlign.Center)
+                .alignSelf(ItemAlign.Stretch).padding({ top: 66 }).backgroundColor($r('app.color.secondarySurface'))
+                .translate({ x: this.scrollX }).zIndex(5)
+              ForEach(this.days, (day: string) => {
+                Column({ space: 2 }) {
+                  Column({ space: 2 }) {
+                    Text('周' + WEEK[new Date(day + 'T00:00Z').getUTCDay()])
+                      .fontSize(VType.micro).fontColor(day === this.today ? $r('app.color.deep') : $r('app.color.subtle'))
+                    Text(String(Number(day.slice(8)))).fontSize(VType.label).fontWeight(FontWeight.Medium)
+                      .width(28).height(28).borderRadius(14).textAlign(TextAlign.Center)
+                      .fontColor(day === this.cursor ? $r('app.color.onAccent') :
+                        (day === this.today ? $r('app.color.deep') : $r('app.color.ink')))
+                      .backgroundColor(day === this.cursor ? $r('app.color.accent') :
+                        (day === this.today ? $r('app.color.accentSoft') : Color.Transparent))
+                  }.width('100%').padding({ top: VSpace.xs, bottom: 2 }).constraintSize({ minHeight: VSize.hit })
+                    .accessibilityText(day).accessibilitySelected(day === this.cursor)
+                    .onClick(() => this.open(day, 'day'))
+                  Column({ space: 2 }) {
+                    this.dateTarget(day)
+                    ForEach(this.allDayItems(day), (item: Block) => {
+                      this.dayItem(item, -1)
+                    })
+                  }.width('100%').borderRadius(VRadius.small).padding({ left: 2, right: 2 })
+                    .backgroundColor(this.daySelected(day) ? $r('app.color.selected') : $r('app.color.surface'))
+                }.width(this.columnWidth())
               })
-            }.width(40).backgroundColor($r('app.color.canvas')).translate({ x: this.scrollX }).zIndex(5)
-            ForEach(this.days, (day: string) => {
-              this.hourColumn(day)
-            })
+            }.alignItems(VerticalAlign.Top).backgroundColor($r('app.color.secondarySurface'))
+            Divider().strokeWidth(0.5).color($r('app.color.line'))
+            Scroll(this.hours) {
+              Row({ space: 1 }) {
+                Column() {
+                  ForEach(HOURS, (h: number) => {
+                    Text(labelTime(h * 60)).fontSize(VType.micro).fontColor($r('app.color.subtle'))
+                      .height(HOUR_HEIGHT).align(Alignment.TopStart).padding({ left: 4, top: 2 })
+                  })
+                }.width(40).backgroundColor($r('app.color.secondarySurface')).translate({ x: this.scrollX }).zIndex(5)
+                ForEach(this.days, (day: string) => {
+                  this.hourColumn(day)
+                })
+              }
+            }.width(40 + this.days.length * (this.columnWidth() + 1)).height(this.chartHeight)
+              .edgeEffect(VScroll.edge, VScroll.nested)
+              .initialOffset({ xOffset: 0, yOffset: Math.floor(this.nowMinute / 60) * HOUR_HEIGHT })
+              .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
           }
-        }.width(40 + this.days.length * (this.columnWidth() + 1)).height(this.chartHeight)
+        }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
           .edgeEffect(VScroll.edge, VScroll.nested)
-          .initialOffset({ xOffset: 0, yOffset: Math.floor(this.nowMinute / 60) * HOUR_HEIGHT })
-          .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
-      }
-    }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
-      .edgeEffect(VScroll.edge, VScroll.nested)
-      .initialOffset({ xOffset: this.initialColumn(), yOffset: 0 })
-      .onAppear(() => this.scrollX = this.initialColumn())
-      .onDidScroll(() => this.scrollX = this.columns.currentOffset().xOffset)
-      .onAreaChange((from: Area, to: Area) => {
-        if (Number(from.width) !== Number(to.width)) {
-          this.columns.scrollTo({ xOffset: this.initialColumn(), yOffset: 0, animation: false })
-          this.scrollX = this.columns.currentOffset().xOffset
-        }
-      })
+          .initialOffset({ xOffset: this.initialColumn(), yOffset: 0 })
+          .onAppear(() => this.scrollX = this.initialColumn())
+          .onDidScroll(() => this.scrollX = this.columns.currentOffset().xOffset)
+          .onAreaChange((from: Area, to: Area) => {
+            if (Number(from.width) !== Number(to.width)) {
+              this.columns.scrollTo({ xOffset: this.initialColumn(), yOffset: 0, animation: false })
+              this.scrollX = this.columns.currentOffset().xOffset
+            }
+          })
+      }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+        .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card).clip(true)
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -691,7 +762,8 @@ export struct Schedule {
       }.width('100%')
       if (this.drawing === day) {
         Text(labelTime(this.range[0]) + ' – ' + labelTime(this.range[1]))
-          .fontColor($r('app.color.onAccent')).fontSize(VType.micro).width('100%')
+          .fontColor($r('app.color.onAccent')).fontSize(VType.micro).fontWeight(FontWeight.Medium)
+          .width('100%').padding({ left: 4, top: 2 })
           .height((this.range[1] - this.range[0]) * HOUR_HEIGHT / 60)
           .position({ x: 0, y: this.range[0] * HOUR_HEIGHT / 60 }).zIndex(4)
           .backgroundColor($r('app.color.accent')).opacity(0.9).borderRadius(VRadius.small).hitTestBehavior(HitTestMode.None)
@@ -700,8 +772,12 @@ export struct Schedule {
         this.event(item)
       })
       if (day === this.today) {
-        Row().width('100%').height(1.5).position({ x: 0, y: this.nowMinute * HOUR_HEIGHT / 60 }).zIndex(2)
-          .backgroundColor($r('app.color.danger')).hitTestBehavior(HitTestMode.None)
+        Row() {
+          Circle().width(6).height(6).fill($r('app.color.danger'))
+          Row().layoutWeight(1).height(1.5).backgroundColor($r('app.color.danger'))
+        }.width('100%').alignItems(VerticalAlign.Center)
+          .position({ x: 0, y: Math.max(0, this.nowMinute * HOUR_HEIGHT / 60 - 3) }).zIndex(2)
+          .hitTestBehavior(HitTestMode.None)
       }
     }.width(this.columnWidth()).height(24 * HOUR_HEIGHT).zIndex(this.draggingDay === day ? 4 : 1)
   }
@@ -729,62 +805,71 @@ export struct Schedule {
 
   @Builder
   editor() {
-    Column({ space: VSpace.sm }) {
+    Column({ space: VSpace.md }) {
       Text(this.editing ? '调整时间' : '新建日程').fontSize(VType.title).fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold)
-      if (this.editing) {
-        Text(this.title).fontSize(VType.body).fontColor($r('app.color.ink'))
-      } else {
-        TextInput({ text: this.title, placeholder: '日程标题' }).height(VSize.field).maxLength(500)
-          .fontSize(VType.body).fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
-          .borderRadius(VRadius.field).onChange((s: string) => this.title = s)
-      }
-      Row() {
-        Text('全天').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.allDay }).selectedColor($r('app.color.accent'))
-          .accessibilityText('全天').onChange((value: boolean) => this.allDay = value)
-      }.width('100%').constraintSize({ minHeight: VSize.hit })
-      DateField({ label: '开始', stamp: this.start, dayOnly: this.allDay, fallback: this.cursor,
-        change: (stamp: string) => this.start = stamp })
-      DateField({ label: '结束', stamp: this.due, dayOnly: this.allDay, fallback: this.start.slice(0, 10) || this.cursor,
-        change: (stamp: string) => this.due = stamp })
+      Column({ space: VSpace.xs }) {
+        if (this.editing) {
+          Text(this.title).fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+            .padding({ top: VSpace.xs, bottom: VSpace.xs })
+        } else {
+          TextInput({ text: this.title, placeholder: '日程标题' }).height(VSize.field).maxLength(500)
+            .fontSize(VType.body).fontColor($r('app.color.ink')).placeholderColor($r('app.color.subtle'))
+            .backgroundColor($r('app.color.field')).borderRadius(VRadius.field).onChange((s: string) => this.title = s)
+        }
+        Divider().strokeWidth(0.5).color($r('app.color.line'))
+        Row() {
+          Text('全天').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.allDay }).selectedColor($r('app.color.accent'))
+            .accessibilityText('全天').onChange((value: boolean) => this.allDay = value)
+        }.width('100%').constraintSize({ minHeight: VSize.hit })
+        DateField({ label: '开始', stamp: this.start, dayOnly: this.allDay, fallback: this.cursor,
+          change: (stamp: string) => this.start = stamp })
+        DateField({ label: '结束', stamp: this.due, dayOnly: this.allDay, fallback: this.start.slice(0, 10) || this.cursor,
+          change: (stamp: string) => this.due = stamp })
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md)
+        .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+        .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.subtle)
       if (!this.allDay && draftMinutes(this.start, this.due).length === 2) {
         this.adjustTime()
       }
       Row({ space: VSpace.sm }) {
-        VAction({ label: '取消', tap: () => {
+        VAction({ mode: 'secondary', label: '取消', tap: () => {
           this.draft = false
           this.error = ''
         } })
         Blank()
         VAction({ mode: 'primary', label: this.busy ? '保存中…' : '保存', tap: () => this.save() })
-      }
+      }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
   }
 
   build() {
-    Scroll(this.scroller) {
-      Column({ space: VSpace.xs }) {
-        if (this.error) {
-          Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.refresh())
-        }
-        if (this.draft) {
-          this.editor()
-        } else {
-          this.period()
-          if (this.loading && this.blocks.length === 0) {
-            LoadingProgress().width(28).height(28).color($r('app.color.accent'))
+    Column() {
+      this.navBar()
+      Scroll(this.scroller) {
+        Column({ space: VSpace.xs }) {
+          if (this.error) {
+            Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.refresh())
           }
-          if (this.view === 'month') {
-            this.calendar()
+          if (this.draft) {
+            this.editor()
           } else {
-            this.grid()
+            this.period()
+            if (this.loading && this.blocks.length === 0) {
+              LoadingProgress().width(28).height(28).color($r('app.color.accent'))
+            }
+            if (this.view === 'month') {
+              this.calendar()
+            } else {
+              this.grid()
+            }
+            this.agenda()
           }
-          this.agenda()
-        }
-      }.width('100%').padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSize.denseHit }).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
-      .onAreaChange((_: Area, area: Area) => {
-        this.chartHeight = Math.max(240, Math.min(760, Number(area.height) - (this.paneWidth < 510 ? 320 : 264)))
-      })
+        }.width('100%').padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSize.denseHit }).alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
+        .onAreaChange((_: Area, area: Area) => {
+          this.chartHeight = Math.max(240, Math.min(760, Number(area.height) - (this.paneWidth < 560 ? 250 : 210)))
+        })
+    }.width('100%').height('100%')
   }
 }

@@ -1,6 +1,6 @@
 import { VScroll } from '../../design/Scrolling'
-import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
-import { VAction } from '../../design/Controls'
+import { VType, VSize, VSpace, VRadius, VShadow } from '../../design/Tokens'
+import { VAction, VIconButton } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
@@ -280,31 +280,53 @@ export struct Article {
           tap: () => this.change('patch', { readAt: str(this.item, 'readAt') ? null : new Date().toISOString() }) })
         VAction({ label: '删除', danger: true, tap: () => this.remove() })
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: VSpace.md }).enabled(!this.busy)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md)
+      .backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.panel)
+      .border({ width: 0.5, color: $r('app.color.line') }).enabled(!this.busy)
+  }
+
+  private sourceTileColor(): Resource {
+    const source = str(this.item, 'source')
+    if (source === 'extension') return $r('app.color.srcExtension')
+    if (source === 'wechat') return $r('app.color.srcWechat')
+    if (source === 'web') return $r('app.color.srcWeb')
+    if (source === 'mobile') return $r('app.color.srcMobile')
+    return $r('app.color.srcManual')
+  }
+
+  private tileChar(): string {
+    const label = (str(this.item, 'siteName') || captureSource(str(this.item, 'source')) || '收').trim()
+    return String.fromCodePoint(label.codePointAt(0) ?? 0x6536).toUpperCase()
   }
 
   @Builder
   private header() {
     Column({ space: VSpace.sm }) {
       Text(str(this.item, 'title')).fontSize(this.paneWidth < 380 ? VType.title : VType.hero)
-        .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        .lineHeight(this.paneWidth < 380 ? '29fp' : '34fp').copyOption(CopyOptions.LocalDevice)
-      Text([str(this.item, 'siteName') || captureSource(str(this.item, 'source')), str(this.item, 'byline'),
-        (str(this.item, 'capturedAt') || str(this.item, 'createdAt')).slice(0, 10)]
-        .filter((v: string) => v.length > 0).join('  ·  ')).fontSize(VType.control).lineHeight('20fp')
-        .fontColor($r('app.color.subtle'))
+        .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        .lineHeight(this.paneWidth < 380 ? '30fp' : '34fp').copyOption(CopyOptions.LocalDevice)
+      Row({ space: VSpace.sm }) {
+        Stack() {
+          Text(this.tileChar()).fontSize(VType.micro).fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.onAccent'))
+        }.width(20).height(20).borderRadius(5).backgroundColor(this.sourceTileColor())
+        Text([str(this.item, 'siteName') || captureSource(str(this.item, 'source')), str(this.item, 'byline'),
+          (str(this.item, 'capturedAt') || str(this.item, 'createdAt')).slice(0, 10)]
+          .filter((v: string) => v.length > 0).join(' · ')).fontSize(VType.control).lineHeight('20fp')
+          .fontColor($r('app.color.subtle')).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (this.expanded) {
         this.organize()
       } else {
         Scroll() {
           Row({ space: VSpace.xs }) {
             if (webUrl(str(this.item, 'originalUrl'))) {
-              VAction({ label: '查看原文 ↗', mode: 'plain', tap: () => this.follow(str(this.item, 'originalUrl')) })
+              VAction({ label: '查看原文 ↗', mode: 'soft', tap: () => this.follow(str(this.item, 'originalUrl')) })
             }
-            VAction({ label: this.errandQueued ? '已请助手阅读' : '请 AI 助手阅读', mode: 'plain',
+            VAction({ label: this.errandQueued ? '已请助手阅读' : '请 AI 助手阅读', mode: 'choice', active: !this.errandQueued,
               disabled: this.busy || this.errandQueued, tap: () => this.change('errand') })
             if (str(this.item, 'outcomeId')) {
-              VAction({ label: this.threadName(), tap: () => this.go('thread', str(this.item, 'outcomeId')) })
+              VAction({ label: this.threadName(), mode: 'soft', tap: () => this.go('thread', str(this.item, 'outcomeId')) })
             }
             ForEach(this.tags.filter((tag: Obj) => this.tagIds().includes(str(tag, 'id'))), (tag: Obj) => {
               VAction({ label: '#' + str(tag, 'name'), mode: 'choice', active: true, disabled: this.busy,
@@ -318,7 +340,7 @@ export struct Article {
         RelatedTasks({ rows: this.similar, close: () => { this.similar = [] },
           choose: (id: string) => this.go('task', id) })
       }
-      Divider().color($r('app.color.line'))
+      Divider().color($r('app.color.line')).strokeWidth(0.5)
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: VSpace.md, bottom: VSpace.sm })
   }
 
@@ -328,33 +350,38 @@ export struct Article {
 
   @Builder
   private tools() {
-    Row({ space: VSpace.xs }) {
-      VAction({ label: 'Aa  ' + this.fontPx.toString(), mode: 'choice', tap: () => this.changeSize() })
-      Blank()
-      if (str(this.item, 'status') !== 'converted') {
-        VAction({ label: str(this.item, 'status') === 'later' ? '已收藏' : '收藏', mode: 'choice',
-          active: str(this.item, 'status') === 'later', disabled: this.busy,
-          tap: () => this.change('patch', { status: str(this.item, 'status') === 'later' ? 'unread' : 'later' }) })
-        VAction({ label: str(this.item, 'status') === 'archived' ? '取消归档' : '归档',
-          mode: 'choice', active: str(this.item, 'status') === 'archived', disabled: this.busy,
-          tap: () => this.change('patch', { status: str(this.item, 'status') === 'archived' ? 'unread' : 'archived' }) })
-      }
-      VAction({ label: this.expanded ? '收起' : '整理', mode: 'choice', active: this.expanded, tap: () => this.toggleMore() })
-    }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
+    Column() {
+      Row({ space: 2 }) {
+        VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '返回', tap: () => this.back() })
+        VAction({ label: 'Aa ' + this.fontPx.toString(), mode: 'soft', tap: () => this.changeSize() })
+        Blank()
+        if (str(this.item, 'status') !== 'converted') {
+          VAction({ label: str(this.item, 'status') === 'later' ? '已收藏' : '收藏', mode: 'choice',
+            active: str(this.item, 'status') === 'later', disabled: this.busy,
+            tap: () => this.change('patch', { status: str(this.item, 'status') === 'later' ? 'unread' : 'later' }) })
+          VAction({ label: str(this.item, 'status') === 'archived' ? '已归档' : '归档',
+            mode: 'choice', active: str(this.item, 'status') === 'archived', disabled: this.busy,
+            tap: () => this.change('patch', { status: str(this.item, 'status') === 'archived' ? 'unread' : 'archived' }) })
+        }
+        VAction({ label: this.expanded ? '收起' : '整理', mode: 'choice', active: this.expanded, tap: () => this.toggleMore() })
+      }.width('100%').constraintSize({ minHeight: VSize.nav }).padding({ right: VSpace.sm })
+      Divider().color($r('app.color.line')).strokeWidth(0.5)
+    }.width('100%').backgroundColor($r('app.color.surface'))
   }
 
   @Builder
   private footer() {
     Row({ space: VSpace.sm }) {
       VAction({ label: this.exporting ? '转存中…' : str(this.item, 'inwitDocumentId') ? '已转存 Inwit' : '转存 Inwit',
-        mode: 'plain', disabled: this.busy || !!str(this.item, 'inwitDocumentId'), tap: () => this.change('export-inwit') })
+        mode: 'secondary', disabled: this.busy || !!str(this.item, 'inwitDocumentId'), tap: () => this.change('export-inwit') })
       Blank()
       if (str(this.item, 'convertedTaskId')) {
-        VAction({ label: '查看待办', mode: 'soft', tap: () => this.go('task', str(this.item, 'convertedTaskId')) })
+        VAction({ label: '查看待办', mode: 'secondary', tap: () => this.go('task', str(this.item, 'convertedTaskId')) })
       } else if (str(this.item, 'status') !== 'converted') {
         VAction({ label: '转为待办', mode: 'primary', disabled: this.busy, tap: () => this.change('convert') })
       }
     }.width('100%').padding({ top: VSpace.xs, bottom: VSpace.sm, left: this.gutter(), right: this.gutter() })
+      .backgroundColor($r('app.color.surface'))
   }
 
   build() {
@@ -381,7 +408,14 @@ export struct Article {
         Divider().color($r('app.color.line'))
         this.footer()
       } else if (!this.error) {
-        LoadingProgress().width(30).height(30).color($r('app.color.accent'))
+        Row() {
+          VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '返回', tap: () => this.back() })
+          Text('阅读').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+        }.width('100%').constraintSize({ minHeight: VSize.nav })
+        Divider().color($r('app.color.line')).strokeWidth(0.5)
+        Column() {
+          LoadingProgress().width(30).height(30).color($r('app.color.accent'))
+        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 712 })
   }

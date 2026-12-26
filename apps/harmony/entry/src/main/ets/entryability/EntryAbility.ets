@@ -64,6 +64,10 @@ export default class EntryAbility extends UIAbility {
       return
     }
     if (want.uri) AppStorage.setOrCreate('vital.link', want.uri)
+    const rawParams = want.parameters?.['params']
+    if (typeof rawParams === 'string' && rawParams.trim()) {
+      AppStorage.setOrCreate('vital.widget', rawParams)
+    }
   }
 
   // Leave layout in ArkUI's safe area. Only surface colors extend under the bars.

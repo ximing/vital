@@ -116,21 +116,17 @@ export struct TaskNotes {
 
   build() {
     Column({ space: VSpace.xs }) {
-      if (this.editing || this.value.trim()) {
-        Row() {
-          Text('备注').fontSize(VType.control).fontColor($r('app.color.subtle')).layoutWeight(1)
-          VAction({ mode: 'plain', label: this.editing ? '预览' : '编辑', tap: () => {
-            if (this.editing) this.finish()
-            else this.begin()
-          } })
-        }.width('100%')
-      }
       if (this.editing) {
+        Row() {
+          Text('描述').fontSize(VType.caption).fontColor($r('app.color.subtle')).layoutWeight(1)
+          VAction({ mode: 'plain', label: '完成', tap: () => this.finish() })
+        }.width('100%')
         this.markupBar()
-        TextArea({ text: this.value, controller: this.controller, placeholder: '输入 Markdown 备注' })
-          .id(this.editorId).fontSize(VType.body).fontColor($r('app.color.ink'))
+        TextArea({ text: this.value, controller: this.controller, placeholder: '输入描述、想法或 Markdown 笔记…' })
+          .id(this.editorId).fontSize(VType.body).lineHeight('24fp').fontColor($r('app.color.ink'))
+          .placeholderColor($r('app.color.subtle'))
           .backgroundColor($r('app.color.field')).borderRadius(VRadius.field).padding(VSpace.md).maxLength(50000)
-          .constraintSize({ minHeight: 130, maxHeight: this.paneWidth >= 540 ? 440 : 270 })
+          .constraintSize({ minHeight: 140, maxHeight: this.paneWidth >= 540 ? 440 : 280 })
           .onTextSelectionChange((a: number, b: number) => {
             if (!this.linkOpen) {
               this.start = a
@@ -146,12 +142,12 @@ export struct TaskNotes {
       } else {
         Column() {
           if (this.value.trim()) {
-            Markdown({ body: this.value, fontPx: VType.label, follow: (link: string) => this.follow(link) })
+            Markdown({ body: this.value, fontPx: VType.body, follow: (link: string) => this.follow(link) })
           } else {
-            Text('添加备注').fontSize(VType.body).fontColor($r('app.color.muted')).width('100%')
+            Text('添加描述或备注…').fontSize(VType.body).lineHeight('24fp').fontColor($r('app.color.subtle')).width('100%')
           }
-        }.width('100%').padding({ bottom: VSpace.sm }).constraintSize({ minHeight: VSize.hit })
-          .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+        }.width('100%').padding({ top: VSpace.xs, bottom: VSpace.sm }).constraintSize({ minHeight: 84 })
+          .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Start)
           .onClick(() => this.begin())
       }
       if (this.problem) {

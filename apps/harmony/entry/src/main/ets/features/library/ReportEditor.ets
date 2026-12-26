@@ -1,6 +1,6 @@
 import { VScroll } from '../../design/Scrolling'
-import { VType, VSize, VSpace, VRadius } from '../../design/Tokens'
-import { VAction, VSegment } from '../../design/Controls'
+import { VType, VSize, VSpace, VRadius, VShadow } from '../../design/Tokens'
+import { VAction, VIconButton, VSegment } from '../../design/Controls'
 import { common } from '@kit.AbilityKit'
 import { AiNotice } from '../AiNotice'
 import { Markdown } from './Markdown'
@@ -21,6 +21,7 @@ export struct ReportEditor {
   @Prop @Watch('refresh') revision: number
   @Prop paneWidth: number
   go: (route: string, id: string) => void = () => {}
+  back: () => void = () => {}
   @State private report: Obj = {}
   @State private embeds: Obj = {}
   private head: Obj | null = null
@@ -640,23 +641,46 @@ export struct ReportEditor {
   }
 
   @Builder
+  private navBar() {
+    Row({ space: VSpace.xs }) {
+      VIconButton({ glyph: $r('sys.symbol.chevron_left'), label: '返回', tap: () => this.back() })
+      if (str(this.report, 'id') && this.paneWidth >= 360) {
+        Column() {
+          VSegment({ labels: [this.daily() ? '记录' : '复盘', '全文', '预览'], selected: this.mode,
+            select: (index: number) => this.switchMode(index) })
+        }.width(this.paneWidth >= 460 ? 204 : 168)
+      } else {
+        Text('复盘内容').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      }
+      Blank()
+      if (str(this.report, 'id') && !this.action && !this.conflict && !this.saveError) {
+        Row({ space: 5 }) {
+          Circle().width(6).height(6).fill(this.saving || this.dirty() ? $r('app.color.amber') : $r('app.color.accent'))
+          Text(this.saving ? '保存中…' : this.dirty() ? '待保存' : this.savedAt ? '已保存 ' + this.savedAt : '自动保存')
+            .fontSize(VType.caption).fontColor($r('app.color.subtle'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.padding({ right: VSpace.sm })
+      }
+    }.width('100%').constraintSize({ minHeight: VSize.nav }).padding({ right: VSpace.xs })
+      .backgroundColor($r('app.color.surface'))
+    Divider().color($r('app.color.line')).strokeWidth(0.5)
+  }
+
+  @Builder
   private heading() {
     Column({ space: VSpace.xs }) {
+      if (this.daily()) {
+        Row().width(36).height(3).borderRadius(2).backgroundColor($r('app.color.accent'))
+          .margin({ top: VSpace.xs })
+      }
       DocumentTitle({ value: this.title, placeholder: '复盘标题', limit: 200, edit: (v: string) => {
         this.title = v
         this.changed()
       } })
-      Row({ space: VSpace.sm }) {
-        Column() {
-          VSegment({ labels: [this.daily() ? '记录' : '复盘', '全文', '预览'], selected: this.mode,
-            select: (index: number) => this.switchMode(index) })
-        }.width(this.paneWidth > 500 ? 218 : this.paneWidth >= 340 ? 184 : 154)
-        if (!this.action && !this.conflict && !this.saveError) {
-          Text(this.saving ? '保存中…' : this.dirty() ? '待保存' : this.savedAt ? '已保存 ' + this.savedAt : '自动保存')
-            .fontSize(VType.caption).fontColor($r('app.color.subtle')).textAlign(TextAlign.End)
-            .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-      }.width('100%')
+      if (this.paneWidth < 360) {
+        VSegment({ labels: [this.daily() ? '记录' : '复盘', '全文', '预览'], selected: this.mode,
+          select: (index: number) => this.switchMode(index) })
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -714,19 +738,24 @@ export struct ReportEditor {
       } else if (this.insert === 'inbox') {
         SearchPanel({ kind: 'inbox', paneWidth: this.paneWidth, choose: (kind: string, id: string, row: Obj) => this.choose(kind, id, row) })
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.action)
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: VSpace.md, right: VSpace.md, top: VSpace.sm, bottom: VSpace.sm })
+      .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+      .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card)
+      .enabled(!this.action)
   }
 
   private gutter(): number {
-    return this.paneWidth < 340 ? VSpace.md : VSpace.lg
+    return this.paneWidth < 340 ? VSpace.sm : VSpace.lg
   }
 
   build() {
-    Column({ space: VSpace.sm }) {
+    Column() {
+      this.navBar()
       if (this.error) {
         Column() {
           Issue({ message: this.error, retry: () => this.refresh() })
-        }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
+        }.width('100%').padding({ left: this.gutter(), right: this.gutter(), top: VSpace.sm })
       }
       if (str(this.report, 'id')) {
         Scroll() {
@@ -734,26 +763,29 @@ export struct ReportEditor {
             this.editor()
             Review({ reportId: this.reportId, revision: this.revision, go: this.go })
           }.width('100%').alignItems(HorizontalAlign.Start)
-          .padding({ left: this.gutter(), right: this.gutter() })
+            .padding({ left: this.gutter(), right: this.gutter(), top: VSpace.md, bottom: VSpace.lg })
         }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
-        Divider().color($r('app.color.line'))
-        Column({ space: VSpace.sm }) {
-          this.status()
-          if (!this.conflict) {
-            Row({ space: VSpace.sm }) {
-              VAction({ label: '填充', mode: 'plain', disabled: !!this.action || this.saving, tap: () => this.run(false) })
-              Blank()
-              if (this.daily()) {
-                VAction({ label: 'AI 生成记录', disabled: !!this.action || this.saving, tap: () => this.run(true) })
-              }
-              VAction({ label: '保存', mode: 'primary', disabled: !!this.action || this.saving, tap: () => this.flush() })
-            }.width('100%')
-          }
-        }.width('100%').padding({ left: this.gutter(), right: this.gutter() })
+        Column({ space: VSpace.xs }) {
+          Divider().color($r('app.color.line')).strokeWidth(0.5)
+          Column({ space: VSpace.sm }) {
+            this.status()
+            if (!this.conflict) {
+              Row({ space: VSpace.sm }) {
+                VAction({ label: '填充', mode: 'plain', disabled: !!this.action || this.saving, tap: () => this.run(false) })
+                Blank()
+                if (this.daily()) {
+                  VAction({ label: 'AI 生成记录', mode: 'choice', active: true, disabled: !!this.action || this.saving, tap: () => this.run(true) })
+                }
+                VAction({ label: '保存', mode: 'primary', disabled: !!this.action || this.saving, tap: () => this.flush() })
+              }.width('100%')
+            }
+          }.width('100%').padding({ left: this.gutter(), right: this.gutter(), top: VSpace.xs, bottom: VSpace.sm })
+        }.width('100%').backgroundColor($r('app.color.surface'))
       } else if (!this.error) {
-        LoadingProgress().height(34).width(34).color($r('app.color.accent'))
+        Column() {
+          LoadingProgress().height(34).width(34).color($r('app.color.accent'))
+        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 720 })
-    .padding({ bottom: VSpace.sm })
+    }.width('100%').height('100%').constraintSize({ maxWidth: 740 }).backgroundColor($r('app.color.canvas'))
   }
 }

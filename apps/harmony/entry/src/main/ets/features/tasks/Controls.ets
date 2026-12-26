@@ -1,4 +1,4 @@
-import { VType, VSpace, VSize } from '../../design/Tokens'
+import { VType, VSpace, VSize, VRadius } from '../../design/Tokens'
 import { VAction, VIconButton } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
@@ -146,31 +146,63 @@ export struct TaskLine {
     return str(this.task, 'status') === 'done'
   }
 
-  private meta(): string {
-    const items: string[] = []
-    if (flag(this.task, 'pinned')) items.push('置顶')
-    if (str(this.task, 'status') === 'doing') items.push('进行中')
-    if (str(this.task, 'status') === 'canceled') items.push('已放弃')
+  private isOverdue(): boolean {
+    return !this.done() && overdue(this.task, this.zone)
+  }
+
+  private notePreview(): string {
+    const raw = str(this.task, 'notes')
+    if (!raw) return ''
+    return raw.replace(/^\s*[-*]\s+/gm, '').replace(/^\s*#{1,6}\s*/gm, '')
+      .replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+  }
+
+  private dueLabel(): string {
     const due = localStamp(str(this.task, 'dueAt') || str(this.task, 'startAt'), this.zone)
-    if (due) {
-      const date = due.slice(0, 10) === todayIn(this.zone) ? '今天' : due.slice(5, 10).replace('-', '/')
-      items.push((overdue(this.task, this.zone) ? '逾期 ' : '') +
-        (this.inToday && date === '今天' ? '' : date + ' ') + (flag(this.task, 'isAllDay') ? '全天' : due.slice(11)))
+    if (!due) return ''
+    const today = todayIn(this.zone)
+    const date = due.slice(0, 10) === today ? '今天' : due.slice(5, 10).replace('-', '/')
+    const time = flag(this.task, 'isAllDay') ? '' : due.slice(11)
+    if (this.inToday && date === '今天') return time || '今天'
+    return (this.isOverdue() ? '逾期 ' : '') + date + (time ? ' ' + time : '')
+  }
+
+  private dueTone(): Resource {
+    if (this.isOverdue()) return $r('app.color.danger')
+    const due = localStamp(str(this.task, 'dueAt') || str(this.task, 'startAt'), this.zone)
+    if (due && due.slice(0, 10) === todayIn(this.zone)) {
+      return flag(this.task, 'isAllDay') ? $r('app.color.blue') : $r('app.color.amber')
     }
+    return $r('app.color.subtle')
+  }
+
+  private secondaryMeta(): string {
+    const items: string[] = []
     if (str(this.task, 'calendarKey')) items.push('来自' + calendarSource(this.task))
     if (str(this.task, 'recurrence') || str(this.task, 'recurrenceKind')) items.push('重复')
     if (num(this.task, 'estimateMinutes')) items.push(num(this.task, 'estimateMinutes') + ' 分钟')
-    if (num(this.task, 'priority', 3) < 3) items.push(PRIORITY[num(this.task, 'priority')])
     const list = this.lists.find((row: Obj) => str(row, 'id') === str(this.task, 'listId'))
     if (list && str(list, 'kind') === 'user') items.push(str(list, 'name'))
-    const ids = this.task['tagIds'] as string[]
-    if (Array.isArray(ids)) {
-      for (const tag of this.tags) if (ids.includes(str(tag, 'id'))) items.push('#' + str(tag, 'name'))
-    }
     return items.join(' · ')
   }
 
-  private tint(): Resource {
+  private tagLabels(): string[] {
+    const ids = this.task['tagIds'] as string[]
+    if (!Array.isArray(ids) || !ids.length) return []
+    const out: string[] = []
+    for (const tag of this.tags) {
+      if (ids.includes(str(tag, 'id'))) out.push('#' + str(tag, 'name'))
+    }
+    return out
+  }
+
+  private hasMeta(): boolean {
+    return Boolean(this.dueLabel() || str(this.task, 'status') === 'doing' || str(this.task, 'status') === 'canceled' ||
+      this.secondaryMeta() || this.tagLabels().length)
+  }
+
+  private ringTint(): Resource {
+    if (this.isOverdue()) return $r('app.color.danger')
     const priority = num(this.task, 'priority', 3)
     if (priority === 0) return $r('app.color.danger')
     if (priority === 1) return $r('app.color.amber')
@@ -178,34 +210,91 @@ export struct TaskLine {
   }
 
   build() {
-    Row() {
-      Button({ type: ButtonType.Normal }) {
-        SymbolGlyph(this.done() ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
-          .fontSize(VSize.icon).fontColor([this.done() ? $r('app.color.accent') : this.tint()])
-      }.height(VSize.hit).width(VSize.hit).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText((this.done() ? '撤销完成 ' : '完成 ') + str(this.task, 'title'))
-        .enabled(str(this.task, 'status') !== 'canceled').onClick(() => this.check(this.task))
-      Column({ space: 2 }) {
-        Text(str(this.task, 'title')).fontSize(VType.body).lineHeight('21fp')
-          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontColor(this.done() ? $r('app.color.subtle') : $r('app.color.ink'))
-          .decoration({ type: this.done() ? TextDecorationType.LineThrough : TextDecorationType.None })
-        if (this.meta()) {
-          Text(this.meta()).fontSize(VType.caption).lineHeight('17fp')
-            .fontColor(overdue(this.task, this.zone) ? $r('app.color.danger') : $r('app.color.subtle'))
+    Column() {
+      Row() {
+        if (this.selected) {
+          Row().width(3).backgroundColor($r('app.color.accent')).alignSelf(ItemAlign.Stretch)
         }
-      }.alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center).layoutWeight(1)
-        .padding({ top: VSpace.sm, bottom: VSpace.sm, right: VSpace.sm })
-        .constraintSize({ minHeight: 56 }).onClick(() => this.open(str(this.task, 'id')))
-      if (this.showMenu && this.shortcut) {
         Button({ type: ButtonType.Normal }) {
-          Text('⋯').fontSize(VType.title).fontColor($r('app.color.subtle'))
-        }.width(VSize.hit).height(VSize.hit).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText('任务操作 ' + str(this.task, 'title')).bindMenu(this.quickMenu)
-      }
-    }.width('100%').padding({ left: str(this.task, 'parentId') ? VSpace.xxl : 0 })
+          Stack() {
+            if (this.done()) {
+              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(12).fontWeight(FontWeight.Bold)
+                .fontColor([$r('app.color.onAccent')])
+            }
+          }.width(22).height(22).borderRadius(11)
+            .backgroundColor(this.done() ? $r('app.color.accent') : Color.Transparent)
+            .border({ width: this.done() ? 0 : 1.75, color: this.ringTint() })
+        }.height(VSize.hit).width(VSize.hit).padding(0).backgroundColor(Color.Transparent)
+          .margin({ left: this.selected ? 1 : 4, top: 4 })
+          .accessibilityText((this.done() ? '撤销完成 ' : '完成 ') + str(this.task, 'title'))
+          .enabled(str(this.task, 'status') !== 'canceled').onClick(() => this.check(this.task))
+
+        Column({ space: 3 }) {
+          Row({ space: 5 }) {
+            if (flag(this.task, 'pinned')) {
+              SymbolGlyph($r('sys.symbol.pin_fill')).fontSize(12).fontColor([$r('app.color.accent')]).margin({ top: 5 })
+            }
+            if (!this.done() && num(this.task, 'priority', 3) < 3) {
+              SymbolGlyph($r('sys.symbol.flag_fill')).fontSize(12).fontColor([this.ringTint()]).margin({ top: 5 })
+            }
+            Text(str(this.task, 'title')).fontSize(VType.body).lineHeight('22fp')
+              .fontWeight(this.done() ? FontWeight.Regular : FontWeight.Medium)
+              .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontColor(this.done() ? $r('app.color.subtle') : $r('app.color.ink'))
+              .decoration({ type: this.done() ? TextDecorationType.LineThrough : TextDecorationType.None })
+          }.width('100%').alignItems(VerticalAlign.Top)
+
+          if (this.notePreview()) {
+            Text(this.notePreview()).fontSize(VType.control).lineHeight('18fp')
+              .fontColor($r('app.color.subtle')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .opacity(this.done() ? 0.7 : 1)
+          }
+
+          if (this.hasMeta()) {
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+              space: { main: LengthMetrics.vp(VSpace.sm), cross: LengthMetrics.vp(2) } }) {
+              if (str(this.task, 'status') === 'doing') {
+                Text('进行中').fontSize(VType.micro).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.blue')).backgroundColor($r('app.color.blueSoft'))
+                  .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(VRadius.small)
+              } else if (str(this.task, 'status') === 'canceled') {
+                Text('已放弃').fontSize(VType.micro).fontColor($r('app.color.muted'))
+                  .backgroundColor($r('app.color.field'))
+                  .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(VRadius.small)
+              }
+              if (this.dueLabel()) {
+                Text(this.dueLabel()).fontSize(VType.caption).lineHeight('17fp').fontWeight(FontWeight.Medium)
+                  .fontColor(this.dueTone())
+              }
+              if (this.secondaryMeta()) {
+                Text(this.secondaryMeta()).fontSize(VType.caption).lineHeight('17fp')
+                  .fontColor($r('app.color.subtle'))
+              }
+              ForEach(this.tagLabels().slice(0, 2), (label: string) => {
+                Text(label).fontSize(VType.caption).lineHeight('17fp').fontColor($r('app.color.deep'))
+              }, (label: string) => label)
+              if (this.tagLabels().length > 2) {
+                Text('+' + (this.tagLabels().length - 2)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+              }
+            }.width('100%')
+          }
+        }.alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center).layoutWeight(1)
+          .padding({ top: VSpace.sm + 2, bottom: VSpace.sm + 2, right: this.showMenu && this.shortcut ? VSpace.xs : VSpace.md })
+          .constraintSize({ minHeight: 56 }).onClick(() => this.open(str(this.task, 'id')))
+
+        if (this.showMenu && this.shortcut) {
+          Button({ type: ButtonType.Normal }) {
+            Text('⋯').fontSize(VType.title).fontColor($r('app.color.subtle'))
+          }.width(VSize.hit).height(VSize.hit).padding(0).backgroundColor(Color.Transparent)
+            .margin({ top: 4 })
+            .accessibilityText('任务操作 ' + str(this.task, 'title')).bindMenu(this.quickMenu)
+        }
+      }.width('100%').alignItems(VerticalAlign.Top)
+        .padding({ left: str(this.task, 'parentId') ? VSpace.xl : 0 })
+      Divider().strokeWidth(0.5).color($r('app.color.line'))
+        .margin({ left: str(this.task, 'parentId') ? 68 : 48 })
+    }.width('100%')
       .backgroundColor(this.selected ? $r('app.color.selected') : $r('app.color.surface'))
-      .border({ width: { bottom: 0.5 }, color: $r('app.color.line') })
       .bindContextMenu(this.quickMenu, ResponseType.LongPress)
   }
 }

@@ -1,6 +1,6 @@
 import { VScroll } from '../../design/Scrolling'
-import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
-import { VAction } from '../../design/Controls'
+import { VType, VSpace, VRadius, VSize, VShadow } from '../../design/Tokens'
+import { VAction, VSectionHeader } from '../../design/Controls'
 import { abilityAccessCtrl } from '@kit.AbilityKit'
 import { geoLocationManager } from '@kit.LocationKit'
 import { LengthMetrics } from '@kit.ArkUI'
@@ -44,6 +44,7 @@ export struct Today {
   go: (route: string, id: string) => void = () => {}
   check: (task: Obj) => Promise<boolean> = () => Promise.resolve(false)
   energyChange: (dirty: boolean, saving: boolean) => void = () => {}
+  @BuilderParam tasksSlot: () => void = this.emptySlot
   @State private habits: Obj[] = []
   @State private proposals: Obj[] = []
   @State private openedProposal: string = ''
@@ -68,6 +69,9 @@ export struct Today {
   private owner: string = ''
   private seq: number = 0
   private closed: boolean = false
+
+  @Builder
+  emptySlot() {}
 
   aboutToAppear(): void {
     this.closed = false
@@ -117,8 +121,6 @@ export struct Today {
     if (this.publishing || !this.owner) return
     this.publishing = true
     try {
-      // Serialize weather and calendar changes so an older response cannot
-      // replace a more recent one. Recheck consent before every request.
       while (this.publishPending && !this.closed && this.owner === str(api.user, 'id')) {
         this.publishPending = false
         const today = todayIn(this.zone)
@@ -242,7 +244,6 @@ export struct Today {
       } else {
         await api.post('/habits/' + id + '/tick')
       }
-      // Do not expose the same relay task to the next tap while it is still being replaced.
       if (!this.closed) await this.load()
     } catch (err) {
       if (!this.closed) this.error = (err as Error).message
@@ -264,34 +265,80 @@ export struct Today {
     this.act('/agent/actions/' + str(item, 'id') + '/feedback', { feedback: state })
   }
 
+  private totalColor(total: string): Resource {
+    if (total.startsWith('逾期') || total.startsWith('紧急')) return $r('app.color.danger')
+    if (total.startsWith('高')) return $r('app.color.amber')
+    if (total.startsWith('中')) return $r('app.color.blue')
+    return $r('app.color.muted')
+  }
+
+  private totalBg(total: string): Resource {
+    if (total.startsWith('逾期') || total.startsWith('紧急')) return $r('app.color.dangerSoft')
+    if (total.startsWith('高')) return $r('app.color.amberSoft')
+    if (total.startsWith('中')) return $r('app.color.blueSoft')
+    return $r('app.color.field')
+  }
+
+  @Builder
+  pulseChip(glyph: Resource, glyphColor: Resource, strong: string, label: string, accentTail: string, tap: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 5 }) {
+        SymbolGlyph(glyph).fontSize(13).fontColor([glyphColor])
+        if (strong) {
+          Text(strong).fontSize(VType.caption).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        }
+        Text(label).fontSize(VType.caption).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+        if (accentTail) {
+          Text(accentTail).fontSize(VType.caption).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+        }
+      }.padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .constraintSize({ minHeight: 30 }).borderRadius(VRadius.pill)
+        .backgroundColor($r('app.color.surface'))
+        .border({ width: 0.75, color: $r('app.color.line') })
+        .shadow(VShadow.subtle)
+    }.padding(0).constraintSize({ minHeight: 36 }).backgroundColor(Color.Transparent)
+      .accessibilityText((strong ? strong + ' ' : '') + label + (accentTail ? ' ' + accentTail : ''))
+      .onClick(() => tap())
+  }
+
   @Builder
   pulse(data: () => Obj) {
-    Row({ space: VSpace.sm }) {
-      Text(Number(todayIn(this.zone).slice(5, 7)) + '月' + Number(todayIn(this.zone).slice(8)) + '日')
-        .fontColor($r('app.color.ink')).fontSize(this.paneWidth < 340 ? VType.title : VType.hero).fontWeight(FontWeight.Bold)
-      Text('周' + WEEK[new Date(todayIn(this.zone) + 'T00:00Z').getUTCDay()])
-        .fontColor($r('app.color.muted')).fontSize(VType.label).layoutWeight(1)
-      VAction({ mode: 'plain', label: str(data(), 'todayReportId') ?
-        (this.paneWidth < 340 ? '已复盘' : '今日已复盘') : (this.paneWidth < 340 ? '写复盘' : '写今日复盘'), tap: () => {
-        if (str(data(), 'todayReportId')) this.go('report', str(data(), 'todayReportId'))
-        else this.go('reports', '')
-      } })
-    }.width('100%')
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(0) } }) {
-      VAction({ mode: 'choice', label: '待处理 ' + num(data(), 'inboxPending'), tap: () => this.go('inbox', '') })
-      if (num(data(), 'reportStreak') > 0) {
-        VAction({ mode: 'choice', label: '连续复盘 ' + num(data(), 'reportStreak') + ' 天', tap: () => this.go('reports', '') })
-      }
-      VAction({ mode: 'choice', label: '精力记录', tap: () => this.go('energy', '') })
-      if (str(obj(data(), 'upcomingDay'), 'name')) {
-        VAction({ mode: 'choice', label: str(obj(data(), 'upcomingDay'), 'name') + ' · ' + num(obj(data(), 'upcomingDay'), 'daysUntil') + ' 天',
-          tap: () => this.go('days', str(obj(data(), 'upcomingDay'), 'id')) })
-      }
-      if (this.agentCount('running') + this.agentCount('failed') > 0) {
-        VAction({ mode: 'choice', label: '活动 ' + this.agentCount('running') + ' 运行 · ' + this.agentCount('failed') + ' 失败',
-          tap: () => this.go('activity', '') })
-      }
+    if (this.paneWidth < 310) {
+      Text(Number(todayIn(this.zone).slice(5, 7)) + '月' + Number(todayIn(this.zone).slice(8)) + '日 · 周' +
+        WEEK[new Date(todayIn(this.zone) + 'T00:00Z').getUTCDay()])
+        .fontColor($r('app.color.subtle')).fontSize(VType.caption)
     }
+    Scroll() {
+      Row({ space: VSpace.xs + 2 }) {
+        this.pulseChip($r('sys.symbol.bookmark'), $r('app.color.muted'),
+          String(num(data(), 'inboxPending')), '条待处理', '', () => this.go('inbox', ''))
+        if (num(data(), 'reportStreak') > 0) {
+          this.pulseChip($r('sys.symbol.flame'), $r('app.color.amber'),
+            '', '复盘连续 ' + num(data(), 'reportStreak') + ' 天', '', () => this.go('reports', ''))
+        }
+        if (str(data(), 'todayReportId')) {
+          this.pulseChip($r('sys.symbol.checkmark_circle_fill'), $r('app.color.accent'),
+            '', '今日复盘已写', '', () => this.go('report', str(data(), 'todayReportId')))
+        } else {
+          this.pulseChip($r('sys.symbol.square_and_pencil'), $r('app.color.deep'),
+            '', '今日复盘', '去写', () => this.go('reports', ''))
+        }
+        if (str(obj(data(), 'upcomingDay'), 'name')) {
+          this.pulseChip($r('sys.symbol.calendar'), $r('app.color.blue'),
+            '', str(obj(data(), 'upcomingDay'), 'name') + ' · ' + num(obj(data(), 'upcomingDay'), 'daysUntil') + ' 天',
+            '', () => this.go('days', str(obj(data(), 'upcomingDay'), 'id')))
+        }
+        if (this.agentCount('running') + this.agentCount('failed') > 0) {
+          this.pulseChip($r('sys.symbol.wand_and_stars'),
+            this.agentCount('failed') > 0 ? $r('app.color.amber') : $r('app.color.accent'),
+            '', '活动 ' + this.agentCount('running') + ' 运行 · ' + this.agentCount('failed') + ' 失败',
+            '', () => this.go('activity', ''))
+        }
+        this.pulseChip($r('sys.symbol.bolt'), $r('app.color.deep'),
+          '', '精力记录', '', () => this.go('energy', ''))
+      }.padding({ top: 1, bottom: 2 })
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+      .edgeEffect(VScroll.edge, VScroll.nested)
   }
 
   @Builder
@@ -331,20 +378,21 @@ export struct Today {
   @Builder
   recommendation(pick: Obj) {
     Column({ space: 6 }) {
-      Text(str(pick, 'title')).fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(this.labels(pick)).fontSize(VType.control).lineHeight('19fp').fontColor($r('app.color.muted'))
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(VRadius.field)
-      .backgroundColor($r('app.color.surface')).onClick(() => this.go('task', str(pick, 'taskId')))
+      Text(str(pick, 'title')).fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        .lineHeight('20fp').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.labels(pick)).fontSize(VType.caption).lineHeight('17fp').fontColor($r('app.color.subtle'))
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md).borderRadius(VRadius.field)
+      .backgroundColor($r('app.color.field')).border({ width: 0.5, color: $r('app.color.line') })
+      .onClick(() => this.go('task', str(pick, 'taskId')))
   }
 
   @Builder
   focus() {
     if (this.plan.picks.length) {
       Row() {
-        Text('建议先做').fontWeight(FontWeight.Medium).fontSize(VType.body).fontColor($r('app.color.deep')).layoutWeight(1)
+        Text('建议开始').fontWeight(FontWeight.Medium).fontSize(VType.control).fontColor($r('app.color.subtle')).layoutWeight(1)
         if (this.plan.picks.length > 1) {
-          VAction({ mode: 'plain', label: '换一换',
+          VAction({ mode: 'choice', active: true, label: '换一个',
             tap: () => this.pickOffset = (this.pickOffset + 1) % this.plan.picks.length })
         }
       }.width('100%')
@@ -357,16 +405,18 @@ export struct Today {
           })
         }.width('100%').alignItems(VerticalAlign.Top)
       } else {
-        ForEach(rotatingPicks(this.plan.picks, this.pickOffset), (pick: Obj) => {
-          this.recommendation(pick)
-        })
+        Column({ space: VSpace.sm }) {
+          ForEach(rotatingPicks(this.plan.picks, this.pickOffset), (pick: Obj) => {
+            this.recommendation(pick)
+          })
+        }.width('100%')
       }
     }
   }
 
   @Builder
   future() {
-    Text('未来七天').fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+    Text('未来七天').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.subtle'))
     if (!this.upcoming.length) {
       Text('暂时没有安排').fontSize(VType.label).fontColor($r('app.color.muted'))
     }
@@ -374,7 +424,7 @@ export struct Today {
       Column({ space: 2 }) {
         Row() {
           Text(entry.day.slice(5) + '  周' + WEEK[new Date(entry.day + 'T00:00Z').getUTCDay()])
-            .fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep')).layoutWeight(1)
+            .fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep')).layoutWeight(1)
           if (entry.slots.length > 4) {
             VAction({ mode: 'plain', label: this.expandedDay === entry.day ? '收起' : '另有 ' + (entry.slots.length - 4) + ' 项',
               tap: () => this.expandedDay = this.expandedDay === entry.day ? '' : entry.day })
@@ -382,13 +432,13 @@ export struct Today {
         }.width('100%')
         ForEach(entry.slots.slice(0, this.expandedDay === entry.day ? entry.slots.length : 4), (slot: AgendaSlot) => {
           Row({ space: VSpace.sm }) {
-            Text(slot.clock || '全天').fontSize(VType.control).fontColor($r('app.color.muted'))
-            Text(slot.title + (slot.count > 1 ? ' × ' + slot.count : '')).fontSize(VType.body)
-              .fontColor($r('app.color.ink')).layoutWeight(1)
-          }.width('100%').constraintSize({ minHeight: VSize.hit }).onClick(() => this.go('task', slot.id))
+            Text(slot.clock || '全天').fontSize(VType.caption).fontColor($r('app.color.subtle')).constraintSize({ minWidth: 38 })
+            Text(slot.title + (slot.count > 1 ? ' × ' + slot.count : '')).fontSize(VType.label)
+              .fontColor($r('app.color.ink')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.width('100%').constraintSize({ minHeight: VSize.denseHit }).onClick(() => this.go('task', slot.id))
         })
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(10).borderRadius(VRadius.field)
-        .backgroundColor($r('app.color.surface'))
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(VSpace.sm).borderRadius(VRadius.field)
+        .backgroundColor($r('app.color.surface')).border({ width: 0.5, color: $r('app.color.line') })
     })
   }
 
@@ -396,10 +446,13 @@ export struct Today {
   @Builder
   priorityTotals(emphasize: boolean) {
     if (this.plan.priorityTotals.length) {
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.md), cross: LengthMetrics.vp(0) } }) {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(VSpace.xs) } }) {
         ForEach(this.plan.priorityTotals, (total: string) => {
-          Text(total).fontSize(VType.label).lineHeight('21fp')
-            .fontColor(emphasize ? $r('app.color.deep') : $r('app.color.ink'))
+          Text(total).fontSize(VType.caption).lineHeight('21fp').fontWeight(FontWeight.Medium)
+            .fontColor(emphasize ? $r('app.color.deep') : this.totalColor(total))
+            .backgroundColor(emphasize ? $r('app.color.accentSoft') : this.totalBg(total))
+            .padding({ left: VSpace.sm, right: VSpace.sm, top: 1, bottom: 1 })
+            .borderRadius(VRadius.pill)
         }, (total: string) => total)
       }.width('100%')
     }
@@ -409,24 +462,26 @@ export struct Today {
   moduleItem(module: Obj) {
     if (str(module, 'id') === 'note') {
       AiNotice({ label: 'AI 生成速览，请核对内容' })
-      Text(str(module, 'text')).fontSize(VType.body).lineHeight('22fp').fontColor($r('app.color.ink'))
+      Text(str(module, 'text')).fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.ink'))
     } else if (str(module, 'id') === 'lead') {
-      this.priorityTotals(true)
+      this.priorityTotals(false)
       ForEach(this.plan.entries, (entry: PlanItem) => {
         Row({ space: VSpace.sm }) {
-          Text(PLAN_LABELS[entry.rank]).fontSize(VType.control)
+          Text(PLAN_LABELS[entry.rank]).fontSize(VType.micro).fontWeight(FontWeight.Medium)
             .fontColor(entry.rank < 2 ? $r('app.color.danger') : $r('app.color.deep'))
-          Text(str(entry.task, 'title')).fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
+            .constraintSize({ minWidth: 28 })
+          Text(str(entry.task, 'title')).fontSize(VType.label).fontColor($r('app.color.ink')).layoutWeight(1)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (entry.when) {
-            Text(entry.when).fontSize(VType.control).fontColor($r('app.color.muted'))
+            Text(entry.when).fontSize(VType.caption).fontColor($r('app.color.subtle'))
           }
-        }.width('100%').constraintSize({ minHeight: VSize.hit }).onClick(() => this.go('task', str(entry.task, 'id')))
+        }.width('100%').constraintSize({ minHeight: VSize.denseHit }).onClick(() => this.go('task', str(entry.task, 'id')))
       })
       if (!this.plan.titles.length) {
         Text('今天的待办已清空').fontSize(VType.label).fontColor($r('app.color.muted'))
       } else if (this.plan.titles.length > this.plan.entries.length) {
         Text((this.plan.entries.length ? '另有 ' : '共有 ') + (this.plan.titles.length - this.plan.entries.length) + ' 项待办')
-          .fontSize(VType.label).fontColor($r('app.color.muted'))
+          .fontSize(VType.caption).fontColor($r('app.color.subtle'))
       }
     } else if (str(module, 'id') === 'weather') {
       this.weatherLine()
@@ -442,86 +497,166 @@ export struct Today {
 
   @Builder
   brief(now: () => Obj) {
-    Column({ space: VSpace.xs }) {
-      Row() {
-        Text(flag(now(), 'quiet') ? '安静时段' :
-          (this.paneWidth < 340 ? '可用 ' : '当前可用 ') + num(now(), 'continuousMinutes') + ' 分钟')
-          .fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep')).layoutWeight(1)
-        Text(this.expanded ? '收起' : this.paneWidth < 340 ? '展开' : '展开速览')
-          .fontSize(VType.control).fontColor($r('app.color.deep'))
-        SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-          .fontSize(VType.caption).fontColor([$r('app.color.deep')]).margin({ left: VSpace.xs })
-      }.width('100%').constraintSize({ minHeight: VSize.hit }).onClick(() => this.toggle())
-      if (this.expanded) {
-        if (str(now(), 'reason') && !flag(now(), 'quiet')) {
-          Text(str(now(), 'reason')).fontSize(VType.label).lineHeight('20fp').fontColor($r('app.color.deep'))
+    Row() {
+      Row().width(4).backgroundColor($r('app.color.accent')).alignSelf(ItemAlign.Stretch)
+      Column({ space: VSpace.xs + 2 }) {
+        Row({ space: VSpace.sm }) {
+          Text(flag(now(), 'quiet') ? '安静时段' : '今日速览')
+            .fontSize(VType.micro).fontWeight(FontWeight.Bold).fontColor($r('app.color.deep'))
+            .letterSpacing(0.8)
+          if (!this.expanded && !flag(now(), 'quiet')) {
+            Text('· 可用 ' + num(now(), 'continuousMinutes') + ' 分钟')
+              .fontSize(VType.caption).fontColor($r('app.color.muted')).layoutWeight(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          } else {
+            Blank()
+          }
+          Row({ space: 3 }) {
+            Text(this.expanded ? '收起' : '展开')
+              .fontSize(VType.caption).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+            SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+              .fontSize(VType.micro).fontColor([$r('app.color.deep')])
+          }.padding({ left: VSpace.sm, right: VSpace.sm, top: 3, bottom: 3 })
+            .borderRadius(VRadius.pill).backgroundColor($r('app.color.accentSoft'))
+        }.width('100%').constraintSize({ minHeight: 32 }).onClick(() => this.toggle())
+
+        if (this.expanded) {
+          if (!flag(now(), 'quiet')) {
+            Column({ space: 2 }) {
+              Text((this.paneWidth < 340 ? '可用 ' : '当前可用 ') + num(now(), 'continuousMinutes') + ' 分钟')
+                .fontSize(this.paneWidth < 340 ? VType.section : VType.title).fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.ink'))
+              if (str(now(), 'reason')) {
+                Text(str(now(), 'reason')).fontSize(VType.control).lineHeight('19fp').fontColor($r('app.color.muted'))
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }
+          ForEach(moduleRows(rows(obj(this.dashboard, 'layout'), 'modules'), this.plan.titles,
+            this.paneWidth >= 430 && !this.editing), (pair: Obj[]) => {
+            Row({ space: VSpace.sm }) {
+              ForEach(pair, (part: Obj) => {
+                Column({ space: 6 }) {
+                  this.moduleItem(part)
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  .padding(VSpace.sm).borderRadius(VRadius.field)
+                  .backgroundColor($r('app.color.secondarySurface'))
+                  .border({ width: 0.5, color: $r('app.color.line') })
+              })
+            }.width('100%').alignItems(VerticalAlign.Top)
+          })
+        } else {
+          // Collapsed glance bar aligned with RN NowCard: concise chips + optional single recommended task.
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+            space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(VSpace.xs) } }) {
+            if (this.weather) {
+              Text(this.weather).fontSize(VType.caption).fontColor($r('app.color.deep'))
+                .backgroundColor($r('app.color.field')).padding({ left: VSpace.sm, right: VSpace.sm, top: 2, bottom: 2 })
+                .borderRadius(VRadius.pill)
+            }
+            Text(nearestHoliday(todayIn(this.zone))).fontSize(VType.caption).lineHeight('21fp').fontColor($r('app.color.muted'))
+              .backgroundColor($r('app.color.field')).padding({ left: VSpace.sm, right: VSpace.sm, top: 1, bottom: 1 })
+              .borderRadius(VRadius.pill).onClick(() => this.go('days', ''))
+            ForEach(this.plan.priorityTotals, (total: string) => {
+              Text(total).fontSize(VType.caption).lineHeight('21fp').fontWeight(FontWeight.Medium)
+                .fontColor(this.totalColor(total)).backgroundColor(this.totalBg(total))
+                .padding({ left: VSpace.sm, right: VSpace.sm, top: 1, bottom: 1 }).borderRadius(VRadius.pill)
+            }, (total: string) => total)
+            if (this.plan.picks.length) {
+              Text('✦ ' + str(this.plan.picks[0], 'title')).fontSize(VType.caption).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.deep')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .onClick(() => this.go('task', str(this.plan.picks[0], 'taskId')))
+            }
+          }.width('100%')
         }
-        ForEach(moduleRows(rows(obj(this.dashboard, 'layout'), 'modules'), this.plan.titles,
-          this.paneWidth >= 430 && !this.editing), (pair: Obj[]) => {
-          Row({ space: VSpace.sm }) {
-            ForEach(pair, (part: Obj) => {
-              Column({ space: 4 }) {
-                this.moduleItem(part)
-              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            })
-          }.width('100%').alignItems(VerticalAlign.Top)
-        })
-      } else {
-        if (this.weather) {
-          Text(this.weather).fontSize(VType.label).fontColor($r('app.color.deep'))
-        }
-        this.priorityTotals(false)
-        Text(nearestHoliday(todayIn(this.zone))).fontSize(VType.control).lineHeight('18fp').fontColor($r('app.color.muted'))
-        if (this.plan.picks.length) {
-          Text('建议先做  ·  ' + str(this.plan.picks[0], 'title')).fontSize(VType.body).fontWeight(FontWeight.Medium)
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.deep'))
-            .constraintSize({ minHeight: VSize.hit }).onClick(() => this.go('task', str(this.plan.picks[0], 'taskId')))
-        }
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: VSpace.xs, bottom: VSpace.md,
-      left: VSpace.md, right: VSpace.md }).borderRadius(VRadius.panel).backgroundColor($r('app.color.selected'))
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        .padding({ top: VSpace.sm, bottom: VSpace.sm + 2, left: VSpace.md, right: VSpace.md })
+    }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+      .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card).clip(true)
+  }
+
+  private habitDone(habit: Obj): boolean {
+    return num(habit, 'todayDone') >= targetFor(habit)
+  }
+
+  private habitRatio(habit: Obj): number {
+    const target = Math.max(1, targetFor(habit))
+    return Math.min(1, Math.max(0, num(habit, 'todayDone') / target))
   }
 
   @Builder
-  habitItem(habit: Obj) {
+  habitCard(habit: Obj, fillWidth: boolean) {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: VSpace.sm }) {
-        SymbolGlyph(num(habit, 'todayDone') >= targetFor(habit) ?
-          $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
-          .fontSize(VType.section).fontColor([$r('app.color.accent')])
-        Text(str(habit, 'name')).fontSize(VType.label).fontColor($r('app.color.ink')).flexShrink(1)
-        Text(Math.min(num(habit, 'todayDone'), targetFor(habit)) + '/' + targetFor(habit))
-          .fontSize(VType.caption).fontColor($r('app.color.deep'))
-      }.padding({ left: VSpace.md, right: VSpace.md, top: VSpace.sm, bottom: VSpace.sm })
-        .borderRadius(VRadius.control).backgroundColor($r('app.color.surface'))
-    }.padding(0).constraintSize({ minHeight: VSize.hit, maxWidth: '100%' }).backgroundColor(Color.Transparent)
+      Column({ space: 6 }) {
+        Row({ space: VSpace.sm }) {
+          Stack() {
+            if (this.habitDone(habit)) {
+              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(13).fontWeight(FontWeight.Bold)
+                .fontColor([$r('app.color.onAccent')])
+            }
+          }.width(26).height(26).borderRadius(13)
+            .backgroundColor(this.habitDone(habit) ? $r('app.color.accent') : Color.Transparent)
+            .border({ width: this.habitDone(habit) ? 0 : 1.75, color: $r('app.color.accent') })
+          Column({ space: 1 }) {
+            Text(str(habit, 'name')).fontSize(VType.label).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.habitDone(habit) ? '已完成' : Math.min(num(habit, 'todayDone'), targetFor(habit)) + ' / ' + targetFor(habit))
+              .fontSize(VType.micro).fontColor(this.habitDone(habit) ? $r('app.color.deep') : $r('app.color.subtle'))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        }.width('100%').alignItems(VerticalAlign.Center)
+        Stack({ alignContent: Alignment.Start }) {
+          Row().width('100%').height(2.5).borderRadius(2).backgroundColor($r('app.color.mutedSurface'))
+          Row().width(Math.round(this.habitRatio(habit) * 100) + '%').height(2.5).borderRadius(2)
+            .backgroundColor($r('app.color.accent'))
+        }.width('100%')
+      }.width(fillWidth ? '100%' : 126)
+        .padding({ left: VSpace.sm + 2, right: VSpace.sm + 2, top: VSpace.sm, bottom: VSpace.sm })
+        .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
+        .border({ width: 0.5, color: this.habitDone(habit) ? $r('app.color.accentSoft') : $r('app.color.line') })
+        .shadow(VShadow.subtle)
+    }.padding(0).width(fillWidth ? '100%' : 'auto').backgroundColor(Color.Transparent)
+      .accessibilityText(str(habit, 'name') + ' ' + Math.min(num(habit, 'todayDone'), targetFor(habit)) + '/' + targetFor(habit))
       .onClick(() => this.tick(habit))
-  }
-
-  private compactHabit(): boolean {
-    return this.habits.length === 1 && this.paneWidth >= 310 && str(this.habits[0], 'name').length <= 6
   }
 
   @Builder
   habitLane() {
-    Row() {
-      Text('习惯').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
-      if (this.compactHabit()) {
-        this.habitItem(this.habits[0])
+    Column({ space: VSpace.xs }) {
+      VSectionHeader({ title: '习惯', count: this.habits.length ? String(this.habits.length) : '',
+        actionLabel: '管理', actionTap: () => this.go('habits', '') })
+      if (this.habits.length) {
+        if (this.habits.length <= 3 && this.paneWidth >= 320) {
+          Row({ space: VSpace.sm }) {
+            ForEach(this.habits, (habit: Obj) => {
+              Column() {
+                this.habitCard(habit, true)
+              }.layoutWeight(1)
+            })
+          }.width('100%')
+        } else if (this.paneWidth < 320) {
+          Column({ space: VSpace.xs }) {
+            ForEach(this.habits, (habit: Obj) => {
+              this.habitCard(habit, true)
+            })
+          }.width('100%')
+        } else {
+          Scroll() {
+            Row({ space: VSpace.sm }) {
+              ForEach(this.habits, (habit: Obj) => {
+                this.habitCard(habit, false)
+              })
+            }.padding({ top: 1, bottom: 2 })
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+            .edgeEffect(VScroll.edge, VScroll.nested)
+        }
+      } else if (!this.error) {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(VSpace.xs) } }) {
+          VAction({ mode: 'secondary', label: '＋ 喝水', tap: () => this.act('/habits', { name: '喝水', kind: 'count',
+            targetCount: 8, windowStart: '08:00', windowEnd: '22:00' }) })
+          VAction({ mode: 'secondary', label: '＋ 运动', tap: () => this.act('/habits', { name: '运动', kind: 'daily' }) })
+          VAction({ mode: 'secondary', label: '＋ 阅读', tap: () => this.act('/habits', { name: '阅读', kind: 'daily' }) })
+        }.width('100%')
       }
-      VAction({ mode: 'plain', label: '管理', tap: () => this.go('habits', '') })
-    }.width('100%')
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(0) } }) {
-      ForEach(this.compactHabit() ? [] : this.habits, (habit: Obj) => {
-        this.habitItem(habit)
-      })
-      if (!this.habits.length && !this.error) {
-        VAction({ label: '＋ 喝水', tap: () => this.act('/habits', { name: '喝水', kind: 'count',
-          targetCount: 8, windowStart: '08:00', windowEnd: '22:00' }) })
-        VAction({ label: '＋ 运动', tap: () => this.act('/habits', { name: '运动', kind: 'daily' }) })
-        VAction({ label: '＋ 阅读', tap: () => this.act('/habits', { name: '阅读', kind: 'daily' }) })
-      }
-    }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   private async threadAction(thread: Obj, command: string): Promise<void> {
@@ -544,63 +679,68 @@ export struct Today {
 
   @Builder
   threads() {
-    Row() {
-      Text('线程').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
-      VAction({ mode: 'plain', label: '新建线程', tap: () => this.go('threads', 'new') })
-      VAction({ mode: 'plain', label: '全部', tap: () => this.go('threads', '') })
-    }.width('100%')
-    if (str(this.reopen, 'id')) {
+    Column({ space: VSpace.xs }) {
       Row({ space: VSpace.sm }) {
-        Text('已关闭「' + str(this.reopen, 'name') + '」').layoutWeight(1).fontSize(VType.label).fontColor($r('app.color.muted'))
-        VAction({ label: '重开', tap: () => this.threadAction(this.reopen, 'reopen') })
-      }.width('100%').enabled(!this.busy)
-    }
-    if (rows(this.dashboard, 'outcomes').length) {
-      Scroll() {
+        Text('线程').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+        if (rows(this.dashboard, 'outcomes').length) {
+          Text(String(rows(this.dashboard, 'outcomes').length)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+        }
+        Row().layoutWeight(1).height(0.75).backgroundColor($r('app.color.line'))
+        VAction({ mode: 'plain', label: '新建线程', tap: () => this.go('threads', 'new') })
+        VAction({ mode: 'plain', label: '全部', tap: () => this.go('threads', '') })
+      }.width('100%').alignItems(VerticalAlign.Center)
+      if (str(this.reopen, 'id')) {
         Row({ space: VSpace.sm }) {
-          ForEach(rows(this.dashboard, 'outcomes'), (thread: Obj) => {
-            ThreadCard({ thread: thread, cardWidth: rows(this.dashboard, 'outcomes').length === 1 ?
-              this.paneWidth - VSpace.lg * 2 : Math.max(208, Math.min(296, this.paneWidth - 74)),
-              act: (item: Obj, command: string) => this.threadAction(item, command) })
-          })
-        }.alignItems(VerticalAlign.Top)
-      }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
-        .edgeEffect(VScroll.edge, VScroll.nested)
-    }
+          Text('已关闭「' + str(this.reopen, 'name') + '」').layoutWeight(1).fontSize(VType.label).fontColor($r('app.color.muted'))
+          VAction({ label: '重开', tap: () => this.threadAction(this.reopen, 'reopen') })
+        }.width('100%').padding({ left: VSpace.md, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.xs })
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
+          .border({ width: 0.5, color: $r('app.color.line') }).enabled(!this.busy)
+      }
+      if (rows(this.dashboard, 'outcomes').length) {
+        Scroll() {
+          Row({ space: VSpace.sm }) {
+            ForEach(rows(this.dashboard, 'outcomes'), (thread: Obj) => {
+              ThreadCard({ thread: thread, cardWidth: rows(this.dashboard, 'outcomes').length === 1 ?
+                this.paneWidth - VSpace.lg * 2 : Math.max(208, Math.min(296, this.paneWidth - 74)),
+                act: (item: Obj, command: string) => this.threadAction(item, command) })
+            })
+          }.alignItems(VerticalAlign.Top).padding({ top: 2, bottom: 4 })
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+          .edgeEffect(VScroll.edge, VScroll.nested)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   build() {
-    Column({ space: VSpace.xs }) {
+    Column({ space: VSpace.sm + 2 }) {
+      // RN TodayWorkspace hierarchy: compact Energy -> Pulse -> compact NowCard -> compact HabitLane -> Tasks -> Threads -> Proposals
+      EnergyPad({ revision: this.revision, zone: this.zone, changed: this.energyChange })
       this.pulse(() => obj(this.dashboard, 'pulse'))
       this.brief(() => obj(this.dashboard, 'now'))
-      if (!parseReady(api.user, 'agent.headline')) {
-        Row({ space: VSpace.sm }) {
-          SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(VType.body).fontColor([$r('app.color.deep')])
-          Text('设置模型，开启智能建议').fontSize(VType.control).fontColor($r('app.color.muted')).layoutWeight(1)
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(VType.caption).fontColor([$r('app.color.subtle')])
-        }.width('100%').constraintSize({ minHeight: VSize.hit }).onClick(() => this.go('settings', 'llm'))
-      }
       if (this.error) {
         Text(this.error + ' · 点按重试').fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.load())
       }
-      EnergyPad({ revision: this.revision, zone: this.zone, changed: this.energyChange })
-      Divider().color($r('app.color.line')).strokeWidth(0.5)
       this.habitLane()
-      Divider().color($r('app.color.line')).strokeWidth(0.5).margin({ top: VSpace.xs })
+      this.tasksSlot()
       this.threads()
       if (this.proposals.length) {
-        Row() {
-          Text('智能建议').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
-          VAction({ mode: 'plain', label: '全部活动', tap: () => this.go('activity', '') })
-        }.width('100%')
+        VSectionHeader({ title: 'AGENT 提案', count: String(this.proposals.length),
+          actionLabel: '全部活动', actionTap: () => this.go('activity', '') })
       }
       ForEach(this.proposals, (proposal: Obj) => {
         Column({ space: VSpace.sm }) {
-          Text(str(proposal, 'targetName', '智能建议')).fontSize(VType.body).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Row({ space: VSpace.sm }) {
+            Stack() {
+              SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(15).fontColor([$r('app.color.deep')])
+            }.width(28).height(28).borderRadius(VRadius.control).backgroundColor($r('app.color.accentSoft'))
+            Text(str(proposal, 'targetName', '智能建议')).fontSize(VType.body).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.ink')).layoutWeight(1)
+          }.width('100%')
           if (proposalNotice(proposal)) {
             AiNotice({ label: proposalNotice(proposal) })
           }
-          Text(proposalBody(proposal)).fontSize(VType.body).lineHeight('23fp').fontColor($r('app.color.ink'))
+          Text(proposalBody(proposal)).fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.ink'))
             .maxLines(this.openedProposal === str(proposal, 'id') ? 5000 : 4)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (proposalBody(proposal).length > 52 || proposalBody(proposal).split('\n').length > 3) {
@@ -610,11 +750,24 @@ export struct Today {
               } })
           }
           Row({ space: VSpace.sm }) {
-            VAction({ mode: 'plain', label: '采纳', tap: () => this.feedback(proposal, 'accepted') })
-            VAction({ label: '忽略', tap: () => this.feedback(proposal, 'dismissed') })
+            VAction({ mode: 'choice', active: true, label: '采纳', tap: () => this.feedback(proposal, 'accepted') })
+            VAction({ mode: 'plain', label: '忽略', tap: () => this.feedback(proposal, 'dismissed') })
           }.enabled(!this.busy)
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(VRadius.panel).backgroundColor($r('app.color.surface'))
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md).borderRadius(VRadius.panel)
+          .backgroundColor($r('app.color.surface')).border({ width: 0.5, color: $r('app.color.line') })
+          .shadow(VShadow.card)
       })
+      if (!parseReady(api.user, 'agent.headline')) {
+        Row({ space: VSpace.sm }) {
+          SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(15).fontColor([$r('app.color.deep')])
+          Text('设置模型，开启智能建议').fontSize(VType.control).fontColor($r('app.color.muted')).layoutWeight(1)
+          Text('去设置').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+        }.width('100%').constraintSize({ minHeight: VSize.denseHit })
+          .padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSpace.xs })
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
+          .border({ width: 0.5, color: $r('app.color.line') })
+          .onClick(() => this.go('settings', 'llm'))
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

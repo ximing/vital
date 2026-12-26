@@ -1,4 +1,4 @@
-import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
+import { VType, VSpace, VRadius, VSize, VShadow } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../../core/Api'
@@ -163,7 +163,8 @@ export struct Lists {
             .backgroundColor(id === this.selected ? $r('app.color.selected') : $r('app.color.surface'))
             .accessibilitySelected(id === this.selected).onClick(() => this.select(id))
         })
-      }.width('100%').borderRadius(VRadius.field).clip(true)
+      }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+        .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.subtle).clip(true)
       Row() {
         Text('我的清单').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
         VAction({ mode: 'plain', label: '新建清单', tap: () => this.add() })

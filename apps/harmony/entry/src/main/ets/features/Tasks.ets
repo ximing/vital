@@ -1,6 +1,7 @@
 import { VScroll } from '../design/Scrolling'
-import { VType, VSpace, VRadius, VSize } from '../design/Tokens'
-import { VAction, VIconButton, VSegment } from '../design/Controls'
+import { VType, VSpace, VRadius, VSize, VShadow } from '../design/Tokens'
+import { VAction, VIconButton, VSegment, VSectionHeader } from '../design/Controls'
+import { VAvatar } from '../design/Rows'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api } from '../core/Api'
 import { guard } from '../core/Guard'
@@ -34,6 +35,7 @@ export struct Tasks {
   @Prop @Watch('refresh') revision: number
   @Prop paneWidth: number
   @Prop selectedId: string = ''
+  @Prop showProfile: boolean = false
   go: (route: string, id: string) => void = () => {}
   back: () => void = () => {}
   @State private listId: string = 'smart:today'
@@ -438,31 +440,60 @@ export struct Tasks {
     } })
   }
 
+  private inlineViews(): boolean {
+    return !this.showProfile ? this.paneWidth >= 450 : this.paneWidth >= 560
+  }
+
   @Builder
-  listToolbar() {
-    Row({ space: VSpace.sm }) {
-      Row({ space: VSpace.xs }) {
-        Text(this.selectedLabel()).fontWeight(FontWeight.Medium).fontSize(VType.section)
+  todosNavBar() {
+    // Unified Todos navigation bar (aligned with RN mobile-todos): clickable list title + view/sort/search/add/avatar
+    Row({ space: this.paneWidth < 340 ? 0 : 2 }) {
+      Row({ space: this.paneWidth < 340 ? 4 : 6 }) {
+        if (this.paneWidth >= 340) {
+          SymbolGlyph($r('sys.symbol.list_bullet')).fontSize(17).fontColor([$r('app.color.deep')])
+        }
+        Text(this.selectedLabel()).fontWeight(FontWeight.Bold).fontSize(this.paneWidth < 340 ? VType.title : VType.hero)
           .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
         SymbolGlyph(this.showLists ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
           .fontSize(VType.caption).fontColor([$r('app.color.subtle')])
       }.layoutWeight(1).constraintSize({ minHeight: VSize.hit })
         .accessibilityText('切换清单 ' + this.selectedLabel()).onClick(() => this.showLists = !this.showLists)
-      if (this.paneWidth >= 408 && !this.showLists) {
+
+      if (this.inlineViews() && !this.showLists) {
         Column() {
           this.viewPicker()
-        }.width(192)
+        }.width(168).margin({ right: VSpace.xs })
       }
       if (this.showLists) {
-        VAction({ mode: 'plain', label: '收起清单', tap: () => this.showLists = false })
+        VAction({ mode: 'plain', label: '收起', tap: () => this.showLists = false })
       } else {
-        VAction({ mode: 'choice', label: '排序', active: this.options, tap: () => this.options = !this.options })
+        Button({ type: ButtonType.Normal }) {
+          Stack() {
+            SymbolGlyph($r('sys.symbol.sort')).fontSize(17)
+              .fontColor([this.options ? $r('app.color.deep') : $r('app.color.ink')])
+          }.width(34).height(34).borderRadius(17)
+            .backgroundColor(this.options ? $r('app.color.accentSoft') : Color.Transparent)
+        }.width(VSize.denseHit).height(VSize.hit).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('排序').onClick(() => this.options = !this.options)
+        VIconButton({ glyph: $r('sys.symbol.magnifyingglass'), label: '搜索', tap: () => this.go('search', '') })
+        VIconButton({ glyph: $r('sys.symbol.plus'), label: '新建任务', tap: () => this.go('task', '') })
       }
-    }.width('100%')
+      if (this.showProfile) {
+        Button({ type: ButtonType.Circle }) {
+          VAvatar({ name: str(api.user, 'displayName'), url: str(api.user, 'avatarUrl'), small: true })
+        }.padding(0).height(VSize.hit).width(VSize.hit).backgroundColor(Color.Transparent).accessibilityText('我的')
+          .id('tab-me-todos').onClick(() => this.go('me', ''))
+      }
+    }.width('100%').constraintSize({ minHeight: VSize.nav })
+      .padding({ left: this.paneWidth < 340 ? VSpace.md : VSpace.lg, right: VSpace.xs })
+  }
+
+  @Builder
+  listToolbar() {
     if (this.showLists) {
       Lists({ lists: this.lists, counts: this.counts, selected: this.listId, select: (id: string) => this.select(id) })
     } else {
-      if (this.paneWidth < 408) {
+      if (!this.inlineViews()) {
         this.viewPicker()
       }
       if (this.view === 0 && !this.listId.startsWith('smart:')) {
@@ -479,39 +510,45 @@ export struct Tasks {
           if (this.sort !== 'sortOrder') {
             VAction({ label: this.asc ? '升序 ↑' : '降序 ↓', tap: () => this.asc = !this.asc })
           }
-        }
+        }.width('100%').padding(VSpace.xs).backgroundColor($r('app.color.surface'))
+          .borderRadius(VRadius.field).border({ width: 0.5, color: $r('app.color.line') })
       }
     }
   }
 
   @Builder
   weekControl() {
-    Row() {
-      VIconButton({ label: '上一周', glyph: $r('sys.symbol.chevron_left'),
-        tap: () => { this.day = shiftDay(this.day, -7); this.refresh() } })
-      Text(this.day.slice(0, 4) + ' 年 ' + Number(this.day.slice(5, 7)) + ' 月')
-        .fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        .layoutWeight(1).constraintSize({ minHeight: VSize.hit }).textAlign(TextAlign.Center)
-        .accessibilityText('回到今天').onClick(() => { this.day = this.today; this.refresh() })
-      VIconButton({ label: '下一周', glyph: $r('sys.symbol.chevron_right'),
-        tap: () => { this.day = shiftDay(this.day, 7); this.refresh() } })
-    }.width('100%')
-    Row() {
-      ForEach(this.week(), (day: string) => {
-        Column({ space: VSpace.xs }) {
-          Text(WEEK[new Date(day + 'T00:00Z').getUTCDay()]).fontSize(VType.caption).fontColor($r('app.color.subtle'))
-          Text(String(Number(day.slice(8)))).fontSize(VType.label).fontWeight(FontWeight.Medium)
-            .fontColor(day === this.day ? $r('app.color.onAccent') :
-              (day === this.today ? $r('app.color.deep') : $r('app.color.ink')))
-            .width(VSize.action).height(VSize.action).borderRadius(VSize.action / 2).textAlign(TextAlign.Center)
-            .backgroundColor(day === this.day ? $r('app.color.accent') : Color.Transparent)
-        }.layoutWeight(1).padding({ top: VSpace.xs, bottom: VSpace.xs }).accessibilityText(day)
-          .accessibilitySelected(day === this.day).onClick(() => {
-            this.day = day
-            this.shareContext()
-          })
-      })
-    }.width('100%')
+    Column({ space: VSpace.xs }) {
+      Row() {
+        VIconButton({ label: '上一周', glyph: $r('sys.symbol.chevron_left'),
+          tap: () => { this.day = shiftDay(this.day, -7); this.refresh() } })
+        Text(this.day.slice(0, 4) + ' 年 ' + Number(this.day.slice(5, 7)) + ' 月')
+          .fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          .layoutWeight(1).constraintSize({ minHeight: VSize.hit }).textAlign(TextAlign.Center)
+          .accessibilityText('回到今天').onClick(() => { this.day = this.today; this.refresh() })
+        VIconButton({ label: '下一周', glyph: $r('sys.symbol.chevron_right'),
+          tap: () => { this.day = shiftDay(this.day, 7); this.refresh() } })
+      }.width('100%')
+      Row() {
+        ForEach(this.week(), (day: string) => {
+          Column({ space: VSpace.xs }) {
+            Text(WEEK[new Date(day + 'T00:00Z').getUTCDay()]).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+            Text(String(Number(day.slice(8)))).fontSize(VType.label).fontWeight(FontWeight.Medium)
+              .fontColor(day === this.day ? $r('app.color.onAccent') :
+                (day === this.today ? $r('app.color.deep') : $r('app.color.ink')))
+              .width(VSize.action).height(VSize.action).borderRadius(VSize.action / 2).textAlign(TextAlign.Center)
+              .backgroundColor(day === this.day ? $r('app.color.accent') :
+                (day === this.today ? $r('app.color.accentSoft') : Color.Transparent))
+          }.layoutWeight(1).padding({ top: VSpace.xs, bottom: VSpace.xs }).accessibilityText(day)
+            .accessibilitySelected(day === this.day).onClick(() => {
+              this.day = day
+              this.shareContext()
+            })
+        })
+      }.width('100%')
+    }.width('100%').padding({ top: VSpace.xs, bottom: VSpace.sm, left: VSpace.xs, right: VSpace.xs })
+      .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+      .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.subtle)
   }
 
   @Builder
@@ -527,10 +564,16 @@ export struct Tasks {
             open: (id: string) => this.go('task', id), check: (task: Obj) => this.check(task),
             shortcut: (task: Obj, action: string, value: string) => this.shortcut(task, action, value) })
         })
-      }.width('100%').borderRadius(VRadius.field).clip(true)
+      }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+        .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card).clip(true)
     } else if (!this.loading) {
-      Text(this.route === 'today' ? '今天的待办已清空' : '这里暂时没有任务')
-        .fontSize(VType.label).fontColor($r('app.color.muted')).padding({ top: 12, bottom: 12 })
+      Column({ space: VSpace.xs }) {
+        SymbolGlyph($r('sys.symbol.checkmark_circle')).fontSize(26).fontColor([$r('app.color.accent')])
+        Text(this.route === 'today' ? '今天的待办已清空' : '这里暂时没有任务')
+          .fontSize(VType.label).fontColor($r('app.color.muted'))
+      }.width('100%').padding({ top: VSpace.xl, bottom: VSpace.xl })
+        .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+        .border({ width: 0.5, color: $r('app.color.line') })
     }
   }
 
@@ -541,30 +584,60 @@ export struct Tasks {
   @Builder
   groupedTasks() {
     ForEach(this.sections(), (group: TaskSection) => {
-      Row({ space: VSpace.sm }) {
-        Text(group.kind === 'main' && this.listId === 'smart:today' && this.today ?
-          Number(this.today.slice(5, 7)) + '月' + Number(this.today.slice(8)) + '日  周' +
-          WEEK[new Date(this.today + 'T00:00Z').getUTCDay()] : group.title)
-          .fontSize(VType.label).fontWeight(FontWeight.Medium).layoutWeight(1)
-          .fontColor(group.kind === 'late' ? $r('app.color.danger') :
-            (group.kind === 'pinned' ? $r('app.color.accent') : $r('app.color.muted')))
-        Text(group.count + ' 项').fontSize(VType.caption).fontColor($r('app.color.subtle'))
-      }.width('100%').padding({ top: VSpace.md, bottom: VSpace.xs, left: VSpace.xs, right: VSpace.xs })
-      this.taskRows(() => group.items)
+      Column({ space: VSpace.xs }) {
+        VSectionHeader({
+          title: group.kind === 'main' && this.listId === 'smart:today' ? '今天' : group.title,
+          count: String(group.count),
+          tone: group.kind === 'late' ? 'danger' : (group.kind === 'pinned' ? 'accent' : 'muted'),
+          rightText: group.kind === 'main' && this.listId === 'smart:today' && this.today ?
+            Number(this.today.slice(5, 7)) + '月' + Number(this.today.slice(8)) + '日 周' +
+            WEEK[new Date(this.today + 'T00:00Z').getUTCDay()] : '',
+          actionLabel: group.kind === 'late' && this.delayed().length > 0 ? '顺延' : '',
+          actionTap: () => this.postpone()
+        })
+        this.taskRows(() => group.items)
+      }.width('100%').margin({ top: VSpace.sm })
     })
     if (!this.visible().length) {
       this.taskRows(() => this.visible())
     }
     if (this.listId.startsWith('smart:') && this.listId !== 'smart:done' && this.visible('done').length) {
       Row({ space: VSpace.sm }) {
-        Text('已完成  ·  ' + this.visible('done').length).layoutWeight(1).fontSize(VType.body)
-          .fontColor($r('app.color.muted')).fontWeight(FontWeight.Medium)
-        Text(this.doneOpen ? '收起  ⌃' : '展开  ⌄').fontSize(VType.label).fontColor($r('app.color.accent'))
-      }.width('100%').constraintSize({ minHeight: 48 }).onClick(() => this.doneOpen = !this.doneOpen)
+        Text('已完成').fontSize(VType.control).fontColor($r('app.color.muted')).fontWeight(FontWeight.Medium)
+        Text(String(this.visible('done').length)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+        Row().layoutWeight(1).height(0.75).backgroundColor($r('app.color.line'))
+        Text(this.doneOpen ? '收起 ⌃' : '展开 ⌄').fontSize(VType.control).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.deep'))
+      }.width('100%').constraintSize({ minHeight: VSize.hit }).margin({ top: VSpace.sm })
+        .onClick(() => this.doneOpen = !this.doneOpen)
       if (this.doneOpen) {
         this.taskRows(() => this.visible('done'))
       }
     }
+  }
+
+  private overduePreview(): string {
+    const items = this.delayed()
+    const names = items.slice(0, 2).map((item: Obj) => str(item, 'title')).join('、')
+    return items.length + ' 项已逾期' + (names ? '：' + names + (items.length > 2 ? ' 等' : '') : '')
+  }
+
+  @Builder
+  todayTasksBlock() {
+    Column({ space: VSpace.sm }) {
+      if (this.delayed().length > 0) {
+        Row({ space: VSpace.sm }) {
+          SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize(VSize.icon).fontColor([$r('app.color.danger')])
+          Text(this.overduePreview()).fontColor($r('app.color.ink')).fontSize(VType.control).layoutWeight(1)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          VAction({ mode: 'plain', label: '顺延', tap: () => this.postpone() })
+        }.width('100%').padding({ left: VSpace.md, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.xs })
+          .backgroundColor($r('app.color.dangerSoft')).borderRadius(VRadius.panel)
+          .border({ width: 0.75, color: $r('app.color.line') })
+      }
+      VSectionHeader({ title: '今天的待办', count: String(this.items.length), tone: 'accent' })
+      this.taskRows(() => this.visible())
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -574,44 +647,58 @@ export struct Tasks {
         check: (row: Obj) => this.check(row), energyChange: (dirty: boolean, saving: boolean) => {
           this.energyDirty = dirty
           this.energySaving = saving
-        } })
-      Divider().color($r('app.color.line')).strokeWidth(0.5)
-      Row() {
-        Text('今天的待办').fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
-        Text(this.items.length + ' 项').fontSize(VType.caption).fontColor($r('app.color.subtle'))
-      }.width('100%').constraintSize({ minHeight: VSize.denseHit })
+        } }) {
+        this.todayTasksBlock()
+      }
     }
     if (this.view === 2) {
       this.weekControl()
     }
-    if (this.delayed().length > 0) {
-      Row() {
-        Text(this.delayed().length + ' 项已逾期').fontColor($r('app.color.danger')).fontSize(VType.label).layoutWeight(1)
-        VAction({ label: '移至今天', tap: () => this.postpone() })
-      }.width('100%')
+    if (this.route !== 'today' && this.view !== 0 && this.delayed().length > 0) {
+      Row({ space: VSpace.sm }) {
+        SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize(VSize.icon).fontColor([$r('app.color.danger')])
+        Text(this.overduePreview()).fontColor($r('app.color.ink')).fontSize(VType.control).layoutWeight(1)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        VAction({ mode: 'plain', label: '顺延', tap: () => this.postpone() })
+      }.width('100%').padding({ left: VSpace.md, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.xs })
+        .backgroundColor($r('app.color.dangerSoft')).borderRadius(VRadius.panel)
+        .border({ width: 0.75, color: $r('app.color.line') })
     }
     if (this.loading && !this.loaded) {
-      LoadingProgress().width(32).height(32).color($r('app.color.accent'))
+      Row() {
+        LoadingProgress().width(32).height(32).color($r('app.color.accent'))
+      }.width('100%').justifyContent(FlexAlign.Center).padding(VSpace.xl)
     } else if (this.view === 1) {
       Scroll() {
-        Row({ space: 10 }) {
+        Row({ space: VSpace.md }) {
           ForEach(BOARD, (key: string, index: number) => {
-            Column({ space: 6 }) {
-              Text(BOARD_LABELS[index] + '  ·  ' + this.visible(key).length)
-                .fontSize(VType.body).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).padding({ top: 8, bottom: 6 })
+            Column({ space: VSpace.sm }) {
+              Row({ space: VSpace.xs }) {
+                Circle().width(8).height(8).fill(index === 0 ? $r('app.color.subtle') :
+                  (index === 1 ? $r('app.color.blue') : $r('app.color.accent')))
+                Text(BOARD_LABELS[index]).fontSize(VType.label).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.ink')).layoutWeight(1)
+                Text(String(this.visible(key).length)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+                  .backgroundColor($r('app.color.surface')).padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .borderRadius(VRadius.pill)
+              }.width('100%').padding({ left: VSpace.xs, right: VSpace.xs })
               this.taskRows(() => this.visible(key))
-            }.alignItems(HorizontalAlign.Start).width(Math.max(216, (this.paneWidth - 56) / 3))
+            }.alignItems(HorizontalAlign.Start).width(Math.max(224, (this.paneWidth - 56) / 3))
+              .padding(VSpace.sm).backgroundColor($r('app.color.secondarySurface'))
+              .borderRadius(VRadius.panel).border({ width: 0.5, color: $r('app.color.line') })
           })
-        }.alignItems(VerticalAlign.Top)
+        }.alignItems(VerticalAlign.Top).padding({ bottom: VSpace.xs })
       }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
         .edgeEffect(VScroll.edge, VScroll.nested)
     } else if (this.view === 0 && this.route === 'todos') {
       this.groupedTasks()
-    } else {
+    } else if (this.route !== 'today') {
       this.taskRows(() => this.visible())
     }
     if (this.cursor) {
-      VAction({ label: this.loading ? '加载中…' : '加载更多', tap: () => this.more() })
+      Row() {
+        VAction({ mode: 'secondary', label: this.loading ? '加载中…' : '加载更多', tap: () => this.more() })
+      }.width('100%').justifyContent(FlexAlign.Center).padding({ top: VSpace.sm })
     }
   }
 
@@ -724,14 +811,15 @@ export struct Tasks {
       VIconButton({ glyph: this.extra ? $r('sys.symbol.chevron_down') : $r('sys.symbol.slider_horizontal_2'),
         label: this.extra ? '收起选项' : '日期、优先级与标签', tap: () => this.extra = !this.extra })
       TextInput({ text: this.quick, placeholder: this.willParse() ? 'AI 生成任务' : '添加待办' })
-        .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).layoutWeight(1)
+        .fontColor($r('app.color.ink')).placeholderColor($r('app.color.subtle'))
+        .backgroundColor(Color.Transparent).layoutWeight(1)
         .fontSize(VType.body).height(VSize.field).padding({ left: VSpace.xs, right: VSpace.xs })
         .maxLength(this.willParse() ? 2000 : Math.max(500, this.quick.length))
         .enabled(!this.busy).onChange((s: string) => this.quick = s).onSubmit(() => this.create())
       VIconButton({ glyph: $r('sys.symbol.plus'), label: '添加任务', primary: true, busy: this.creating,
         disabled: this.busy || !this.quick.trim().length, tap: () => this.create() })
-    }.width('100%').padding(2).backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
-      .border({ width: 0.5, color: $r('app.color.line') })
+    }.width('100%').padding({ left: 4, right: 4, top: 2, bottom: 2 }).backgroundColor($r('app.color.surface'))
+      .borderRadius(VRadius.panel).border({ width: 0.75, color: $r('app.color.line') }).shadow(VShadow.floating)
     if (this.willParse() && (this.extra || this.quick.trim().length > 0)) {
       AiNotice({ label: 'AI 生成任务，请核对内容和时间' })
     }
@@ -743,9 +831,12 @@ export struct Tasks {
         TaskEditor({ entityId: this.entityId, initialTitle: this.initialTitle, initialList: this.initialList,
           initialDay: this.initialDay, revision: this.revision, paneWidth: this.paneWidth, go: this.go, back: this.back })
       } else if (this.route === 'schedule') {
-        Schedule({ entityId: this.entityId, revision: this.revision, paneWidth: this.paneWidth, go: this.go,
-          onDraftContext: this.onDraftContext })
+        Schedule({ entityId: this.entityId, revision: this.revision, paneWidth: this.paneWidth,
+          showProfile: this.showProfile, go: this.go, onDraftContext: this.onDraftContext })
       } else {
+        if (this.route === 'todos') {
+          this.todosNavBar()
+        }
         Refresh({ refreshing: $$this.pulling }) {
           Scroll() {
             Column({ space: VSpace.xs }) {
@@ -766,10 +857,14 @@ export struct Tasks {
             .padding({ left: VSpace.lg, right: VSpace.lg }).onClick(() => this.refresh())
         }
         if (this.undo) {
-          Row() {
-            Text('已完成').fontSize(VType.label).fontColor($r('app.color.muted')).layoutWeight(1)
-            VAction({ label: '撤销', tap: () => this.reopen() })
-          }.width('100%').padding({ left: VSpace.lg, right: VSpace.lg })
+          Row({ space: VSpace.sm }) {
+            SymbolGlyph($r('sys.symbol.checkmark_circle_fill')).fontSize(16).fontColor([$r('app.color.accent')])
+            Text('已完成任务').fontSize(VType.label).fontColor($r('app.color.ink')).layoutWeight(1)
+            VAction({ mode: 'plain', label: '撤销', tap: () => this.reopen() })
+          }.width('100%').padding({ left: VSpace.md, right: VSpace.xs })
+            .margin({ left: VSpace.lg, right: VSpace.lg })
+            .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
+            .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card)
         }
         if (!this.showLists && this.listId !== 'smart:done') {
           Column({ space: VSpace.xs }) {
@@ -779,6 +874,6 @@ export struct Tasks {
       }
     }.width('100%').height('100%')
       .padding(this.route === 'task' || this.route === 'schedule' ? 0 :
-        { top: VSpace.xs, bottom: VSpace.sm })
+        { top: this.route === 'todos' ? 0 : VSpace.xs, bottom: VSpace.sm })
   }
 }

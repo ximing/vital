@@ -30,6 +30,18 @@
         { "actions": ["ohos.want.action.viewData", ""], "uris": [{ "scheme": "vital", "host": "auth", "path": "callback" }] }
       ]
     }],
+    "extensionAbilities": [{
+      "name": "VitalFormAbility",
+      "srcEntry": "./ets/widgets/VitalFormAbility.ets",
+      "label": "$string:widget_ability_label",
+      "description": "$string:widget_today_list_desc",
+      "type": "form",
+      "exported": true,
+      "metadata": [{
+        "name": "ohos.extension.form",
+        "resource": "$profile:form_config"
+      }]
+    }],
     "requestPermissions": [
       { "name": "ohos.permission.INTERNET" },
       {

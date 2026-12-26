@@ -29,11 +29,12 @@ export struct Library {
         Reports({ paneWidth: this.paneWidth, initialPeriod: this.reportPeriod || this.entityId, initialAt: this.reportDate,
           remember: this.rememberReport, revision: this.revision, go: this.go, selectedId: this.selectedId })
       } else if (this.route === 'report') {
-        ReportEditor({ reportId: this.entityId, revision: this.revision, go: this.go, paneWidth: this.paneWidth })
+        ReportEditor({ reportId: this.entityId, revision: this.revision, go: this.go, back: this.back, paneWidth: this.paneWidth })
       } else {
         SearchPanel({ paneWidth: this.paneWidth, revision: this.revision, selectedId: this.selectedId,
           choose: (kind: string, id: string) => this.go(kind === 'inbox' ? 'article' : kind, id) })
       }
-    }.width('100%').height('100%').backgroundColor($r('app.color.surface'))
+    }.width('100%').height('100%')
+      .backgroundColor(this.route === 'article' || this.route === 'search' ? $r('app.color.surface') : $r('app.color.canvas'))
   }
 }

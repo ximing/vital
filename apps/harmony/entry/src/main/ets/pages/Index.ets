@@ -11,8 +11,10 @@ import { device } from '../core/Device'
 import { Obj, rows, str } from '../core/Json'
 import { guard } from '../core/Guard'
 import { checkUpdates, updateForeground } from '../core/Store'
+import { parseWidgetAction } from '../widgets/WidgetModel'
+import { clearWidgets, refreshWidgets } from '../widgets/WidgetStore'
 import { AiNotice } from '../features/AiNotice'
-import { canParseTask, quickCreate } from '../features/tasks/Model'
+import { canParseTask, quickCreate, todayIn, WEEK } from '../features/tasks/Model'
 import { markTask } from '../features/tasks/Controls'
 import { quickTabs, navigate, Page, FoldGap, PaneLayout, pushTarget, titles } from '../core/Workspace'
 import { sync } from '../core/Sync'
@@ -36,6 +38,7 @@ struct Index {
   @State private revision: number = 0
   @State private offline: boolean = false
   @StorageLink('vital.link') @Watch('follow') pending: string = ''
+  @StorageLink('vital.widget') @Watch('followWidget') widgetAction: string = ''
   @StorageProp('vital.crease') @Watch('reflow') crease: FoldGap = new FoldGap()
   @StorageLink('vital.keyboard') keyboard: boolean = false
   @State private quickOpen: boolean = false
@@ -83,6 +86,13 @@ struct Index {
     try { this.getUIContext().getPromptAction().showToast({ message: message }) } catch {}
   }
 
+  private syncWidgets(): void {
+    const context = this.getUIContext().getHostContext()
+    if (context && this.state === 'ready' && device.privacyAccepted()) {
+      refreshWidgets(context as common.UIAbilityContext).catch(() => {})
+    }
+  }
+
   private scheduleRefresh(): void {
     if (this.refreshTimer !== -1 || this.state !== 'ready') return
     this.refreshTimer = setTimeout(() => {
@@ -90,6 +100,7 @@ struct Index {
       if (this.state !== 'ready' || !this.foreground) return
       this.revision++
       sync.badge()
+      this.syncWidgets()
     }, 200)
   }
 
@@ -117,15 +128,19 @@ struct Index {
     this.state = 'ready'
     this.display([new Page(route, id, ++this.seq)])
     this.follow()
+    this.followWidget()
     if (this.foreground) {
       sync.start()
       device.start()
+      this.syncWidgets()
     }
   }
 
   private guest(): void {
     sync.stop()
     device.disconnect().catch(() => {})
+    const context = this.getUIContext().getHostContext()
+    if (context) clearWidgets(context as common.UIAbilityContext).catch(() => {})
     guard.reset()
     this.quickOpen = false
     this.quickText = ''
@@ -136,6 +151,7 @@ struct Index {
     this.reportDate = ''
     this.state = 'login'
     this.pending = ''
+    this.widgetAction = ''
     this.offline = false
     this.error = ''
     this.display([new Page('today', '', ++this.seq)])
@@ -157,6 +173,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.syncWidgets()
     this.foreground = false
     clearTimeout(this.updateTimer)
     updateForeground(false)
@@ -178,6 +195,19 @@ struct Index {
     const target = pushTarget(this.pending)
     this.pending = ''
     if (target) this.open(this.stack[0], target.route, target.id)
+  }
+
+  private followWidget(): void {
+    if (!this.widgetAction || this.state !== 'ready' || this.navigating) return
+    const target = parseWidgetAction(this.widgetAction)
+    this.widgetAction = ''
+    if (!target) return
+    if (target.quick) {
+      this.quick()
+      return
+    }
+    this.quickOpen = false
+    this.open(this.stack[0], target.route, target.id)
   }
 
   private display(pages: Page[]): void {
@@ -209,6 +239,7 @@ struct Index {
     } finally {
       this.navigating = false
       this.follow()
+      this.followWidget()
     }
   }
 
@@ -334,31 +365,37 @@ struct Index {
   @Builder
   quickComposer() {
     Scroll() {
-      Row({ space: this.layout.gap }) {
-        Column({ space: VSpace.sm }) {
-          Row() {
-            Text('快速新建').fontSize(VType.section).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.ink')).layoutWeight(1)
-            VIconButton({ glyph: $r('sys.symbol.xmark'), label: '关闭并保留输入', disabled: this.quickBusy,
-              tap: () => { this.quickOpen = false } })
-          }.width('100%')
-          if (!this.layout.gap) {
-            this.quickNotice()
-          }
-          this.quickField()
-          if (!this.layout.gap) {
-            this.quickOptions()
-          }
-        }.width(this.layout.gap ? this.layout.rail + this.layout.main : '100%')
-          .padding({ left: VSpace.xl, right: VSpace.md, top: VSpace.sm, bottom: VSpace.lg })
-          .alignItems(HorizontalAlign.Start)
-        if (this.layout.gap > 0) {
-          Column({ space: VSpace.sm }) {
-            this.quickNotice()
-            this.quickOptions()
-          }.width(this.layout.side).padding(VSpace.lg).alignItems(HorizontalAlign.Start)
+      Column() {
+        if (!this.layout.gap) {
+          Row().width(36).height(4).borderRadius(2).backgroundColor($r('app.color.line'))
+            .margin({ top: VSpace.sm, bottom: VSpace.xs })
         }
-      }.width('100%')
+        Row({ space: this.layout.gap }) {
+          Column({ space: VSpace.sm }) {
+            Row() {
+              Text('快速新建').fontSize(VType.section).fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.ink')).layoutWeight(1)
+              VIconButton({ glyph: $r('sys.symbol.xmark'), label: '关闭并保留输入', disabled: this.quickBusy,
+                tap: () => { this.quickOpen = false } })
+            }.width('100%')
+            if (!this.layout.gap) {
+              this.quickNotice()
+            }
+            this.quickField()
+            if (!this.layout.gap) {
+              this.quickOptions()
+            }
+          }.width(this.layout.gap ? this.layout.rail + this.layout.main : '100%')
+            .padding({ left: VSpace.xl, right: VSpace.md, top: 0, bottom: VSpace.lg })
+            .alignItems(HorizontalAlign.Start)
+          if (this.layout.gap > 0) {
+            Column({ space: VSpace.sm }) {
+              this.quickNotice()
+              this.quickOptions()
+            }.width(this.layout.side).padding(VSpace.lg).alignItems(HorizontalAlign.Start)
+          }
+        }.width('100%')
+      }.width('100%').alignItems(HorizontalAlign.Center)
     }.width('100%').scrollBar(BarState.Off).edgeEffect(VScroll.edge, VScroll.nested)
   }
 
@@ -375,37 +412,63 @@ struct Index {
       .id('tab-me').onClick(() => this.open(page, 'me'))
   }
 
+  private todayCaption(): string {
+    const stamp = todayIn(str(api.user, 'timezone', 'UTC'))
+    return Number(stamp.slice(5, 7)) + '月' + Number(stamp.slice(8)) + '日 · 周' +
+      WEEK[new Date(stamp + 'T00:00Z').getUTCDay()]
+  }
+
+  private hasIntegratedNav(route: string): boolean {
+    return ['todos', 'schedule', 'task', 'article', 'capture', 'report'].includes(route)
+  }
+
   @Builder
   pane(page: Page) {
     Column() {
-      Row() {
+      if (!this.hasIntegratedNav(page.route)) {
+        Row() {
+          if (page.key !== this.stack[0].key) {
+            this.tool($r('sys.symbol.chevron_left'), '返回', () => this.back(page))
+          } else if (page.route === 'me' && !this.layout.rail) {
+            this.tool($r('sys.symbol.chevron_left'), '返回', () => this.open(page, this.previousTab.route, this.previousTab.id))
+          }
+          Row({ space: VSpace.sm }) {
+            Text(titles[page.route])
+              .fontColor($r('app.color.ink')).fontSize(page.key === this.stack[0].key ? VType.hero : VType.section)
+              .fontWeight(page.key === this.stack[0].key ? FontWeight.Bold : FontWeight.Medium)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+            if (page.key === this.stack[0].key && page.route === 'today' && this.layout.widthFor(this.stack, page) >= 310) {
+              Text(this.todayCaption()).fontSize(VType.control).fontColor($r('app.color.subtle'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+            }
+          }.layoutWeight(1).alignItems(VerticalAlign.Bottom)
+          if (page.key === this.stack[0].key) {
+            if (page.route === 'inbox') {
+              VAction({ mode: 'choice', active: true, label: '采集', tap: () => this.open(page, 'capture') })
+            }
+            this.tool($r('sys.symbol.magnifyingglass'), '搜索', () => this.open(page, 'search'))
+            if (!quickTabs.includes(page.route)) {
+              this.tool($r('sys.symbol.plus'), '新建任务', () => this.open(page, 'task'))
+            } else {
+              VIconButton({ glyph: $r('sys.symbol.plus'), label: '快速新建任务', tap: () => this.quick() }).id('quick-add')
+            }
+            if (!this.layout.rail && page.route !== 'me') {
+              this.avatar(page)
+            }
+          }
+        }.constraintSize({ minHeight: VSize.nav }).width('100%')
+          .padding({ left: page.key === this.stack[0].key && (this.layout.rail || page.route !== 'me') ? VSpace.lg : 0,
+            right: VSpace.xs })
         if (page.key !== this.stack[0].key) {
-          this.tool($r('sys.symbol.chevron_left'), '返回', () => this.back(page))
-        } else if (page.route === 'me' && !this.layout.rail) {
-          this.tool($r('sys.symbol.chevron_left'), '返回', () => this.open(page, this.previousTab.route, this.previousTab.id))
+          Divider().strokeWidth(0.5).color($r('app.color.line'))
         }
-        Text(page.route === 'task' && !page.id ? '新建任务' : titles[page.route]).layoutWeight(1)
-          .fontColor($r('app.color.ink')).fontSize(page.key === this.stack[0].key ? VType.title : VType.section)
-          .fontWeight(page.key === this.stack[0].key ? FontWeight.Bold : FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (page.key === this.stack[0].key) {
-          this.tool($r('sys.symbol.magnifyingglass'), '搜索', () => this.open(page, 'search'))
-          if (!quickTabs.includes(page.route)) {
-            this.tool($r('sys.symbol.plus'), '新建任务', () => this.open(page, 'task'))
-          } else {
-            VIconButton({ glyph: $r('sys.symbol.plus'), label: '快速新建任务', tap: () => this.quick() }).id('quick-add')
-          }
-          if (!this.layout.rail && page.route !== 'me') {
-            this.avatar(page)
-          }
-        }
-      }.constraintSize({ minHeight: VSize.nav }).width('100%')
-        .padding({ left: page.key === this.stack[0].key && (this.layout.rail || page.route !== 'me') ? VSpace.lg : 0,
-          right: VSpace.xs })
+      }
       Column() {
         if (['today', 'todos', 'schedule', 'task'].includes(page.route)) {
           Tasks({ route: page.route, entityId: page.id, initialTitle: page.initialTitle, revision: this.revision,
             initialList: page.route === 'task' ? page.initialList : '',
             initialDay: page.route === 'task' ? page.initialDay : '',
+            showProfile: !this.layout.rail && page.key === this.stack[0].key,
             onDraftContext: (list: string, day: string) => {
               page.initialList = list
               page.initialDay = day
@@ -435,6 +498,8 @@ struct Index {
     }.width(this.layout.widthFor(this.stack, page)).height('100%').clip(true).id('page-' + page.route)
       .margin({ right: this.layout.gap > 0 &&
         page.key === this.stack[Math.max(0, this.stack.length - 2)].key ? this.layout.gap : 0 })
+      .border({ width: { left: page.key !== this.stack[0].key && this.layout.side > 0 && !this.layout.gap ? 0.5 : 0 },
+        color: $r('app.color.line') })
       .visibility(this.layout.widthFor(this.stack, page) > 0 ? Visibility.Visible : Visibility.None)
       .backgroundColor(page.key === this.stack[0].key ? $r('app.color.canvas') : $r('app.color.surface'))
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])

@@ -1,6 +1,13 @@
 {
   "string": [
     { "name": "weather_location", "value": "查询当前位置天气时获取大致位置。" },
-    { "name": "read_calendar", "value": "将未来八天的日历标题和时间同步为 Vital 待办。" }
+    { "name": "read_calendar", "value": "将未来八天的日历标题和时间同步为 Vital 待办。" },
+    { "name": "widget_ability_label", "value": "Vital 桌面卡片" },
+    { "name": "widget_today_list_name", "value": "今日待办" },
+    { "name": "widget_today_list_desc", "value": "在桌面查看并直接勾选今天的待办事项，支持快速新建。" },
+    { "name": "widget_today_calendar_name", "value": "日历与日程" },
+    { "name": "widget_today_calendar_desc", "value": "按日历或月历网格查看本月标记与今日日程安排。" },
+    { "name": "widget_today_summary_name", "value": "今日进度与快捷入口" },
+    { "name": "widget_today_summary_desc", "value": "一眼掌握今日完成度与习惯进度，快速新建任务或收集。" }
   ]
 }

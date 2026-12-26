@@ -36,6 +36,21 @@ export class VRadius {
   static readonly control: number = 9
   static readonly field: number = 10
   static readonly panel: number = 14
+  static readonly pill: number = 999
+}
+
+// Soft organic elevation shadows aligned with Vital's Emerald Garden surface hierarchy.
+export interface VShadowSpec {
+  radius: number
+  color: string
+  offsetX: number
+  offsetY: number
+}
+
+export class VShadow {
+  static readonly card: VShadowSpec = { radius: 14, color: '#0E142218', offsetX: 0, offsetY: 3 }
+  static readonly subtle: VShadowSpec = { radius: 6, color: '#0A142218', offsetX: 0, offsetY: 1 }
+  static readonly floating: VShadowSpec = { radius: 18, color: '#18142218', offsetX: 0, offsetY: 6 }
 }
 
 // A row of n options must contain n non-overlapping touch targets and the actual

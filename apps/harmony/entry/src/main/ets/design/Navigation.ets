@@ -19,22 +19,52 @@ export struct VNavigation {
 
   @Builder
   item(route: string, index: number) {
-    Flex({ direction: this.rail > 100 ? FlexDirection.Row : FlexDirection.Column,
-      justifyContent: this.rail > 100 ? FlexAlign.Start : FlexAlign.Center, alignItems: ItemAlign.Center }) {
-      SymbolGlyph(glyphs[index]).fontSize(this.rail > 100 ? VSize.icon : 20)
-        .fontColor([this.current === route ? $r('app.color.accent') : $r('app.color.muted')])
-        .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
-      Text(titles[route]).fontSize(this.rail > 100 ? VType.label : VType.micro).maxLines(1)
-        .margin({ top: this.rail > 100 ? 0 : 2, left: this.rail > 100 ? VSpace.md : 0 })
-        .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(this.current === route ? $r('app.color.deep') : $r('app.color.muted'))
-    }.width('100%').height(this.rail > 100 ? VSize.hit : VSize.nav)
-      .padding({ left: this.rail > 100 ? VSpace.md : 0 })
-      .backgroundColor(this.rail && this.current === route ? $r('app.color.accentSoft') : Color.Transparent)
-      .borderRadius(VRadius.control)
-      .accessibilityGroup(true).accessibilityText(titles[route]).id('tab-' + route)
-      .accessibilitySelected(this.current === route).focusable(true)
-      .onClick(() => this.choose(route))
+    if (this.rail > 100) {
+      Row({ space: VSpace.md }) {
+        SymbolGlyph(glyphs[index]).fontSize(VSize.icon)
+          .fontColor([this.current === route ? $r('app.color.accent') : $r('app.color.muted')])
+          .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
+        Text(titles[route]).fontSize(VType.label).maxLines(1).layoutWeight(1)
+          .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.current === route ? $r('app.color.deep') : $r('app.color.muted'))
+      }.width('100%').height(VSize.hit)
+        .padding({ left: VSpace.md, right: VSpace.md })
+        .backgroundColor(this.current === route ? $r('app.color.accentSoft') : Color.Transparent)
+        .borderRadius(VRadius.field)
+        .accessibilityGroup(true).accessibilityText(titles[route]).id('tab-' + route)
+        .accessibilitySelected(this.current === route).focusable(true)
+        .onClick(() => this.choose(route))
+    } else if (this.rail > 0) {
+      Column({ space: 3 }) {
+        Stack() {
+          SymbolGlyph(glyphs[index]).fontSize(20)
+            .fontColor([this.current === route ? $r('app.color.accent') : $r('app.color.muted')])
+            .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
+        }.width(46).height(30).borderRadius(VRadius.pill)
+          .backgroundColor(this.current === route ? $r('app.color.accentSoft') : Color.Transparent)
+        Text(titles[route]).fontSize(VType.micro).maxLines(1)
+          .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.current === route ? $r('app.color.deep') : $r('app.color.muted'))
+      }.width('100%').height(VSize.nav + 2).justifyContent(FlexAlign.Center)
+        .accessibilityGroup(true).accessibilityText(titles[route]).id('tab-' + route)
+        .accessibilitySelected(this.current === route).focusable(true)
+        .onClick(() => this.choose(route))
+    } else {
+      Column({ space: 2 }) {
+        Stack() {
+          SymbolGlyph(glyphs[index]).fontSize(20)
+            .fontColor([this.current === route ? $r('app.color.accent') : $r('app.color.muted')])
+            .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
+        }.width(44).height(26).borderRadius(VRadius.pill)
+          .backgroundColor(this.current === route ? $r('app.color.accentSoft') : Color.Transparent)
+        Text(titles[route]).fontSize(VType.micro).maxLines(1)
+          .fontWeight(this.current === route ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.current === route ? $r('app.color.deep') : $r('app.color.muted'))
+      }.width('100%').height(VSize.nav).justifyContent(FlexAlign.Center)
+        .accessibilityGroup(true).accessibilityText(titles[route]).id('tab-' + route)
+        .accessibilitySelected(this.current === route).focusable(true)
+        .onClick(() => this.choose(route))
+    }
   }
 
   @Builder
@@ -45,25 +75,28 @@ export struct VNavigation {
           this.item(route, index + offset)
         }.layoutWeight(1)
       }, (route: string) => route)
-    }.height(VSize.nav).padding({ left: VSpace.xs, right: VSpace.xs })
+    }.height(VSize.nav + 4).padding({ left: VSpace.sm, right: VSpace.sm, top: 2, bottom: 2 })
       .width(!this.gap ? '100%' : offset > 0 ? this.side : this.main)
   }
 
   build() {
     if (this.rail) {
-      Scroll() {
-        Column({ space: VSpace.xs }) {
-          Row() {
-            VBrand({ compact: true, markOnly: this.rail < 100 })
-          }.width('100%').height(56).justifyContent(this.rail < 100 ? FlexAlign.Center : FlexAlign.Start)
-            .padding({ left: this.rail > 100 ? VSpace.sm : 0 }).margin({ bottom: VSpace.md })
-          ForEach(tabs, (route: string, index: number) => {
-            this.item(route, index)
-          }, (route: string) => route)
-        }.width('100%').padding({ left: VSpace.md, right: VSpace.md, bottom: VSpace.lg })
-      }.height('100%').width(this.rail).align(Alignment.Top).backgroundColor($r('app.color.secondarySurface'))
-        .edgeEffect(VScroll.edge, VScroll.page)
-        .scrollBar(BarState.Auto)
+      Row() {
+        Scroll() {
+          Column({ space: VSpace.xs }) {
+            Row() {
+              VBrand({ compact: true, markOnly: this.rail < 100 })
+            }.width('100%').height(56).justifyContent(this.rail < 100 ? FlexAlign.Center : FlexAlign.Start)
+              .padding({ left: this.rail > 100 ? VSpace.sm : 0 }).margin({ bottom: VSpace.md })
+            ForEach(tabs, (route: string, index: number) => {
+              this.item(route, index)
+            }, (route: string) => route)
+          }.width('100%').padding({ left: VSpace.md, right: VSpace.md, bottom: VSpace.lg })
+        }.height('100%').layoutWeight(1).align(Alignment.Top)
+          .edgeEffect(VScroll.edge, VScroll.page)
+          .scrollBar(BarState.Auto)
+        Divider().vertical(true).strokeWidth(0.5).color($r('app.color.line')).height('100%')
+      }.height('100%').width(this.rail).backgroundColor($r('app.color.secondarySurface'))
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     } else {
       Column() {

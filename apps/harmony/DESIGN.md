@@ -30,13 +30,13 @@
 
 | 语义 | 资源 | 浅色 | 深色 |
 | --- | --- | --- | --- |
-| 窗口背景 | canvas | #F5F7F7 | #101616 |
-| 内容表面 | surface | #FFFFFF | #171F20 |
-| 正文 | ink | #172626 | #EFF5F4 |
-| 辅助文字 | muted | #506060 | #B3C3C1 |
-| 主要操作 | accent / onAccent | #00776A / #FFFFFF | #63D9BB / #08261E |
-| 列表选中 | selected | #E7F5F0 | #1C3731 |
-| 警示与错误 | danger | #B73842 | #FF959D |
+| 窗口背景 | canvas | #F3F5F2 | #0F1210 |
+| 内容表面 | surface | #FFFFFF | #161B18 |
+| 正文 | ink | #1B211D | #ECEFEB |
+| 辅助文字 | muted | #4F5A52 | #ABB5AC |
+| 主要操作 | accent / onAccent | #186E47 / #FFFFFF | #5FD3A1 / #0B1D15 |
+| 列表选中 | selected | #EAF4EE | #1C3529 |
+| 警示与错误 | danger | #B93834 | #F5918A |
 
 优先级、异常与选中状态需要配合文字、形状或无障碍描述。选中态使用浅底、字重及 `accessibilitySelected`。正在提交时禁用重复触发。错误保留在相应输入附近，保留已有草稿。阅读示例见[深色双栏](../../docs/screenshots/harmony-reader-dark.jpg)。
 
