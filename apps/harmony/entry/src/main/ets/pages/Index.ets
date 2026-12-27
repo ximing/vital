@@ -780,8 +780,8 @@ struct Index {
     return true
   }
 
-  private top(): Page {
-    return this.stack.length > 0 ? this.stack[this.stack.length - 1] : new Page('today')
+  private top(stack: Page[] = this.stack): Page {
+    return stack.length > 0 ? stack[stack.length - 1] : new Page('today')
   }
 
   private pop(): void {
@@ -956,11 +956,11 @@ struct Index {
   }
 
   @Builder
-  avatar(page: Page, isActive: boolean) {
+  avatar(page: Page) {
     Button({ type: ButtonType.Circle }) {
       VAvatar({ name: str(api.user, 'displayName'), url: str(api.user, 'avatarUrl'), small: true })
     }.padding(0).height(VSize.hit).width(VSize.hit).backgroundColor(Color.Transparent).accessibilityText('我的')
-      .id(isActive ? 'tab-me' : 'tab-me-bg-' + page.route).onClick(() => this.open(page, 'me'))
+      .id(this.activeTab === page.route ? 'tab-me' : 'tab-me-bg-' + page.route).onClick(() => this.open(page, 'me'))
   }
 
   private todayCaption(): string {
@@ -973,27 +973,38 @@ struct Index {
     return ['todos', 'schedule', 'task', 'article', 'capture', 'report'].includes(route)
   }
 
+  private paneWidth(tab: string, page: Page): number {
+    return this.layout.widthFor(this.stackForTab(tab), page)
+  }
+
+  private paneGap(tab: string, page: Page): number {
+    const stack = this.stackForTab(tab)
+    return page.key === stack[Math.max(0, stack.length - 2)].key ? this.layout.gap : 0
+  }
+
+  // ForEach keeps the list mounted. Pass only stable identities to the builder:
+  // a stack passed by value would leave that list full-width after opening a detail.
   @Builder
-  pane(page: Page, tabStack: Page[], isActive: boolean) {
+  pane(page: Page, tab: string) {
     Column() {
       if (!this.hasIntegratedNav(page.route)) {
         Row() {
-          if (page.key !== tabStack[0].key) {
+          if (page.route !== tab) {
             this.tool($r('sys.symbol.chevron_left'), '返回', () => this.back(page))
           } else if (page.route === 'me' && !this.layout.rail) {
             this.tool($r('sys.symbol.chevron_left'), '返回', () => this.open(page, this.previousTab.route, this.previousTab.id))
           }
           Row({ space: VSpace.sm }) {
             Text(titles[page.route])
-              .fontColor($r('app.color.ink')).fontSize(page.key === tabStack[0].key ? VType.hero : VType.section)
-              .fontWeight(page.key === tabStack[0].key ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor($r('app.color.ink')).fontSize(page.route === tab ? VType.hero : VType.section)
+              .fontWeight(page.route === tab ? FontWeight.Bold : FontWeight.Medium)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
-            if (page.key === tabStack[0].key && page.route === 'today' && this.layout.widthFor(tabStack, page) >= 310) {
+            if (page.route === tab && page.route === 'today' && this.paneWidth(tab, page) >= 310) {
               Text(this.todayCaption()).fontSize(VType.control).fontColor($r('app.color.subtle'))
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
             }
           }.layoutWeight(1).alignItems(VerticalAlign.Bottom)
-          if (page.key === tabStack[0].key) {
+          if (page.route === tab) {
             if (page.route === 'inbox') {
               VAction({ mode: 'choice', active: true, label: '采集', tap: () => this.open(page, 'capture') })
             }
@@ -1002,16 +1013,16 @@ struct Index {
               this.tool($r('sys.symbol.plus'), '新建任务', () => this.open(page, 'task'))
             } else {
               VIconButton({ glyph: $r('sys.symbol.plus'), label: '快速新建任务', tap: () => this.quick() })
-                .id(isActive ? 'quick-add' : 'quick-add-bg-' + page.route)
+                .id(this.activeTab === tab ? 'quick-add' : 'quick-add-bg-' + page.route)
             }
             if (!this.layout.rail && page.route !== 'me') {
-              this.avatar(page, isActive)
+              this.avatar(page)
             }
           }
         }.constraintSize({ minHeight: VSize.nav }).width('100%')
-          .padding({ left: page.key === tabStack[0].key && (this.layout.rail || page.route !== 'me') ? VSpace.lg : 0,
+          .padding({ left: page.route === tab && (this.layout.rail || page.route !== 'me') ? VSpace.lg : 0,
             right: VSpace.xs })
-        if (page.key !== tabStack[0].key) {
+        if (page.route !== tab) {
           Divider().strokeWidth(0.5).color($r('app.color.line'))
         }
       }
@@ -1020,13 +1031,13 @@ struct Index {
           Tasks({ route: page.route, entityId: page.id, initialTitle: page.initialTitle, revision: this.taskRevision,
             initialList: page.route === 'task' ? page.initialList : '',
             initialDay: page.route === 'task' ? page.initialDay : '',
-            showProfile: !this.layout.rail && page.key === tabStack[0].key,
+            showProfile: !this.layout.rail && page.route === tab,
             onDraftContext: (list: string, day: string) => {
               page.initialList = list
               page.initialDay = day
             },
-            selectedId: tabStack[tabStack.length - 1].id,
-            paneWidth: this.layout.widthFor(tabStack, page),
+            selectedId: this.top(this.stackForTab(tab)).id,
+            paneWidth: this.paneWidth(tab, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         } else if (['inbox', 'capture', 'article', 'reports', 'report', 'search'].includes(page.route)) {
           Library({ route: page.route, entityId: page.id, revision: this.revisionFor(page.route),
@@ -1036,26 +1047,25 @@ struct Index {
               this.reportDate = at
               this.saveRecoverySnapshot()
             },
-            selectedId: tabStack[tabStack.length - 1].id,
-            paneWidth: this.layout.widthFor(tabStack, page),
+            selectedId: this.top(this.stackForTab(tab)).id,
+            paneWidth: this.paneWidth(tab, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         } else if (page.route === 'me' || page.route === 'account') {
           Account({ route: page.route, revision: this.personalRevision,
             go: (route: string, id: string) => this.open(page, route, id) })
         } else {
           Personal({ route: page.route, entityId: page.id, revision: this.revisionFor(page.route), selectionRevision: this.selectionRevision,
-            paneWidth: this.layout.widthFor(tabStack, page),
+            paneWidth: this.paneWidth(tab, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         }
       }.layoutWeight(1).width('100%').constraintSize({ maxWidth: page.route === 'schedule' ? 1440 : 940 })
-    }.width(this.layout.widthFor(tabStack, page)).height('100%').clip(true)
-      .id(isActive ? 'page-' + page.route : 'page-bg-' + tabStack[0].route + '-' + page.route)
-      .margin({ right: this.layout.gap > 0 &&
-        page.key === tabStack[Math.max(0, tabStack.length - 2)].key ? this.layout.gap : 0 })
-      .border({ width: { left: page.key !== tabStack[0].key && this.layout.side > 0 && !this.layout.gap ? 0.5 : 0 },
+    }.width(this.paneWidth(tab, page)).height('100%').clip(true)
+      .id(this.activeTab === tab ? 'page-' + page.route : 'page-bg-' + tab + '-' + page.route)
+      .margin({ right: this.paneGap(tab, page) })
+      .border({ width: { left: page.route !== tab && this.layout.side > 0 && !this.layout.gap ? 0.5 : 0 },
         color: $r('app.color.line') })
-      .visibility(this.layout.widthFor(tabStack, page) > 0 ? Visibility.Visible : Visibility.None)
-      .backgroundColor(page.key === tabStack[0].key ? $r('app.color.canvas') : $r('app.color.surface'))
+      .visibility(this.paneWidth(tab, page) > 0 ? Visibility.Visible : Visibility.None)
+      .backgroundColor(page.route === tab ? $r('app.color.canvas') : $r('app.color.surface'))
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
@@ -1079,7 +1089,7 @@ struct Index {
           ForEach(this.mountedTabs, (tab: string) => {
             Row() {
               ForEach(this.stackForTab(tab), (page: Page) => {
-                this.pane(page, this.stackForTab(tab), this.activeTab === tab)
+                this.pane(page, tab)
               }, (page: Page) => page.key.toString())
             }.width('100%').height('100%')
               .visibility(this.activeTab === tab ? Visibility.Visible : Visibility.None)

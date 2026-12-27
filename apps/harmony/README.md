@@ -97,6 +97,8 @@ node scripts/preview.mjs privacy /tmp/vital-consent.jpg 360x780
 node scripts/preview.mjs policy /tmp/vital-policy.jpg 280x620 360x780 720x900 840x780 1200x800
 DARK=1 VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs policyFold /tmp/vital-policy-fold.jpg 720x900
 node scripts/preview.mjs support /tmp/vital-support.jpg 360x780 840x780 1200x800
+node scripts/preview.mjs taskDetail /tmp/vital-task.jpg 360x780 720x900 1200x800
+node scripts/preview.mjs todayDetail /tmp/vital-today-task.jpg 360x780 720x900
 node scripts/preview.mjs navigation /tmp/vital-nav.jpg 360x780 720x900 1200x800
 node scripts/preview.mjs quickFold /tmp/vital-quick-fold.jpg 720x900
 VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs today /tmp/vital-today-lg.jpg 280x620 720x900
@@ -111,6 +113,8 @@ DARK=1 node scripts/preview.mjs article /tmp/vital-reader.jpg 1024x768
 ```
 
 `app` 使用已编译的原入口。`navigation` 在隔离预览工程中依次点击收集、加号、详细编辑、进行中和紧急，输出五帧，包括进入编辑时及切换两组选项后的截图。`navigation` 读取测试副本的状态标记，验证编辑器已接收标题、状态和优先级。`quickFold` 在 720 vp 下模拟竖向折痕坐标。`VITAL_TEXT_SCALE` 在工程副本放大文字和行高，系统字号切换需要另行实测。除 `app` 外，所有预览都在临时副本注入示例数据并隔离实际业务请求。用 `resize` 在同一会话模拟 360 → 840 → 600 → 360 vp。预览只给第一个编辑器实例写入「未保存 · 改走山脊线」，检查四帧应始终看到该标题。窄窗右侧的空白是预览器保留的画布。此项覆盖窗口重排，物理铰链和系统进程重建须在真机单独测试。
+
+`taskDetail` 从待办列表、`todayDetail` 从今天页点击同一条示例任务。预览会核对任务标题，检查详情页返回按钮是否完整可见，点返回后确认回到原列表。每个尺寸输出列表、详情、返回三帧。
 
 `policy` 从首次提示打开政策全文，测量越过上下边界后的滚动偏移，并点击关闭。`policyFold` 在 720 vp 下加上竖向折痕。`support` 从登录页依次打开并关闭联系反馈、注销说明。三个场景只检查页面操作。预览器无法验证真机状态栏的图标和挖孔位置。实际设备的检查步骤见[验收清单](PARITY.md#尚需验收的场景)。
 

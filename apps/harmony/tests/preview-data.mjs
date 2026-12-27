@@ -113,6 +113,7 @@ export function seed(root, screen, textScale = 1) {
   const base = join(root, 'entry/src/main/ets')
   const routes = {
     support: ['today'], policy: ['today'], policyFold: ['today'], navigation: ['today'], quickFold: ['inbox'], autosave: ['todos', 'task'], conflict: ['todos', 'task'],
+    taskDetail: ['todos'], todayDetail: ['today'],
     fold: ['todos', 'task'], resize: ['todos', 'task'], quick: ['inbox'], weekly: ['reports'], reports: ['reports'], notes: ['todos', 'task'],
     energy: ['me', 'energy'], threads: ['me', 'threads'], memory: ['me', 'memory'], today: ['today'], todos: ['todos'], schedule: ['schedule'], me: ['me'], inbox: ['inbox'],
     article: ['inbox', 'article'], task: ['todos', 'task'], report: ['reports', 'report'],
@@ -231,6 +232,30 @@ export function seed(root, screen, textScale = 1) {
       '  aboutToAppear(): void { this.editing = true }\n  aboutToDisappear(): void {')
     assert.ok(edit.includes('aboutToAppear(): void { this.editing = true }'))
     writeFileSync(notes, edit)
+  }
+  if (screen === 'taskDetail' || screen === 'todayDetail') {
+    // Start with a mounted list. A pre-seeded editor misses stale pane widths
+    // after a push, and a loaded task alone can still be outside the window.
+    const controls = join(base, 'features/tasks/Controls.ets')
+    const rows = readFileSync(controls, 'utf8').replace('.constraintSize({ minHeight: 56 }).onClick(() => this.open',
+      ".id('preview-task-' + str(this.task, 'id'))$&")
+    assert.ok(rows.includes('preview-task-'))
+    writeFileSync(controls, rows)
+    const editor = join(base, 'features/tasks/Editor.ets')
+    const edited = readFileSync(editor, 'utf8').replace("label: '返回', tap: () => this.back() })", `$&
+        .id('preview-task-back')
+        .onVisibleAreaChange([0, 1], (visible: boolean, ratio: number) => {
+          if (visible && ratio > 0.99 && this.entityId === 'sample-0' && this.form.title === ${JSON.stringify(tasks[0].title)}) {
+            console.info('VITAL_SAMPLE:detail')
+          }
+        })`)
+    assert.ok(edited.includes('VITAL_SAMPLE:detail'))
+    writeFileSync(editor, edited)
+    page = page.replace('    this.seq = 2', `    this.seq = 2
+    setTimeout(() => { if (this.top().route === '${routes[screen][0]}') console.info('VITAL_SAMPLE:list') }, 1000)
+    setTimeout(() => { sendEventByKey('preview-task-sample-0', 10, '') }, 2300)
+    setTimeout(() => { sendEventByKey('preview-task-back', 10, '') }, 4300)
+    setTimeout(() => { if (this.top().route === '${routes[screen][0]}') console.info('VITAL_SAMPLE:back') }, 5000)`)
   }
   if (screen === 'navigation') {
     // Drive the same tabs, toolbar and sheet as a user. Only the isolated

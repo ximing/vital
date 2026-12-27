@@ -23,7 +23,8 @@ function fixture(scene, textScale = 1) {
     assert.doesNotMatch(entry, /device\.init\(|this\.restore\(/)
     assert.match(read('core/Api.ets'), /async request\([\s\S]+?return fixtures\[path\.split/)
     return { entry, privacy: read('features/Privacy.ets'), controls: read('design/Controls.ets'), login: read('features/Login.ets'),
-      tokens: read('design/Tokens.ts'), today: read('features/tasks/Today.ets'), editor: read('features/tasks/Editor.ets') }
+      tokens: read('design/Tokens.ts'), taskControls: read('features/tasks/Controls.ets'),
+      today: read('features/tasks/Today.ets'), editor: read('features/tasks/Editor.ets') }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -55,6 +56,17 @@ test('the sheet preview keeps the fold gap and simulated taps out of production'
   for (const path of ['pages/Index.ets', 'design/Controls.ets', 'design/Navigation.ets', 'features/tasks/Editor.ets']) {
     const view = readFileSync(new URL(path, production), 'utf8')
     assert.doesNotMatch(view, /sendEventByKey|preview-action-|preview-segment-|周日去取胶卷|VITAL_SAMPLE:/, path)
+  }
+})
+
+test('task previews tap a mounted row, check the visible editor and tap back', () => {
+  for (const [scene, tab] of [['taskDetail', 'todos'], ['todayDetail', 'today']]) {
+    const { entry, editor, taskControls } = fixture(scene)
+    assert.ok(entry.includes("this.display([new Page('" + tab + "', '', 1)])"))
+    assert.deepEqual(Array.from(entry.matchAll(/sendEventByKey\('([^']+)'/g), match => match[1]),
+      ['preview-task-sample-0', 'preview-task-back'])
+    assert.match(taskControls, /preview-task-[^\n]*onClick\(\(\) => this\.open/)
+    assert.match(editor, /preview-task-back[\s\S]*onVisibleAreaChange[\s\S]*sample-0[\s\S]*VITAL_SAMPLE:detail/)
   }
 })
 

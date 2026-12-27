@@ -12,9 +12,11 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const ide = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
 const binary = join(ide, 'sdk/default/openharmony/previewer/common/bin/Previewer')
 const [screen = 'app', output = 'preview.jpg', ...sizes] = process.argv.slice(2)
+const taskSteps = ['list', 'detail', 'back']
 const policySteps = ['gate', 'policy', 'end', 'closed']
 const flows = new Map([
   ['resize', ['outer', 'inner', 'split', 'outer-again']],
+  ['taskDetail', taskSteps], ['todayDetail', taskSteps],
   ['navigation', ['today', 'inbox', 'quick', 'edit', 'selection']],
   ['policy', policySteps], ['policyFold', policySteps],
   ['support', ['feedback', 'back', 'deletion', 'closed']]
