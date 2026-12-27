@@ -1,7 +1,7 @@
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { registerPushDeviceInputSchema } from '@vital/dto';
-import { harmonyAuthorization, harmonyMessage, harmonyResult } from '../../src/notifications/harmony-push.js';
+import { harmonyAccountOrder, harmonyAuthorization, harmonyMessage, harmonyResult } from '../../src/notifications/harmony-push.js';
 
 describe('HarmonyOS reminders', () => {
   it('keeps HarmonyOS devices distinct from Android and maps notification destinations', () => {
@@ -32,6 +32,13 @@ describe('HarmonyOS reminders', () => {
     });
     expect(verified.protectedHeader.kid).toBe('key');
     expect(verified.payload.exp).toBe(now + 3600);
+  });
+
+  it('tries another Huawei project only after the store project rejects the token', () => {
+    expect(harmonyAccountOrder('/store.json', '/test.json, /store.json')).toEqual(['/store.json', '/test.json']);
+    expect(harmonyAccountOrder(undefined, '/test.json')).toEqual([]);
+    expect(harmonyResult(200, { code: '80300007' }).invalidToken).toBe(true);
+    expect(harmonyResult(503, { code: '500' }).invalidToken).toBe(false);
   });
 
   it('rejects mismatched credentials before attempting to sign or send', async () => {

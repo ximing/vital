@@ -1,6 +1,7 @@
-# Optional HarmonyOS Push Kit V3 configuration.
+# HarmonyOS Push Kit V3 configuration.
 # Install alongside the production Compose file as docker-compose.override.yml.
-# The account JSON is supplied by the operator, outside the source checkout.
+# Both account JSON files are supplied by the operator, outside the source checkout.
+# The store project stays primary. The test file is only used after Huawei returns 80300007.
 x-harmony-push: &harmony-push
   type: bind
   source: ./secrets/vital-harmony-push.json
@@ -9,16 +10,27 @@ x-harmony-push: &harmony-push
   bind:
     create_host_path: false
 
+x-harmony-push-test: &harmony-push-test
+  type: bind
+  source: ./secrets/vital-harmony-push-test.json
+  target: /run/secrets/vital-harmony-push-test.json
+  read_only: true
+  bind:
+    create_host_path: false
+
 x-harmony-env: &harmony-env
   HARMONY_PUSH_ACCOUNT_FILE: /run/secrets/vital-harmony-push.json
   HARMONY_PUSH_PROJECT_ID: '101653523865158006'
+  HARMONY_PUSH_EXTRA_ACCOUNT_FILES: /run/secrets/vital-harmony-push-test.json
 
 services:
   server:
     environment: *harmony-env
     volumes:
       - *harmony-push
+      - *harmony-push-test
   worker:
     environment: *harmony-env
     volumes:
       - *harmony-push
+      - *harmony-push-test

@@ -16,6 +16,14 @@ export function harmonyPushConfigured(): boolean {
   return Boolean(config.HARMONY_PUSH_ACCOUNT_FILE);
 }
 
+// The store app and the Mate 80 test app belong to different Huawei projects.
+// A token from the other project comes back as 80300007, so the extra accounts are tried next.
+export function harmonyAccountOrder(primary: string | undefined, extra: string | undefined): string[] {
+  if (!primary) return [];
+  const more = (extra ?? '').split(',').map((item) => item.trim()).filter(Boolean);
+  return [primary, ...more.filter((file) => file !== primary)];
+}
+
 export function harmonyMessage(input: Message) {
   const { target, token, title, body } = input;
   const uri = target.kind === 'today' ? 'vital://today' : `vital://${target.kind}/${target.id}`;
@@ -63,25 +71,36 @@ export function harmonyResult(status: number, data: unknown): HuaweiSendResult {
   return { ok: false, invalidToken, permanent: invalidToken || code === '80100003', error: '鸿蒙推送失败 ' + label };
 }
 
+async function postHarmony(
+  file: string,
+  input: Message,
+  expectedProject: string | undefined,
+): Promise<HuaweiSendResult> {
+  const account: unknown = JSON.parse(await readFile(file, 'utf8'));
+  const { url, headers } = await harmonyAuthorization(account, Math.floor(Date.now() / 1000), expectedProject);
+  const { request } = await import('undici');
+  const res = await request(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(harmonyMessage(input)),
+    signal: AbortSignal.timeout(10_000),
+  });
+  return harmonyResult(res.statusCode, await res.body.json());
+}
+
 export async function sendHarmonyPush(input: Message): Promise<HuaweiSendResult> {
-  try {
-    const file = config.HARMONY_PUSH_ACCOUNT_FILE;
-    if (!file) throw new Error('missing configuration');
-    const account: unknown = JSON.parse(await readFile(file, 'utf8'));
-    const { url, headers } = await harmonyAuthorization(
-      account,
-      Math.floor(Date.now() / 1000),
-      config.HARMONY_PUSH_PROJECT_ID,
-    );
-    const { request } = await import('undici');
-    const res = await request(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(harmonyMessage(input)),
-      signal: AbortSignal.timeout(10_000),
-    });
-    return harmonyResult(res.statusCode, await res.body.json());
-  } catch {
-    return { ok: false, permanent: false, invalidToken: false, error: '请检查鸿蒙推送凭据与网络' };
+  const files = harmonyAccountOrder(config.HARMONY_PUSH_ACCOUNT_FILE, config.HARMONY_PUSH_EXTRA_ACCOUNT_FILES);
+  if (!files.length) return { ok: false, permanent: false, invalidToken: false, error: '请检查鸿蒙推送凭据与网络' };
+  let result: HuaweiSendResult = { ok: false, permanent: false, invalidToken: false, error: '请检查鸿蒙推送凭据与网络' };
+  for (let index = 0; index < files.length; index += 1) {
+    try {
+      result = await postHarmony(files[index], input, index === 0 ? config.HARMONY_PUSH_PROJECT_ID : undefined);
+    } catch {
+      return { ok: false, permanent: false, invalidToken: false, error: '请检查鸿蒙推送凭据与网络' };
+    }
+    // 80300007 means this project does not own the token, or the token is gone.
+    // Another project's account may still accept it. Any other failure stops here.
+    if (result.ok || !result.invalidToken) return result;
   }
+  return result;
 }
