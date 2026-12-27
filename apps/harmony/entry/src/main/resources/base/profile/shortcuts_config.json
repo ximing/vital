@@ -1,0 +1,64 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "vital_quick_task",
+      "label": "$string:shortcut_quick_task",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.vitalos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "shortCutKey": "quick"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "vital_capture",
+      "label": "$string:shortcut_capture",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.vitalos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "shortCutKey": "capture"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "vital_daily_report",
+      "label": "$string:shortcut_daily_report",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.vitalos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "shortCutKey": "report"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "vital_energy",
+      "label": "$string:shortcut_energy",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.vitalos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "shortCutKey": "energy"
+          }
+        }
+      ]
+    }
+  ]
+}

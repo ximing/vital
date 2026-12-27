@@ -47,10 +47,27 @@ export interface VShadowSpec {
   offsetY: number
 }
 
+export type VShadowKind = 'card' | 'subtle' | 'floating'
+
 export class VShadow {
   static readonly card: VShadowSpec = { radius: 14, color: '#0E142218', offsetX: 0, offsetY: 3 }
   static readonly subtle: VShadowSpec = { radius: 6, color: '#0A142218', offsetX: 0, offsetY: 1 }
   static readonly floating: VShadowSpec = { radius: 18, color: '#18142218', offsetX: 0, offsetY: 6 }
+
+  static readonly darkCard: VShadowSpec = { radius: 18, color: '#55000000', offsetX: 0, offsetY: 4 }
+  static readonly darkSubtle: VShadowSpec = { radius: 10, color: '#40000000', offsetX: 0, offsetY: 2 }
+  static readonly darkFloating: VShadowSpec = { radius: 24, color: '#70000000', offsetX: 0, offsetY: 8 }
+
+  static forTheme(kind: VShadowKind, dark: boolean): VShadowSpec {
+    if (dark) {
+      if (kind === 'subtle') return VShadow.darkSubtle
+      if (kind === 'floating') return VShadow.darkFloating
+      return VShadow.darkCard
+    }
+    if (kind === 'subtle') return VShadow.subtle
+    if (kind === 'floating') return VShadow.floating
+    return VShadow.card
+  }
 }
 
 // A row of n options must contain n non-overlapping touch targets and the actual

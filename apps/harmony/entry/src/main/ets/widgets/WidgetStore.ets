@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData'
 import { formBindingData, formProvider } from '@kit.FormKit'
 import { api } from '../core/Api'
 import { Obj, num, obj, rows, str } from '../core/Json'
+import { vLog } from '../core/Log'
 import { PRIVACY_VERSION } from '../core/Privacy'
 import { calendarDays, calendarPath, listPath, localStamp, todayIn } from '../features/tasks/Model'
 import {
@@ -25,7 +26,8 @@ function openStore(context: common.Context, name: string): preferences.Preferenc
   } catch {}
   try {
     return preferences.getPreferencesSync(context, { name: name })
-  } catch {
+  } catch (e) {
+    vLog.warn('WidgetStore', 'openStore failed for ' + name, e as Error)
     return undefined
   }
 }
@@ -127,7 +129,8 @@ export async function pushSnapshotToAllForms(context: common.Context, snapshot: 
   for (const id of ids) {
     try {
       await formProvider.updateForm(id, createCardBinding(snapshot, map[id]))
-    } catch {
+    } catch (e) {
+      vLog.warn('WidgetStore', 'updateForm failed', e as Error)
       // Form may have been removed while app was inactive; keep registry tidy on next lifecycle event.
     }
   }
@@ -149,17 +152,45 @@ async function ensureSession(context: common.Context): Promise<boolean> {
   }
 }
 
+async function hasActiveForms(context: common.Context, targetFormId: string): Promise<boolean> {
+  if (targetFormId) return true
+  const map = readFormDimensions(context)
+  if (Object.keys(map).length > 0) return true
+  try {
+    const running = await formProvider.getPublishedRunningFormInfos()
+    if (running.length > 0) {
+      let changed = false
+      for (const info of running) {
+        if (info.formId && !map[info.formId]) {
+          map[info.formId] = '2*4'
+          changed = true
+        }
+      }
+      if (changed) writeFormDimensions(context, map)
+      return true
+    }
+  } catch {}
+  return false
+}
+
 let syncing: boolean = false
 let queued: boolean = false
+let completing: number = 0
+let refreshVersion: number = 0
 
 export async function refreshWidgets(context: common.Context, targetFormId: string = ''): Promise<WidgetSnapshot> {
-  if (syncing) {
+  if (completing > 0 || syncing) {
     queued = true
     return readWidgetSnapshot(context)
   }
   syncing = true
   try {
+    if (!(await hasActiveForms(context, targetFormId))) {
+      return readWidgetSnapshot(context)
+    }
+    const version = ++refreshVersion
     const signedIn = await ensureSession(context)
+    if (completing > 0 || version !== refreshVersion) return readWidgetSnapshot(context)
     if (!signedIn) {
       const guest = emptyWidgetSnapshot(false)
       writeWidgetSnapshot(context, guest)
@@ -167,7 +198,7 @@ export async function refreshWidgets(context: common.Context, targetFormId: stri
       return guest
     }
     const zone = str(api.user, 'timezone', 'Asia/Shanghai') || 'Asia/Shanghai'
-    const firstWeekday = num(obj(api.user, 'preferences'), 'firstWeekday', 1)
+    const firstWeekday = num(api.user, 'weekStartsOn', num(obj(api.user, 'preferences'), 'firstWeekday', 1))
     const today = todayIn(zone)
     const monthDays = calendarDays(today, 'month', firstWeekday === 1 ? 1 : 0)
 
@@ -177,9 +208,18 @@ export async function refreshWidgets(context: common.Context, targetFormId: stri
       api.get('/habits').catch((): Obj => ({})),
       api.get(listPath('smart:done')).catch((): Obj => ({}))
     ])
+    if (completing > 0 || version !== refreshVersion) return readWidgetSnapshot(context)
 
     const todayTasks = rows(results[0], 'tasks')
-    const monthTasks = rows(results[1])
+    const monthTasks = rows(results[1], 'instances').map((inst: Obj): Obj => {
+      const mapped: Obj = {}
+      for (const k of Object.keys(inst)) mapped[k] = inst[k]
+      if (!mapped.id && mapped.taskId) mapped.id = mapped.taskId
+      if (!mapped.startAt && typeof mapped.occurrenceAt === 'string' && mapped.occurrenceAt) {
+        mapped.startAt = mapped.occurrenceAt
+      }
+      return mapped
+    })
     const habits = rows(results[2])
     const doneToday = rows(results[3]).filter((task: Obj) =>
       !task.habitId && task.status === 'done' && localStamp(str(task, 'completedAt'), zone).slice(0, 10) === today
@@ -192,14 +232,17 @@ export async function refreshWidgets(context: common.Context, targetFormId: stri
       const dims = readFormDimensions(context)
       try {
         await formProvider.updateForm(targetFormId, createCardBinding(snapshot, dims[targetFormId] || '2*4'))
-      } catch {}
+      } catch (e) {
+        vLog.warn('WidgetStore', 'target updateForm failed', e as Error)
+      }
     }
     return snapshot
-  } catch {
+  } catch (e) {
+    vLog.warn('WidgetStore', 'refreshWidgets failed', e as Error)
     return readWidgetSnapshot(context)
   } finally {
     syncing = false
-    if (queued) {
+    if (queued && completing === 0) {
       queued = false
       refreshWidgets(context).catch(() => {})
     }
@@ -208,11 +251,14 @@ export async function refreshWidgets(context: common.Context, targetFormId: stri
 
 export async function completeTaskFromWidget(context: common.Context, taskId: string): Promise<void> {
   if (!taskId || !widgetPrivacyAccepted(context)) return
+  completing++
+  refreshVersion++
   const before = readWidgetSnapshot(context)
   const optimistic = applyOptimisticComplete(before, taskId)
   writeWidgetSnapshot(context, optimistic)
   await pushSnapshotToAllForms(context, optimistic)
 
+  let completed = false
   try {
     const signedIn = await ensureSession(context)
     if (!signedIn) {
@@ -221,9 +267,19 @@ export async function completeTaskFromWidget(context: common.Context, taskId: st
       return
     }
     await api.post('/tasks/' + encodeURIComponent(taskId) + '/complete', {})
-    await refreshWidgets(context)
-  } catch {
+    completed = true
+  } catch (e) {
+    vLog.warn('WidgetStore', 'completeTaskFromWidget failed', e as Error)
     writeWidgetSnapshot(context, before)
     await pushSnapshotToAllForms(context, before)
+  } finally {
+    completing = Math.max(0, completing - 1)
+  }
+  if (completed && completing === 0) {
+    queued = false
+    await refreshWidgets(context)
+  } else if (completing === 0 && queued) {
+    queued = false
+    refreshWidgets(context).catch(() => {})
   }
 }

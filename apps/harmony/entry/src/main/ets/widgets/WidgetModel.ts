@@ -35,12 +35,26 @@ function calendarMonthDays(day: string, first: number): string[] {
   return result
 }
 
+function taskDueIso(task: Obj): string {
+  if (typeof task.dueAt === 'string' && task.dueAt) return task.dueAt
+  if (typeof task.endsAt === 'string' && task.endsAt) return task.endsAt
+  return ''
+}
+
+function taskStartIso(task: Obj): string {
+  if (typeof task.startAt === 'string' && task.startAt) return task.startAt
+  if (typeof task.occurrenceAt === 'string' && task.occurrenceAt) return task.occurrenceAt
+  return ''
+}
+
 function taskDueDay(task: Obj, zone: string): string {
-  return typeof task.dueAt === 'string' && task.dueAt ? localStamp(task.dueAt, zone).slice(0, 10) : ''
+  const iso = taskDueIso(task)
+  return iso ? localStamp(iso, zone).slice(0, 10) : ''
 }
 
 function taskStartDay(task: Obj, zone: string): string {
-  return typeof task.startAt === 'string' && task.startAt ? localStamp(task.startAt, zone).slice(0, 10) : ''
+  const iso = taskStartIso(task)
+  return iso ? localStamp(iso, zone).slice(0, 10) : ''
 }
 
 function isOverdue(task: Obj, today: string, zone: string): boolean {
@@ -149,15 +163,17 @@ export function weekdayHeaders(firstWeekday: number): string[] {
 }
 
 function taskStamp(task: Obj, zone: string): string {
-  const due = typeof task.dueAt === 'string' ? task.dueAt : ''
-  const start = typeof task.startAt === 'string' ? task.startAt : ''
+  const due = taskDueIso(task)
+  const start = taskStartIso(task)
   return localStamp(due || start, zone)
 }
 
 function taskTimeLabel(task: Obj, today: string, zone: string): string {
   const allDay = Boolean(task.isAllDay)
-  const due = typeof task.dueAt === 'string' ? localStamp(task.dueAt, zone) : ''
-  const start = typeof task.startAt === 'string' ? localStamp(task.startAt, zone) : ''
+  const dueIso = taskDueIso(task)
+  const startIso = taskStartIso(task)
+  const due = dueIso ? localStamp(dueIso, zone) : ''
+  const start = startIso ? localStamp(startIso, zone) : ''
   const primary = due || start
   if (!primary) return ''
   const day = primary.slice(0, 10)
@@ -180,7 +196,7 @@ function priorityValue(task: Obj): number {
 
 function toWidgetTask(task: Obj, today: string, zone: string): WidgetTaskItem {
   return {
-    id: String(task.id ?? ''),
+    id: String(task.id ?? task.taskId ?? ''),
     title: String(task.title ?? '').trim() || '未命名任务',
     time: taskTimeLabel(task, today, zone),
     priority: priorityValue(task),
@@ -208,8 +224,8 @@ function compareSchedule(a: WidgetTaskItem, b: WidgetTaskItem, rawMap: Map<strin
   if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1
   const ra = rawMap.get(a.id)
   const rb = rawMap.get(b.id)
-  const sa = ra ? localStamp(String(ra.startAt || ra.dueAt || ''), zone) : ''
-  const sb = rb ? localStamp(String(rb.startAt || rb.dueAt || ''), zone) : ''
+  const sa = ra ? localStamp(taskStartIso(ra) || taskDueIso(ra), zone) : ''
+  const sb = rb ? localStamp(taskStartIso(rb) || taskDueIso(rb), zone) : ''
   if (sa && sb && sa !== sb) return sa.localeCompare(sb)
   if (a.priority !== b.priority) return a.priority - b.priority
   return a.title.localeCompare(b.title)
@@ -217,10 +233,17 @@ function compareSchedule(a: WidgetTaskItem, b: WidgetTaskItem, rawMap: Map<strin
 
 function taskCoversDay(task: Obj, day: string, zone: string): boolean {
   if (task.deletedAt || task.status === 'canceled') return false
-  const start = typeof task.startAt === 'string' && task.startAt ? localStamp(task.startAt, zone).slice(0, 10) : ''
-  const due = typeof task.dueAt === 'string' && task.dueAt ? localStamp(task.dueAt, zone).slice(0, 10) : ''
+  const startIso = taskStartIso(task)
+  const dueIso = taskDueIso(task)
+  const startStamp = startIso ? localStamp(startIso, zone) : ''
+  const dueStamp = dueIso ? localStamp(dueIso, zone) : ''
+  const start = startStamp.slice(0, 10)
+  const due = dueStamp.slice(0, 10)
   if (!start && !due) return false
-  if (start && due) return start <= day && day <= due
+  if (start && due) {
+    if (day > start && day === due && dueStamp.endsWith('T00:00') && !task.dueAt) return false
+    return start <= day && day <= due
+  }
   return (due || start) === day
 }
 
@@ -230,10 +253,14 @@ export function buildCalendarCells(today: string, firstWeekday: number, monthTas
   const marked = new Set<string>()
   for (const task of monthTasks) {
     if (task.deletedAt || task.status === 'canceled' || task.status === 'done') continue
-    const start = typeof task.startAt === 'string' && task.startAt ? localStamp(task.startAt, zone).slice(0, 10) : ''
-    const due = typeof task.dueAt === 'string' && task.dueAt ? localStamp(task.dueAt, zone).slice(0, 10) : ''
-    if (due) marked.add(due)
+    const startIso = taskStartIso(task)
+    const dueIso = taskDueIso(task)
+    const startStamp = startIso ? localStamp(startIso, zone) : ''
+    const dueStamp = dueIso ? localStamp(dueIso, zone) : ''
+    const start = startStamp.slice(0, 10)
+    const due = dueStamp.slice(0, 10)
     if (start) marked.add(start)
+    if (due && !(start && due > start && dueStamp.endsWith('T00:00') && !task.dueAt)) marked.add(due)
   }
   const cells: WidgetCalendarCell[] = []
   for (const day of days) {
@@ -309,7 +336,7 @@ export function buildWidgetSnapshot(
   const scheduleItems: WidgetTaskItem[] = []
   const pool = monthTasks.length ? monthTasks.concat(todayTasks) : todayTasks
   for (const row of pool) {
-    const id = String(row.id ?? '')
+    const id = String(row.id ?? row.taskId ?? '')
     if (!id || scheduleSeen.has(id) || row.deletedAt || row.status === 'canceled' || row.status === 'done' || row.habitId) continue
     if (!taskCoversDay(row, today, zone)) continue
     scheduleSeen.add(id)

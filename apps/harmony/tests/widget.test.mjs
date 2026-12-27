@@ -122,3 +122,41 @@ test('form_config, module.json5, and ArkTS card pages satisfy HarmonyOS widget c
     assert.match(src, /@Entry\(/, form.src + ' must bind LocalStorage')
   }
 })
+
+test('WidgetStore keeps cross-process cache invalidation, skips idle refreshes and protects optimistic completions', () => {
+  const store = read('ets/widgets/WidgetStore.ets')
+  assert.match(store, /preferences\.removePreferencesFromCacheSync\(context,\s*\{\s*name:\s*name\s*\}\)/)
+  assert.match(store, /async function hasActiveForms\(/)
+  assert.match(store, /formProvider\.getPublishedRunningFormInfos\(\)/)
+  assert.match(store, /if \(!\(await hasActiveForms\(context, targetFormId\)\)\)/)
+  assert.match(store, /let completing: number = 0/)
+  assert.match(store, /if \(completing > 0 \|\| version !== refreshVersion\) return readWidgetSnapshot\(context\)/)
+  assert.match(store, /num\(api\.user,\s*'weekStartsOn',\s*num\(obj\(api\.user,\s*'preferences'\),\s*'firstWeekday',\s*1\)\)/)
+  assert.match(store, /rows\(results\[1\],\s*'instances'\)/)
+  assert.match(store, /vLog\.warn\(/)
+})
+
+test('calendar cells and widget snapshot support /tasks/calendar instances with occurrenceAt, endsAt and taskId', () => {
+  const zone = 'Asia/Shanghai'
+  const today = '2026-12-27'
+  const instances = [
+    { taskId: 'inst-1', title: '日程会议', status: 'todo', priority: 1, occurrenceAt: '2026-12-27T01:30:00.000Z', endsAt: '2026-12-27T02:30:00.000Z' },
+    { taskId: 'inst-2', title: '跨零点前夕', status: 'todo', priority: 2, occurrenceAt: '2026-12-30T16:30:00.000Z', endsAt: null },
+    { taskId: 'inst-3', title: '全天事件', status: 'todo', isAllDay: true, occurrenceAt: '2026-12-28T16:00:00.000Z', endsAt: '2026-12-29T16:00:00.000Z' },
+    { taskId: 'inst-4', title: '已完成实例', status: 'done', occurrenceAt: '2026-12-25T02:00:00.000Z', endsAt: null }
+  ]
+  const cells = buildCalendarCells(today, 0, instances, zone)
+  assert.equal(cells[0].day, '2026-11-29')
+  assert.ok(cells.find(c => c.day === '2026-12-27')?.hasTask)
+  assert.ok(cells.find(c => c.day === '2026-12-31')?.hasTask)
+  assert.ok(cells.find(c => c.day === '2026-12-29')?.hasTask)
+  // Exclusive midnight endsAt (2026-12-30 00:00 CST) should not pollute Dec 30.
+  assert.equal(cells.find(c => c.day === '2026-12-30')?.hasTask, false)
+  assert.equal(cells.find(c => c.day === '2026-12-25')?.hasTask, false)
+
+  const snap = buildWidgetSnapshot([], instances, [], zone, 0, 0, today)
+  assert.deepEqual(snap.weekdays, ['日', '一', '二', '三', '四', '五', '六'])
+  assert.equal(snap.schedule.length, 1)
+  assert.equal(snap.schedule[0].id, 'inst-1')
+  assert.equal(snap.schedule[0].title, '日程会议')
+})

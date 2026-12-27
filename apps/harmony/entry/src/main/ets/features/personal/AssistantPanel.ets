@@ -1,11 +1,12 @@
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
-import { VAction } from '../../design/Controls'
+import { VAction, VSegment } from '../../design/Controls'
+import { vToast, VSkeletonRows } from '../../design/Feedback'
 import { api } from '../../core/Api'
 import { Obj, rows, flag, str, num } from '../../core/Json'
 import { guard } from '../../core/Guard'
-import { allowLeave, Segment, ProposalText, Caption, Heading, SectionTitle, Feedback, RequestState, strings, stamp, confirmChange } from './Controls'
-import { RhythmProfile, executionNotice, memoryGenerated, proposalBody, proposalNotice, toggleScope } from './Models'
+import { allowLeave, ProposalText, Caption, Heading, SectionTitle, Feedback, RequestState, strings, stamp, confirmChange } from './Controls'
+import { RhythmProfile, executionNotice, formatDuration, memoryGenerated, proposalBody, proposalNotice, toggleScope } from './Models'
 import { AiNotice } from '../AiNotice'
 
 import { KINDS, SCOPES, LABELS } from './Copy'
@@ -24,72 +25,150 @@ function memoryInfo(item: Obj): string {
 @Component
 export struct AssistantPanel {
   @Prop paneWidth: number
-  @Prop entityId: string
+  @Prop @Watch('onRouteChange') entityId: string
   @Prop @Watch('load') revision: number
-  @Prop @Watch('load') memory: boolean
+  @Prop @Watch('onRouteChange') memory: boolean
   go: (route: string, id: string) => void = () => {}
   @State phase: RequestState = new RequestState()
-  @State items: Obj[] = []
+  @State memoryItems: Obj[] = []
+  @State private profileMemories: Obj[] = []
+  @State private generalMemories: Obj[] = []
+  @State proposals: Obj[] = []
   @State executions: Obj[] = []
   @State schedule: Obj[] = []
-  @State area: string = '提议'
+  @State private loadedActivity: boolean = false
+  @State areaIndex: number = 0
   @State editing: boolean = false
   @State keyId: string = ''
   @State kind: string = ''
   @State scopes: string[] = []
   @State content: string = ''
   @State private generatedOriginal: string = ''
+  @State private pendingActionId: string = ''
   @State refreshing: boolean = false
   private scroll: Scroller = new Scroller()
-
+  private guardedMemory: boolean = false
+  private guardedId: string = ''
   private original: string = ''
 
   private draftState(): string {
     return JSON.stringify([this.content, this.kind, this.scopes.join(',')])
   }
 
-  aboutToAppear(): void {
-    if (!this.memory && this.entityId === 'runs') this.area = '执行记录'
-    if (this.memory) {
-      guard.set('memory', this.entityId, () =>
-        allowLeave(this.getUIContext(), this.editing && this.original !== this.draftState(), this.phase.saving))
+  private isEditorDirty(): boolean {
+    return this.editing && this.original !== this.draftState()
+  }
+
+  private clearGuard(): void {
+    if (this.guardedMemory) {
+      guard.clear('memory', this.guardedId)
+      this.guardedMemory = false
+      this.guardedId = ''
     }
+  }
+
+  private syncGuard(): void {
+    this.clearGuard()
+    if (this.memory) {
+      this.guardedMemory = true
+      this.guardedId = this.entityId
+      guard.set('memory', this.guardedId, () =>
+        allowLeave(this.getUIContext(), this.isEditorDirty(), this.phase.saving))
+    }
+  }
+
+  aboutToAppear(): void {
+    this.areaIndex = !this.memory && this.entityId === 'runs' ? 1 : 0
+    this.syncGuard()
     this.load()
   }
 
   aboutToDisappear(): void {
-    if (this.memory) guard.clear('memory', this.entityId)
+    this.phase.dispose()
+    this.clearGuard()
+  }
+
+  private onRouteChange(): void {
+    this.syncGuard()
+    this.editing = false
+    this.keyId = ''
+    this.kind = ''
+    this.scopes = []
+    this.content = ''
+    this.generatedOriginal = ''
+    this.original = ''
+    this.pendingActionId = ''
+    this.loadedActivity = false
+    this.profileMemories = []
+    this.generalMemories = []
+    this.phase.clear()
+    this.phase.loadError = ''
+    this.phase.resetLoading()
+    if (!this.memory) this.areaIndex = this.entityId === 'runs' ? 1 : 0
+    this.scroll.scrollEdge(Edge.Top)
+    this.load()
+  }
+
+  private rebuildMemoryCaches(): void {
+    const profiles: Obj[] = []
+    const general: Obj[] = []
+    for (const item of this.memoryItems) {
+      if (strings(item, 'scope').includes('profile')) profiles.push(item)
+      else general.push(item)
+    }
+    this.profileMemories = profiles
+    this.generalMemories = general
   }
 
   private load(): void {
-    const area = this.area
-    const path = this.memory ? '/agent/memory' : area === '提议' ? '/agent/actions?days=7' :
-      area === '执行记录' ? '/agent/executions?days=7' : '/agent/schedule'
-    this.phase.load(() => Promise.all([api.get(path)]), (result: Obj[]) => {
-      if (this.memory) {
+    if (this.memory) {
+      this.phase.load(() => Promise.all([api.get('/agent/memory')]), (result: Obj[]) => {
         const order = Object.keys(KINDS)
-        this.items = rows(result[0]).sort((a: Obj, b: Obj) =>
+        this.memoryItems = rows(result[0]).sort((a: Obj, b: Obj) =>
           order.indexOf(str(a, 'kind')) - order.indexOf(str(b, 'kind')) ||
           str(b, 'updatedAt').localeCompare(str(a, 'updatedAt')))
-      } else if (area === '提议') {
-        this.items = rows(result[0]).sort((a: Obj, b: Obj) =>
-          Number(str(b, 'feedback') === 'pending') - Number(str(a, 'feedback') === 'pending'))
-      } else if (area === '执行记录') {
-        this.executions = rows(result[0])
-      } else {
-        this.schedule = rows(result[0])
-      }
-    }).finally(() => { this.refreshing = false })
+        this.rebuildMemoryCaches()
+      }).finally(() => { if (!this.phase.isDisposed()) this.refreshing = false })
+      return
+    }
+    this.phase.load(() => Promise.all([
+      api.get('/agent/actions?days=7'),
+      api.get('/agent/executions?days=7'),
+      api.get('/agent/schedule')
+    ]), (result: Obj[]) => {
+      this.proposals = rows(result[0]).sort((a: Obj, b: Obj) =>
+        Number(str(b, 'feedback') === 'pending') - Number(str(a, 'feedback') === 'pending'))
+      this.executions = rows(result[1])
+      this.schedule = rows(result[2])
+      this.loadedActivity = true
+    }).finally(() => { if (!this.phase.isDisposed()) this.refreshing = false })
   }
 
-  private memories(profile: boolean): Obj[] {
-    return this.items.filter((item: Obj) => strings(item, 'scope').includes('profile') === profile)
+  private areaLabels(): string[] {
+    if (!this.loadedActivity) return ['提议', '执行记录', '调度']
+    return [
+      '提议 ' + this.proposals.length,
+      '执行记录 ' + this.executions.length,
+      '调度 ' + this.schedule.length
+    ]
   }
 
   private remove(item: Obj, profile: boolean): void {
+    const id = str(item, 'id')
     const subject = profile ? '这条节奏画像' : '这条记忆'
     confirmChange(this.getUIContext(), '确定删除' + subject + '？', '删除', () => {
-      this.phase.save(async () => { await api.del('/agent/memory/' + str(item, 'id')) }, '已删除')
+      this.pendingActionId = id
+      this.phase.save(async () => { await api.del('/agent/memory/' + id) }, '')
+        .then(() => {
+          if (this.phase.isDisposed()) return
+          if (this.phase.error) {
+            vToast.error(this.phase.error)
+            this.phase.clear()
+          } else {
+            vToast.success(profile ? '已删除节奏画像' : '已删除记忆')
+          }
+        })
+        .finally(() => { if (!this.phase.isDisposed() && this.pendingActionId === id) this.pendingActionId = '' })
     })
   }
 
@@ -102,30 +181,60 @@ export struct AssistantPanel {
     this.generatedOriginal = memoryGenerated(item) ? this.content : ''
     this.original = this.draftState()
     this.editing = true
-    this.scroll.scrollEdge(Edge.Top)
   }
 
   private save(): void {
+    const isEdit = !!this.keyId
     this.phase.save(async () => {
       if (!this.content.trim()) throw new Error('请输入记忆内容')
       const data: Obj = { kind: this.kind, scope: this.scopes, content: this.content.trim() }
       if (this.keyId) await api.patch('/agent/memory/' + this.keyId, data)
       else await api.post('/agent/memory', data)
       this.editing = false
+    }, '').then(() => {
+      if (this.phase.isDisposed()) return
+      if (this.phase.error) {
+        vToast.error(this.phase.error)
+      } else {
+        vToast.success(isEdit ? '记忆已更新' : '已保存记忆')
+      }
     })
   }
 
   private run(capability: string): void {
+    this.pendingActionId = capability
     this.phase.save(async () => {
       const res = await api.post(capability === 'outcome.cluster' ? '/agent/cluster' : '/agent/memory/distill')
       if (str(res, 'status') !== 'queued') throw new Error('任务未排队，请检查 AI 模型配置')
-    }, '已加入队列，可在执行记录中查看进度')
+    }, '')
+      .then(() => {
+        if (this.phase.isDisposed()) return
+        if (this.phase.error) {
+          vToast.error(this.phase.error)
+          this.phase.clear()
+        } else {
+          vToast.success('已加入队列，可在执行记录中查看进度')
+        }
+      })
+      .finally(() => { if (!this.phase.isDisposed() && this.pendingActionId === capability) this.pendingActionId = '' })
   }
 
   private decide(item: Obj, state: string): void {
+    const id = str(item, 'id')
+    this.pendingActionId = id
     this.phase.save(async () => {
-      await api.post('/agent/actions/' + str(item, 'id') + '/feedback', { feedback: state })
-    }, labelOf(state))
+      await api.post('/agent/actions/' + id + '/feedback', { feedback: state })
+    }, '')
+      .then(() => {
+        if (this.phase.isDisposed()) return
+        if (this.phase.error) {
+          vToast.error(this.phase.error)
+          this.phase.clear()
+        } else {
+          vToast.success(state === 'accepted' ? '已采纳提议' : labelOf(state))
+        }
+      })
+      .finally(() => { if (!this.phase.isDisposed() && this.pendingActionId === id) this.pendingActionId = '' })
   }
 
   private openTarget(row: Obj): void {
@@ -140,7 +249,7 @@ export struct AssistantPanel {
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(Object.keys(KINDS), (key: string) => {
         VAction({ label: KINDS[key], tap: () => { this.kind = key }, mode: 'choice', active: this.kind === key })
-      })
+      }, (key: string) => key)
     }
     if (this.generatedOriginal && this.generatedOriginal === this.content) {
       AiNotice()
@@ -156,36 +265,51 @@ export struct AssistantPanel {
           tap: () => { this.scopes = toggleScope(this.scopes, key) },
           mode: 'choice', active: this.scopes.includes(key)
         })
-      })
+      }, (key: string) => key)
     }
     Row() {
       Blank()
-      VAction({ mode: 'plain', label: '取消', tap: () => { this.editing = false; this.phase.clear() } })
-      VAction({ label: '保存', tap: () => this.save(), mode: 'primary' })
+      VAction({ mode: 'plain', label: '取消', disabled: this.phase.saving, tap: () => { this.editing = false; this.phase.clear() } })
+      VAction({ label: '保存', disabled: this.phase.saving, tap: () => this.save(), mode: 'primary' })
     }.width('100%')
+  }
+
+  @Builder
+  EditorSheet() {
+    Column() {
+      Feedback({ phase: this.phase, retry: () => this.load() })
+      Scroll() {
+        Column({ space: VSpace.md }) {
+          this.Editor()
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: VSpace.lg, right: VSpace.lg, top: VSpace.sm, bottom: VSpace.xxl })
+      }.layoutWeight(1).width('100%').align(Alignment.Top)
+        .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+        .edgeEffect(VScroll.edge, VScroll.nested)
+    }.width('100%').height('100%')
   }
 
   @Builder
   Memories() {
     SectionTitle({ label: '节奏画像', icon: $r('sys.symbol.waveform') })
-    if (!this.memories(true).length && !this.phase.loading && !this.phase.loadError) {
+    if (!this.profileMemories.length && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '助手会从近期活动中总结你的工作节奏。持续记录约两周后再来看看。' })
     }
-    ForEach(this.memories(true), (item: Obj) => {
+    ForEach(this.profileMemories, (item: Obj) => {
       this.ProfileCard(item, new RhythmProfile(str(item, 'content')))
-    })
+    }, (item: Obj) => str(item, 'id') + ':' + str(item, 'updatedAt'))
     Divider().color($r('app.color.line'))
     Row() {
       Column() {
         SectionTitle({ label: '记忆', icon: $r('sys.symbol.bookmark') })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      VAction({ mode: 'plain', label: '提炼记忆', tap: () => this.run('memory.distill') })
-      VAction({ label: '新建记忆', tap: () => this.edit({}) })
+      VAction({ mode: 'plain', label: '提炼记忆', disabled: this.phase.saving, tap: () => this.run('memory.distill') })
+      VAction({ label: '新建记忆', disabled: this.phase.saving, tap: () => this.edit({}) })
     }.width('100%')
-    if (this.memories(false).length === 0 && !this.phase.loading && !this.phase.loadError) {
+    if (this.generalMemories.length === 0 && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '添加一条偏好或纠正，让助手了解你的习惯。' })
     }
-    ForEach(this.memories(false), (item: Obj) => {
+    ForEach(this.generalMemories, (item: Obj) => {
       Column({ space: VSpace.sm }) {
         Caption({ label: KINDS[str(item, 'kind')] + ' · ' + memoryInfo(item) })
         if (memoryGenerated(item)) {
@@ -194,12 +318,13 @@ export struct AssistantPanel {
         Text(str(item, 'content')).fontColor($r('app.color.ink')).fontSize(VType.body).lineHeight('23fp').wordBreak(WordBreak.BREAK_WORD)
         Row() {
           Blank()
-          VAction({ mode: 'plain', label: '编辑', tap: () => this.edit(item) })
-          VAction({ mode: 'plain', label: '删除', tap: () => this.remove(item, false), danger: true })
+          VAction({ mode: 'plain', label: '编辑', disabled: this.phase.saving, tap: () => this.edit(item) })
+          VAction({ mode: 'plain', label: '删除', disabled: this.pendingActionId === str(item, 'id') || this.phase.saving,
+            tap: () => this.remove(item, false), danger: true })
         }.width('100%')
         Divider().color($r('app.color.line'))
       }.width('100%').alignItems(HorizontalAlign.Start)
-    })
+    }, (item: Obj) => str(item, 'id') + ':' + str(item, 'updatedAt'))
   }
 
   @Builder
@@ -213,7 +338,8 @@ export struct AssistantPanel {
       Row({ space: 6 }) {
         Text('样本 ' + num(item, 'sourceCount') + ' 条 · 更新于 ' + stamp(str(item, 'updatedAt')))
           .layoutWeight(1).fontSize(VType.control).fontColor($r('app.color.muted'))
-        VAction({ mode: 'plain', label: '删除', tap: () => this.remove(item, true), danger: true })
+        VAction({ mode: 'plain', label: '删除', disabled: this.pendingActionId === str(item, 'id') || this.phase.saving,
+          tap: () => this.remove(item, true), danger: true })
       }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md).borderRadius(VRadius.field)
       .backgroundColor($r('app.color.secondarySurface'))
@@ -221,10 +347,10 @@ export struct AssistantPanel {
 
   @Builder
   Proposals() {
-    if (!this.items.length && !this.phase.loading && !this.phase.loadError) {
+    if (!this.proposals.length && !this.phase.loading && !this.phase.loadError) {
       Caption({ label: '近 7 天没有提议。' })
     }
-    ForEach(this.items, (item: Obj) => {
+    ForEach(this.proposals, (item: Obj) => {
       Column({ space: VSpace.sm }) {
         Row({ space: VSpace.sm }) {
           Text(labelOf(str(item, 'actionType'))).fontColor($r('app.color.muted')).fontSize(VType.control).layoutWeight(1)
@@ -251,15 +377,19 @@ export struct AssistantPanel {
         if (str(item, 'feedback') === 'pending') {
           Row({ space: VSpace.xs }) {
             Blank()
-            VAction({ mode: 'plain', label: '忽略', tap: () => this.decide(item, 'dismissed') })
-            VAction({ label: '采纳', tap: () => this.decide(item, 'accepted') })
+            VAction({ mode: 'plain', label: '忽略',
+              disabled: this.pendingActionId === str(item, 'id') || this.phase.saving,
+              tap: () => this.decide(item, 'dismissed') })
+            VAction({ label: '采纳',
+              disabled: this.pendingActionId === str(item, 'id') || this.phase.saving,
+              tap: () => this.decide(item, 'accepted') })
           }.width('100%')
         } else {
           Caption({ label: labelOf(str(item, 'feedback')) })
         }
         Divider().color($r('app.color.line'))
       }.width('100%').alignItems(HorizontalAlign.Start)
-    })
+    }, (item: Obj) => str(item, 'id') + ':' + str(item, 'feedback'))
   }
 
   @Builder
@@ -286,11 +416,11 @@ export struct AssistantPanel {
         }
         Caption({ label: str(item, 'resultSummary') || str(item, 'reason') || '暂无结果摘要' })
         Caption({
-          label: stamp(str(item, 'createdAt')) + '  ' + (typeof item['durationMs'] === 'number' ? num(item, 'durationMs') + ' ms' : '')
+          label: [stamp(str(item, 'createdAt')), formatDuration(item['durationMs'])].filter((s: string) => !!s).join('  ·  ')
         })
         Divider().color($r('app.color.line'))
       }.width('100%').alignItems(HorizontalAlign.Start)
-    })
+    }, (item: Obj, i: number) => (str(item, 'id') || ('run-' + i)) + ':' + str(item, 'status'))
   }
 
   @Builder
@@ -311,15 +441,30 @@ export struct AssistantPanel {
           Caption({ label: '冷却至 ' + stamp(str(item, 'cooldownUntil')) })
         }
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-          VAction({ label: '立即执行', tap: () => this.run(str(item, 'capability')) })
+          VAction({ label: '立即执行',
+            disabled: this.pendingActionId === str(item, 'capability') || this.phase.saving,
+            tap: () => this.run(str(item, 'capability')) })
           if (str(item, 'status') !== 'idle') {
             VAction({
               label: '取消待处理',
+              disabled: this.pendingActionId === str(item, 'capability') || this.phase.saving,
               tap: () => {
+                const cap = str(item, 'capability')
                 confirmChange(this.getUIContext(), '取消这项待处理调度？', '确认', () => {
+                  this.pendingActionId = cap
                   this.phase.save(async () => {
-                    await api.post('/agent/schedule/' + str(item, 'capability') + '/cancel')
-                  }, '已取消待处理调度')
+                    await api.post('/agent/schedule/' + cap + '/cancel')
+                  }, '').then(() => {
+                    if (this.phase.isDisposed()) return
+                    if (this.phase.error) {
+                      vToast.error(this.phase.error)
+                      this.phase.clear()
+                    } else {
+                      vToast.success('已取消待处理调度')
+                    }
+                  }).finally(() => {
+                    if (!this.phase.isDisposed() && this.pendingActionId === cap) this.pendingActionId = ''
+                  })
                 })
               },
               mode: 'plain',
@@ -329,48 +474,73 @@ export struct AssistantPanel {
         }
         Divider().color($r('app.color.line'))
       }.width('100%').alignItems(HorizontalAlign.Start)
-    })
+    }, (item: Obj) => str(item, 'capability') + ':' + str(item, 'status') + ':' + num(item, 'pendingCount'))
   }
 
   build() {
     Column() {
       if (!this.memory) {
         Column() {
-          Segment({ labels: ['提议', '执行记录', '调度'], selected: this.area, choose: (area: string) => {
-            this.area = area
-            this.phase.clear()
-            this.phase.loadError = ''
-            this.phase.resetLoading()
-            this.scroll.scrollEdge(Edge.Top)
-            this.load()
-          } })
+          VSegment({
+            labels: this.areaLabels(),
+            selected: this.areaIndex,
+            select: (index: number) => {
+              this.areaIndex = index
+              this.phase.clear()
+              this.scroll.scrollEdge(Edge.Top)
+              if (!this.loadedActivity && !this.phase.loading) this.load()
+            }
+          })
         }.width('100%').constraintSize({ maxWidth: 760 }).padding({ top: VSpace.sm, left: VSpace.lg, right: VSpace.lg })
-          .enabled(!this.phase.saving)
       }
       Feedback({ phase: this.phase, retry: () => this.load() })
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroll) {
           Column({ space: VSpace.md }) {
-            if (this.memory) {
-              if (this.editing) {
-                this.Editor()
-              } else {
-                this.Memories()
-              }
+            if (this.phase.loading && (this.memory ? !this.memoryItems.length : !this.loadedActivity)) {
+              VSkeletonRows({ count: 4 })
+            } else if (this.memory) {
+              this.Memories()
             } else {
-              if (this.area === '提议') {
+              if (this.areaIndex === 0) {
                 this.Proposals()
-              } else if (this.area === '执行记录') {
+              } else if (this.areaIndex === 1) {
                 this.Runs()
               } else {
                 this.Schedules()
               }
             }
           }.padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).width('100%').constraintSize({ maxWidth: 760 })
-            .alignItems(HorizontalAlign.Start).enabled(!this.phase.saving)
+            .alignItems(HorizontalAlign.Start)
         }.height('100%').width('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
       }.layoutWeight(1).width('100%').pullToRefresh(!this.editing && !this.phase.saving)
         .onRefreshing(() => this.load())
     }.width('100%').height('100%')
+      .bindSheet($$this.editing, this.EditorSheet(), {
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        dragBar: true,
+        showClose: false,
+        backgroundColor: $r('app.color.elevated'),
+        keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
+        onWillDismiss: (action: DismissSheetAction) => {
+          if (this.phase.saving) return
+          if (this.isEditorDirty()) {
+            allowLeave(this.getUIContext(), true, false).then((ok: boolean) => {
+              if (ok && !this.phase.isDisposed()) {
+                this.editing = false
+                this.phase.clear()
+                action.dismiss()
+              }
+            })
+            return
+          }
+          this.editing = false
+          this.phase.clear()
+          action.dismiss()
+        },
+        onDisappear: () => {
+          this.editing = false
+        }
+      })
   }
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
-import { VSize, VType, VRadius, VSegmentMetrics, VEventText } from '../entry/src/main/ets/design/Tokens.ts'
+import { VSize, VType, VRadius, VShadow, VSegmentMetrics, VEventText } from '../entry/src/main/ets/design/Tokens.ts'
 
 const root = new URL('../entry/src/main/', import.meta.url)
 const read = path => readFileSync(new URL(path, root), 'utf8')
@@ -151,4 +151,51 @@ test('pages and lists share spring feedback and fitting nested strips yield gest
     const strips = count(/scrollable\(ScrollDirection\.Horizontal\)/g)
     assert.ok(count(/\.edgeEffect\(VScroll\.edge, VScroll\.nested\)/g) >= strips, file)
   }
+})
+
+test('VShadow.forTheme adapts elevation shadows for light and dark modes and Feedback defines toast and skeleton primitives', () => {
+  assert.deepEqual(VShadow.forTheme('card', false), VShadow.card)
+  assert.deepEqual(VShadow.forTheme('subtle', false), VShadow.subtle)
+  assert.deepEqual(VShadow.forTheme('floating', false), VShadow.floating)
+
+  const darkCard = VShadow.forTheme('card', true)
+  const darkSubtle = VShadow.forTheme('subtle', true)
+  const darkFloating = VShadow.forTheme('floating', true)
+  assert.equal(darkCard.color, '#55000000')
+  assert.equal(darkFloating.color, '#70000000')
+  assert.ok(darkCard.radius > VShadow.card.radius)
+  assert.ok(darkFloating.radius > VShadow.floating.radius)
+  assert.ok(darkSubtle.radius > VShadow.subtle.radius)
+
+  const feedback = read('ets/design/Feedback.ets')
+  assert.match(feedback, /export const vToast = new VToastController\(\)/)
+  assert.match(feedback, /export struct VToastHost/)
+  assert.match(feedback, /export struct VSkeletonRows/)
+  assert.match(feedback, /pending\(/)
+  assert.match(feedback, /success\(/)
+  assert.match(feedback, /error\(/)
+  assert.match(feedback, /replace\(/)
+  assert.match(feedback, /actionLabel/)
+  assert.match(feedback, /\$r\('app\.color\.mutedSurface'\)/)
+  assert.doesNotMatch(feedback, /^\s*(?:Scroll|List)\(/gm)
+  assert.doesNotMatch(feedback, /ButtonType\.Capsule/)
+})
+
+test('VCalendarSheet provides a reusable visual month picker following design tokens and scrolling rules', () => {
+  const sheet = read('ets/design/CalendarSheet.ets')
+  assert.match(sheet, /export struct VCalendarSheet/)
+  assert.match(sheet, /@Prop(?:\s+@Watch\([^)]+\))?\s+selected: string = ''/)
+  assert.match(sheet, /@Prop weekStartsOn: number = 1/)
+  assert.match(sheet, /@Prop maxDate: string = ''/)
+  assert.match(sheet, /@Prop title: string = '选择日期'/)
+  assert.match(sheet, /pick: \(ymd: string\) => void/)
+  assert.match(sheet, /close: \(\) => void/)
+  assert.match(sheet, /label: '今天'/)
+  assert.match(sheet, /label: '明天'/)
+  assert.match(sheet, /label: '下周一'/)
+  assert.match(sheet, /yearMonthPanel\(/)
+  assert.match(sheet, /VAction\(/)
+  assert.match(sheet, /VIconButton\(/)
+  assert.match(sheet, /\.edgeEffect\(VScroll\.edge, VScroll\.nested\)/)
+  assert.doesNotMatch(sheet, /ButtonType\.Capsule/)
 })

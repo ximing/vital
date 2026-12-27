@@ -2,11 +2,15 @@ import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize, VEventText, VShadow } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment, VSectionHeader } from '../../design/Controls'
 import { VAvatar } from '../../design/Rows'
+import { VCalendarSheet } from '../../design/CalendarSheet'
 import { api, ApiError } from '../../core/Api'
+import { CoalescedRunner, createCoalescedRunner } from '../../core/Coalesce'
 import { guard } from '../../core/Guard'
+import { HoverState, emptyHover } from '../../core/NativeBridge'
+import { taskWrites } from '../../core/TaskWrites'
 import { Obj, flag, num, rows, str } from '../../core/Json'
 import {
-  Block, dragDay, dragMinutes, dragSpan, firstColumn, monthPreview, monthRows, place, PREVIEW_GAP, PREVIEW_HEIGHT, quarterAt,
+  applyOptimisticInstance, Block, dragDay, dragMinutes, dragSpan, firstColumn, groupBlocksByDay, monthPreview, monthRows, place, PREVIEW_GAP, PREVIEW_HEIGHT, quarterAt,
   visibleDays, weekdayShift, WEEK_GAP
 } from './Calendar'
 import { DateField, markTask } from './Controls'
@@ -27,6 +31,8 @@ export struct Schedule {
   @Prop @Watch('clearDrag') paneWidth: number
   @Prop entityId: string
   @Prop showProfile: boolean = false
+  @StorageProp('vital_foreground') @Watch('onForegroundChange') appForeground: boolean = true
+  @StorageProp('vital.hover') private hover: HoverState = emptyHover()
   go: (route: string, id: string) => void = () => {}
   onDraftContext: (list: string, day: string) => void = () => {}
   @State private view: string = 'week'
@@ -40,6 +46,10 @@ export struct Schedule {
   @State private loading: boolean = false
   @State private error: string = ''
   @State private draft: boolean = false
+  @State private createSheetOpen: boolean = false
+  @State private daySheetOpen: boolean = false
+  @State private daySheetDate: string = ''
+  @State private datePickerOpen: boolean = false
   @State private editing: string = ''
   @State private title: string = ''
   @State private start: string = ''
@@ -51,6 +61,9 @@ export struct Schedule {
   @State private dx: number = 0
   @State private dy: number = 0
   @State private edge: string = ''
+  @State private dragPreviewText: string = ''
+  @State private dragBubbleX: number = 0
+  @State private dragBubbleY: number = 0
   @State private drawing: string = ''
   @State private range: number[] = [0, 15]
   @State private scrollX: number = 0
@@ -59,6 +72,8 @@ export struct Schedule {
   @State private dayFrom: string = ''
   @State private dayTo: string = ''
   @State private draggingDay: string = ''
+  private rawInstances: Obj[] = []
+  private visible: boolean = true
   private source: Obj = {}
   private original: string[] = []
   private proposed: string[] = []
@@ -67,6 +82,11 @@ export struct Schedule {
   private dayDelta: number = 0
   private timeDelta: number = 0
   private closed: boolean = false
+  private pendingRefresh: boolean = false
+  private blocksByDay: Map<string, Block[]> = new Map<string, Block[]>()
+  private allDayByDay: Map<string, Block[]> = new Map<string, Block[]>()
+  private timedByDay: Map<string, Block[]> = new Map<string, Block[]>()
+  private previewByDay: Map<string, Block[]> = new Map<string, Block[]>()
   private timer: number = -1
   private reposition: number = -1
   private columns: Scroller = new Scroller()
@@ -75,37 +95,143 @@ export struct Schedule {
   private anchor: number = 0
   private generation: number = 0
   private scroller: Scroller = new Scroller()
+  private refreshRunner: CoalescedRunner = createCoalescedRunner()
+  private unsubWrites: () => void = () => {}
 
   aboutToAppear(): void {
     this.closed = false
-    this.timer = setInterval(() => this.clock(), 60000)
+    this.visible = true
+    this.startClock()
     this.cursor = todayIn(str(api.user, 'timezone', 'UTC'))
     guard.set('schedule', this.entityId, () => this.checkLeave())
+    this.unsubWrites = taskWrites.subscribe(() => {
+      if (!this.closed) this.applyWriteOverlay()
+    })
     this.refresh()
   }
 
   aboutToDisappear(): void {
     this.closed = true
-    clearInterval(this.timer)
+    this.visible = false
+    this.stopClock()
     clearTimeout(this.reposition)
     this.generation++
+    this.unsubWrites()
+    this.unsubWrites = () => {}
     guard.clear('schedule', this.entityId)
+  }
+
+  private onForegroundChange(): void {
+    if (this.closed) return
+    if (this.appForeground && this.visible) {
+      this.clock()
+      this.startClock()
+    } else {
+      this.stopClock()
+    }
+  }
+
+  private startClock(): void {
+    if (this.closed || !this.visible || !this.appForeground || this.timer >= 0) return
+    this.timer = setInterval(() => this.clock(), 60000)
+  }
+
+  private stopClock(): void {
+    if (this.timer >= 0) {
+      clearInterval(this.timer)
+      this.timer = -1
+    }
+  }
+
+  private isDragging(): boolean {
+    return Boolean(this.dragKey || this.drawing || this.dayFrom)
+  }
+
+  private setBlocks(blocks: Block[]): void {
+    const byDay = groupBlocksByDay(blocks)
+    const allDay = new Map<string, Block[]>()
+    const timed = new Map<string, Block[]>()
+    const preview = new Map<string, Block[]>()
+    byDay.forEach((items: Block[], day: string) => {
+      const ad: Block[] = []
+      const tm: Block[] = []
+      for (const item of items) {
+        if (flag(item.row, 'isAllDay')) ad.push(item)
+        else tm.push(item)
+      }
+      if (ad.length) allDay.set(day, ad)
+      if (tm.length) timed.set(day, tm)
+      preview.set(day, monthPreview(items))
+    })
+    this.blocksByDay = byDay
+    this.allDayByDay = allDay
+    this.timedByDay = timed
+    this.previewByDay = preview
+    this.blocks = blocks
   }
 
   private async checkLeave(): Promise<boolean> {
     if (this.busy) return false
-    if (!this.draft) return true
+    if (!this.draft && (!this.createSheetOpen || !this.title.trim())) return true
     return new Promise<boolean>((resolve) => {
       this.getUIContext().showAlertDialog({
         title: '放弃日程草稿？', message: this.title || '尚未保存日程时间。',
         primaryButton: { value: '继续编辑', action: () => resolve(false) },
-        secondaryButton: { value: '放弃', action: () => resolve(true) }, cancel: () => resolve(false)
+        secondaryButton: { value: '放弃', action: () => {
+          this.createSheetOpen = false
+          this.draft = false
+          resolve(true)
+        } }, cancel: () => resolve(false)
       })
     })
   }
 
-  private async refresh(): Promise<void> {
+  private overlayInstances(instances: Obj[]): Obj[] {
+    const out: Obj[] = []
+    for (const inst of instances) {
+      const id = str(inst, 'taskId')
+      if (!id) {
+        out.push(inst)
+        continue
+      }
+      const probe: Obj = {}
+      probe['id'] = id
+      probe['title'] = str(inst, 'title')
+      probe['status'] = str(inst, 'status')
+      probe['deletedAt'] = inst['deletedAt'] ?? null
+      const overlaid = taskWrites.overlay(probe)
+      if (str(overlaid, 'deletedAt') || str(overlaid, 'status') === 'canceled') continue
+      if (str(overlaid, 'title') !== str(inst, 'title') || str(overlaid, 'status') !== str(inst, 'status')) {
+        const copy: Obj = {}
+        for (const key of Object.keys(inst)) copy[key] = inst[key]
+        copy['title'] = str(overlaid, 'title')
+        copy['status'] = str(overlaid, 'status')
+        out.push(copy)
+      } else {
+        out.push(inst)
+      }
+    }
+    return out
+  }
+
+  private applyWriteOverlay(): void {
+    if (!this.days.length) return
+    const placed = place(this.overlayInstances(this.rawInstances), this.days, (iso: string) => localStamp(iso, this.zone))
+    this.setBlocks(placed)
+    if (this.view === 'month') this.monthPitches = monthRows(this.days, placed)
+  }
+
+  private refresh(): Promise<void> {
+    return this.refreshRunner(() => this.runRefresh())
+  }
+
+  private async runRefresh(): Promise<void> {
     if (!this.cursor || this.closed) return
+    if (this.isDragging()) {
+      this.pendingRefresh = true
+      return
+    }
+    this.pendingRefresh = false
     this.onDraftContext('smart:inbox', this.cursor)
     const token = ++this.generation
     if (!this.draft) this.zone = str(api.user, 'timezone', 'UTC')
@@ -114,15 +240,16 @@ export struct Schedule {
     const days = calendarDays(this.cursor, this.view, this.first)
     if (days.join() !== this.days.join()) {
       this.days = days
-      this.blocks = []
+      this.setBlocks([])
       if (this.view === 'month') this.monthPitches = monthRows(days, [])
     }
     this.loading = true
     try {
       const result = await api.get(calendarPath(days, this.zone))
       if (token !== this.generation) return
-      this.blocks = place(rows(result, 'instances'), days, (iso: string) => localStamp(iso, this.zone))
-      if (this.view === 'month') this.monthPitches = monthRows(days, this.blocks)
+      const instances = rows(result, 'instances')
+      this.rawInstances = instances
+      this.applyWriteOverlay()
       if (!this.draft) this.error = ''
     } catch (err) {
       if (token === this.generation) this.error = (err as Error).message
@@ -131,12 +258,8 @@ export struct Schedule {
     }
   }
 
-  private open(day: string, view: string): void {
+  private repositionView(view: string): void {
     clearTimeout(this.reposition)
-    this.clearDrag()
-    this.cursor = day
-    this.view = view
-    this.refresh()
     if (view === 'month') {
       this.reposition = setTimeout(() => {
         if (!this.closed && !this.draft && this.view === 'month') this.revealMonth()
@@ -152,14 +275,35 @@ export struct Schedule {
     }, 32)
   }
 
+  private open(day: string, view: string): void {
+    clearTimeout(this.reposition)
+    this.resetDrag(false)
+    this.cursor = day
+    this.view = view
+    this.refresh()
+    this.repositionView(view)
+  }
+
   private clock(): void {
     const wall = localStamp(new Date().toISOString(), this.zone)
-    this.today = wall.slice(0, 10)
+    const nextToday = wall.slice(0, 10)
+    const prevToday = this.today
+    this.today = nextToday
     this.nowMinute = toMinute(wall)
+    if (prevToday && nextToday !== prevToday) {
+      if (this.cursor === prevToday) this.cursor = nextToday
+      this.refresh()
+    }
   }
 
   private allDayItems(day: string): Block[] {
-    return this.cells(day).filter((item: Block) => flag(item.row, 'isAllDay'))
+    if (!this.blocks.length) return []
+    return this.allDayByDay.get(day) ?? []
+  }
+
+  private dayPreview(day: string): Block[] {
+    if (!this.blocks.length) return []
+    return this.previewByDay.get(day) ?? []
   }
 
   // A split window can fit fewer than seven 44vp dates. Show complete, swipeable
@@ -182,7 +326,7 @@ export struct Schedule {
   }
 
   private beginDate(day: string): void {
-    this.clearDrag()
+    this.resetDrag(false)
     if (this.busy || this.view === 'day') return
     this.dayFrom = day
     this.dayTo = day
@@ -205,24 +349,32 @@ export struct Schedule {
   }
 
   private dropDate(block?: Block): void {
-    if (this.dayFrom && this.dayTo) {
+    const from = this.dayFrom
+    const to = this.dayTo
+    if (from && to) {
       if (block) {
-        const shift = this.days.indexOf(this.dayTo) - this.days.indexOf(this.dayFrom)
-        if (shift) this.move(block, shift)
+        const shift = this.days.indexOf(to) - this.days.indexOf(from)
+        this.resetDrag(false)
+        if (shift) this.commitDrag(block, shift, 0, '')
+        return
       } else {
-        this.create(this.dayFrom < this.dayTo ? this.dayFrom : this.dayTo, -1)
-        this.due = (this.dayFrom > this.dayTo ? this.dayFrom : this.dayTo) + 'T00:00'
+        this.resetDrag(false)
+        this.create(from < to ? from : to, -1)
+        this.due = (from > to ? from : to) + 'T00:00'
+        return
       }
     }
     this.clearDrag()
   }
 
   private cells(day: string): Block[] {
-    return this.blocks.filter((block: Block) => block.day === day)
+    if (!this.blocks.length) return []
+    return this.blocksByDay.get(day) ?? []
   }
 
   private timed(day: string): Block[] {
-    return this.cells(day).filter((block: Block) => !flag(block.row, 'isAllDay'))
+    if (!this.blocks.length) return []
+    return this.timedByDay.get(day) ?? []
   }
 
   private columnWidth(): number {
@@ -256,9 +408,90 @@ export struct Schedule {
       this.title = ''
       this.allDay = minute < 0
       this.adjustPart = 1
-      this.draft = true
+      this.draft = false
+      this.createSheetOpen = true
     } catch (err) {
       this.error = (err as Error).message
+    }
+  }
+
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message })
+    } catch {
+      // Ignore toast errors when window is transitioning.
+    }
+  }
+
+  private async commitDrag(block: Block, shift: number, minutes: number, edge: string): Promise<void> {
+    if (str(block.row, 'calendarKey') || this.busy || (!shift && !minutes)) return
+    const id = str(block.row, 'taskId')
+    const start = str(block.row, 'occurrenceAt')
+    const end = str(block.row, 'endsAt') || start
+    const allDay = flag(block.row, 'isAllDay')
+    let nextStart = ''
+    let nextEnd = ''
+    try {
+      if (allDay) {
+        const fromDay = shiftDay(localStamp(start, this.zone).slice(0, 10), shift)
+        const untilDay = shiftDay(localStamp(end, this.zone).slice(0, 10), shift)
+        nextStart = atZone(fromDay, this.zone)
+        nextEnd = atZone(untilDay, this.zone)
+      } else {
+        const shifted = shiftBlock(start, end, block.day, this.zone, shift, minutes, edge)
+        nextStart = shifted[0]
+        nextEnd = shifted[1]
+      }
+    } catch (err) {
+      this.error = (err as Error).message
+      this.showToast(this.error)
+      return
+    }
+    const prevInstances = this.rawInstances
+    const prevBlocks = this.blocks
+    const prevPitches = this.monthPitches
+    const nextInstances = applyOptimisticInstance(prevInstances, id, start, nextStart, nextEnd)
+    const nextPlaced = place(nextInstances, this.days, (iso: string) => localStamp(iso, this.zone))
+    this.rawInstances = nextInstances
+    this.setBlocks(nextPlaced)
+    if (this.view === 'month') this.monthPitches = monthRows(this.days, nextPlaced)
+    this.busy = true
+    this.error = ''
+    try {
+      const task = await api.get('/tasks/' + id)
+      if (this.closed) return
+      const origin = str(task, 'startAt') || str(task, 'dueAt')
+      const finish = str(task, 'dueAt') || origin
+      const repeat = Boolean(task.recurrence || task.recurrenceKind)
+      const stale = allDay ? Date.parse(origin) !== Date.parse(start) && Date.parse(finish) !== Date.parse(start) :
+        Date.parse(origin) !== Date.parse(start) || Date.parse(finish) !== Date.parse(end)
+      if (str(task, 'calendarKey') || allDay !== flag(task, 'isAllDay') || (!repeat && stale)) {
+        throw new Error('日程已在其他地方修改，请刷新后再试')
+      }
+      const before = allDay && !repeat ? [origin, finish] : [start, end]
+      let finalStart = nextStart
+      let finalEnd = nextEnd
+      if (allDay) {
+        finalStart = atZone(shiftDay(localStamp(repeat ? start : origin, this.zone).slice(0, 10), shift), this.zone)
+        finalEnd = atZone(shiftDay(localStamp(repeat ? end : finish, this.zone).slice(0, 10), shift), this.zone)
+      }
+      const patch = calendarPatch(task, before, finalStart, finalEnd, allDay, this.zone)
+      if (Object.keys(patch).length) {
+        await taskWrites.enqueue(id, async () => {
+          await api.patch('/tasks/' + id, patch)
+        })
+      }
+    } catch (err) {
+      if (!this.closed) {
+        this.rawInstances = prevInstances
+        this.setBlocks(prevBlocks)
+        this.monthPitches = prevPitches
+        const message = (err as ApiError).status === 409 ? '日程已在其他地方修改，已恢复原时间' : (err as Error).message
+        this.error = message
+        this.showToast(message)
+      }
+    } finally {
+      this.busy = false
     }
   }
 
@@ -325,20 +558,58 @@ export struct Schedule {
       const start = this.instant(this.start, 0)
       const end = this.instant(this.due, 1)
       if (Date.parse(end) < Date.parse(start)) throw new Error('结束不能早于开始')
+      let wrote = false
+      let createdTask: Obj | null = null
       if (this.editing) {
         const patch = calendarPatch(this.source, this.original, start, end, this.allDay, this.zone)
-        if (Object.keys(patch).length) await api.patch('/tasks/' + this.editing, patch)
+        if (Object.keys(patch).length) {
+          await taskWrites.enqueue(this.editing, async () => {
+            await api.patch('/tasks/' + this.editing, patch)
+          })
+          wrote = true
+        }
       } else {
         const body: Obj = { startAt: start, dueAt: end, isAllDay: this.allDay, timezone: this.zone }
-        const inbox = rows(await api.get('/lists')).find((row: Obj) => str(row, 'kind') === 'inbox')
+        const inbox = rows(await api.getShared('/lists')).find((row: Obj) => str(row, 'kind') === 'inbox')
         if (!inbox) throw new Error('没有可用的默认清单')
         body.listId = str(inbox, 'id')
         body.title = this.title.trim()
-        await api.post('/tasks', body)
+        createdTask = await api.post('/tasks', body)
         markTask('createdTask')
+        wrote = true
       }
-      this.open(this.start.slice(0, 10), this.view)
+      const targetDay = this.start.slice(0, 10)
+      const nextDays = calendarDays(targetDay, this.view, this.first)
+      if (wrote) {
+        let nextInstances = this.rawInstances
+        if (this.editing && this.original.length) {
+          nextInstances = applyOptimisticInstance(nextInstances, this.editing, this.original[0], start, end)
+            .map((item: Obj) => {
+              if (str(item, 'taskId') !== this.editing) return item
+              const copy: Obj = {}
+              for (const k of Object.keys(item)) copy[k] = item[k]
+              copy.isAllDay = this.allDay
+              return copy
+            })
+        } else if (createdTask) {
+          const newInst: Obj = {}
+          newInst['taskId'] = str(createdTask, 'id', 'local-' + Date.now())
+          newInst['title'] = this.title.trim()
+          newInst['occurrenceAt'] = start
+          newInst['endsAt'] = this.allDay || end === start ? null : end
+          newInst['isAllDay'] = this.allDay
+          nextInstances = nextInstances.concat([newInst])
+        }
+        this.rawInstances = nextInstances
+        this.days = nextDays
+        const placed = place(nextInstances, nextDays, (iso: string) => localStamp(iso, this.zone))
+        this.setBlocks(placed)
+        if (this.view === 'month') this.monthPitches = monthRows(nextDays, placed)
+      }
+      this.cursor = targetDay
       this.draft = false
+      this.createSheetOpen = false
+      this.repositionView(this.view)
     } catch (err) {
       this.error = (err as ApiError).status === 409 ? '日程已在其他地方修改，请取消并重新调整。' : (err as Error).message
     } finally {
@@ -351,6 +622,10 @@ export struct Schedule {
   }
 
   private clearDrag(): void {
+    this.resetDrag(true)
+  }
+
+  private resetDrag(flushPending: boolean): void {
     this.dragKey = ''
     this.draggingDay = ''
     this.dayDelta = 0
@@ -363,22 +638,55 @@ export struct Schedule {
     this.edge = ''
     this.dx = 0
     this.dy = 0
+    this.dragPreviewText = ''
+    this.dragBubbleX = 0
+    this.dragBubbleY = 0
+    if (flushPending && this.pendingRefresh && !this.closed) {
+      this.pendingRefresh = false
+      this.refresh()
+    }
+  }
+
+  private updateDragBubble(block: Block): void {
+    let startMin = block.start
+    let endMin = block.until
+    if (this.edge === 'start') {
+      startMin = Math.max(0, Math.min(1440, block.start + this.timeDelta))
+    } else if (this.edge === 'end') {
+      endMin = Math.max(0, Math.min(1440, block.until + this.timeDelta))
+    } else {
+      const duration = Math.max(0, block.until - block.start)
+      startMin = Math.max(0, Math.min(1440, block.start + this.timeDelta))
+      endMin = Math.min(1440, startMin + duration)
+    }
+    const timePart = endMin > startMin ? labelTime(startMin) + '–' + labelTime(endMin) : labelTime(startMin)
+    if (this.dayDelta !== 0) {
+      const targetDay = shiftDay(block.day, this.dayDelta)
+      this.dragPreviewText = '周' + WEEK[new Date(targetDay + 'T00:00Z').getUTCDay()] + ' ' + timePart
+    } else {
+      this.dragPreviewText = timePart
+    }
+    const blockY = block.start * HOUR_HEIGHT / 60 + (this.edge !== 'end' ? this.dy : 0)
+    this.dragBubbleY = blockY >= 28 ? blockY - 26 : blockY + this.blockHeight(block) + 4
+    this.dragBubbleX = Math.max(0, block.lane * this.columnWidth() / block.lanes + this.dx)
   }
 
   private pickEdge(block: Block, event: GestureEvent): void {
-    this.clearDrag()
+    this.resetDrag(false)
     if (this.busy || str(block.row, 'calendarKey')) return
     this.dragKey = this.blockKey(block)
     this.draggingDay = block.day
-    if (!str(block.row, 'endsAt') || !event.fingerList.length) return
-    const end = localStamp(str(block.row, 'endsAt'), this.zone)
-    this.firstSlice = localStamp(str(block.row, 'occurrenceAt'), this.zone).startsWith(block.day)
-    this.lastSlice = end.startsWith(block.day) || end === shiftDay(block.day, 1) + 'T00:00'
-    const y = event.fingerList[0].localY
-    const height = this.blockHeight(block)
-    const band = Math.min(16, height / 3)
-    if (y <= band && this.firstSlice) this.edge = 'start'
-    if (y >= height - band && this.lastSlice) this.edge = 'end'
+    if (str(block.row, 'endsAt') && event.fingerList.length) {
+      const end = localStamp(str(block.row, 'endsAt'), this.zone)
+      this.firstSlice = localStamp(str(block.row, 'occurrenceAt'), this.zone).startsWith(block.day)
+      this.lastSlice = end.startsWith(block.day) || end === shiftDay(block.day, 1) + 'T00:00'
+      const y = event.fingerList[0].localY
+      const height = this.blockHeight(block)
+      const band = Math.min(16, height / 3)
+      if (y <= band && this.firstSlice) this.edge = 'start'
+      if (y >= height - band && this.lastSlice) this.edge = 'end'
+    }
+    this.updateDragBubble(block)
   }
 
   private blockHeight(block: Block): number {
@@ -408,11 +716,18 @@ export struct Schedule {
     this.timeDelta = dragMinutes(block, event.offsetY * 60 / HOUR_HEIGHT, this.edge, this.firstSlice, this.lastSlice)
     this.dx = this.dayDelta * width
     this.dy = this.timeDelta * HOUR_HEIGHT / 60
+    this.updateDragBubble(block)
   }
 
   private drop(block: Block): void {
-    if (this.dragKey === this.blockKey(block) && (this.dayDelta || this.timeDelta)) {
-      this.move(block, this.dayDelta, this.timeDelta, this.edge)
+    const matched = this.dragKey === this.blockKey(block)
+    const dDay = this.dayDelta
+    const dMin = this.timeDelta
+    const edge = this.edge
+    if (matched && (dDay || dMin)) {
+      this.resetDrag(false)
+      this.commitDrag(block, dDay, dMin, edge)
+      return
     }
     this.clearDrag()
   }
@@ -437,11 +752,7 @@ export struct Schedule {
         SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(VType.caption).fontColor([$r('app.color.subtle')])
       }.layoutWeight(1).constraintSize({ minHeight: VSize.hit }).accessibilityText('选择日期 ' + this.cursor)
         .onClick(() => {
-          this.getUIContext().showDatePickerDialog({
-            selected: new Date(this.cursor + 'T12:00:00'),
-            onDateAccept: (d: Date) => this.open(d.getFullYear() + '-' + (d.getMonth() + 1).toString().padStart(2, '0')
-              + '-' + d.getDate().toString().padStart(2, '0'), this.view)
-          })
+          this.datePickerOpen = true
         })
       if (!this.draft) {
         if (this.inlineModes()) {
@@ -507,7 +818,7 @@ export struct Schedule {
       .padding({ left: 4, right: 4 }).accessibilityText(block.day + ' ' + str(block.row, 'title'))
       .onClick(() => this.go('task', str(block.row, 'taskId')))
       .gesture(GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 380 }).onAction(() => {
+        LongPressGesture({ duration: 220 }).onAction(() => {
           if (!str(block.row, 'calendarKey')) this.beginDate(block.day)
         }),
         PanGesture({ direction: PanDirection.All }).onActionUpdate((e: GestureEvent) => {
@@ -529,7 +840,7 @@ export struct Schedule {
         else this.create(day, -1)
       })
       .gesture(GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 380 }).onAction(() => this.beginDate(day)),
+        LongPressGesture({ duration: 220 }).onAction(() => this.beginDate(day)),
         PanGesture({ direction: PanDirection.All }).onActionUpdate((e: GestureEvent) => this.dragDate(day, e))
           .onActionEnd(() => this.dropDate())
       ).onCancel(() => this.clearDrag()))
@@ -546,21 +857,24 @@ export struct Schedule {
             ForEach(COL, (col: number) => {
               Text(WEEK[(col + this.first) % 7]).width(this.dateWidth()).textAlign(TextAlign.Center)
                 .fontColor($r('app.color.subtle')).fontSize(VType.caption).fontWeight(FontWeight.Medium).height(VSize.action)
-            })
+            }, (col: number) => String(col))
           }
           ForEach([0, 1, 2, 3, 4, 5], (week: number) => {
             Row({ space: 2 }) {
               ForEach(this.days.slice(week * 7, week * 7 + 7), (day: string) => {
                 Column({ space: PREVIEW_GAP }) {
                   this.dateTarget(day)
-                  ForEach(monthPreview(this.cells(day)), (item: Block, index: number) => {
+                  ForEach(this.dayPreview(day), (item: Block, index: number) => {
                     this.dayItem(item, index)
-                  })
+                  }, (item: Block) => this.blockKey(item) + ':' + str(item.row, 'title'))
                   if (this.cells(day).length > 3) {
                     Text('+' + (this.cells(day).length - 2)).fontSize(VType.micro).fontWeight(FontWeight.Medium)
                       .width('100%').textAlign(TextAlign.Center)
                       .fontColor($r('app.color.deep'))
-                      .accessibilityText('查看 ' + day + ' 的全部日程').height(PREVIEW_HEIGHT).onClick(() => this.open(day, 'day'))
+                      .accessibilityText('查看 ' + day + ' 的全部日程').height(PREVIEW_HEIGHT).onClick(() => {
+                        this.daySheetDate = day
+                        this.daySheetOpen = true
+                      })
                   }
                 }.width(this.dateWidth()).height(this.monthPitches[week] - WEEK_GAP).borderRadius(VRadius.control)
                   .padding({ left: 2, right: 2 })
@@ -569,9 +883,9 @@ export struct Schedule {
                   .border({ width: day === this.today || this.daySelected(day) ? 0.75 : 0.5,
                     color: day === this.today ? $r('app.color.accent') : $r('app.color.line') })
                   .opacity(day.slice(0, 7) === this.cursor.slice(0, 7) ? 1 : 0.45)
-              })
+              }, (day: string) => day)
             }
-          })
+          }, (week: number) => 'w' + week)
         }
       }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
         .edgeEffect(VScroll.edge, VScroll.nested)
@@ -627,7 +941,7 @@ export struct Schedule {
               }.width('100%').padding({ left: VSpace.md, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.xs })
               Divider().strokeWidth(0.5).color($r('app.color.line')).margin({ left: VSpace.md })
             }.width('100%')
-          })
+          }, (block: Block) => this.blockKey(block) + ':' + str(block.row, 'title') + ':' + block.start + ':' + block.until)
         }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
           .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card).clip(true)
       } else if (!this.loading) {
@@ -641,43 +955,141 @@ export struct Schedule {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private isPointEvent(block: Block): boolean {
+    if (block.until - block.start <= 15) return true
+    if (!str(block.row, 'endsAt') && (!str(block.row, 'dueAt') || !str(block.row, 'startAt'))) return true
+    return false
+  }
+
   private eventLines(block: Block): number {
     const ui = this.getUIContext()
     return VEventText.lines(this.blockHeight(block), ui.px2vp(ui.fp2px(VEventText.lineFp)))
   }
 
+  private eventTimeRange(block: Block): string {
+    if (str(block.row, 'endsAt') && block.until > block.start) {
+      return labelTime(block.start) + '–' + labelTime(block.until)
+    }
+    return labelTime(block.start)
+  }
+
   @Builder
-  event(block: Block) {
-    Text(str(block.row, 'title'))
-      .fontSize(this.blockHeight(block) < VEventText.compactHeight ? '12vp' : VType.caption)
-      .lineHeight(this.blockHeight(block) < VEventText.compactHeight ? '14vp' : VEventText.lineFp + 'fp')
-      .fontWeight(FontWeight.Medium)
-      .fontColor($r('app.color.deep')).maxLines(this.eventLines(block))
-      .textOverflow({ overflow: TextOverflow.Ellipsis }).accessibilityText(labelTime(block.start) + ' ' + str(block.row, 'title'))
-      .height(this.blockHeight(block))
+  pointChip(block: Block) {
+    Row({ space: 4 }) {
+      Circle().width(6).height(6)
+        .fill(str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent'))
+      Text(str(block.row, 'title'))
+        .fontSize('12vp')
+        .lineHeight('14vp')
+        .fontWeight(FontWeight.Medium)
+        .fontColor(str(block.row, 'status') === 'done' ? $r('app.color.subtle') : $r('app.color.deep'))
+        .decoration({ type: str(block.row, 'status') === 'done' ? TextDecorationType.LineThrough : TextDecorationType.None })
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (this.columnWidth() / block.lanes >= 120) {
+        Text(labelTime(block.start))
+          .fontSize('11vp')
+          .lineHeight('14vp')
+          .fontColor($r('app.color.muted'))
+          .maxLines(1)
+      }
+    }
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 6, right: 6 })
+      .height(22)
       .width(Math.max(4, this.columnWidth() / block.lanes - 2))
-      .padding({ left: VSpace.xs + 2, right: VSpace.xs,
-        top: VEventText.inset(this.blockHeight(block)), bottom: VEventText.inset(this.blockHeight(block)) })
       .backgroundColor(str(block.row, 'calendarKey') ? $r('app.color.mutedSurface') : $r('app.color.accentSoft'))
-      .borderRadius(VRadius.small).align(Alignment.TopStart).clip(true)
-      .border({ width: { left: 3 }, color: str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent') })
+      .borderRadius(VRadius.pill)
+      .border({ width: 0.75, color: str(block.row, 'calendarKey') ? $r('app.color.line') : $r('app.color.accent') })
+      .opacity(str(block.row, 'status') === 'done' ? 0.6 : 1)
+      .clip(true)
+      .accessibilityText(this.eventTimeRange(block) + ' ' + str(block.row, 'title'))
       .position({ x: block.lane * this.columnWidth() / block.lanes, y: block.start * HOUR_HEIGHT / 60 })
       .translate({ x: this.dragKey === this.blockKey(block) ? this.dx : 0,
         y: this.dragKey === this.blockKey(block) && this.edge !== 'end' ? this.dy : 0 })
       .zIndex(this.dragKey === this.blockKey(block) ? 3 : 1)
       .onClick(() => this.go('task', str(block.row, 'taskId')))
       .gesture(GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 380 }).onAction((e: GestureEvent) => this.pickEdge(block, e)),
+        LongPressGesture({ duration: 220 }).onAction((e: GestureEvent) => this.pickEdge(block, e)),
         PanGesture({ direction: PanDirection.All }).onActionUpdate((event: GestureEvent) => this.drag(block, event))
           .onActionEnd(() => this.drop(block))
       ).onCancel(() => this.clearDrag()))
   }
 
   @Builder
+  event(block: Block) {
+    if (this.isPointEvent(block) && !(this.dragKey === this.blockKey(block) && this.edge)) {
+      this.pointChip(block)
+    } else {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column() {
+          Text(str(block.row, 'title'))
+            .fontSize(this.blockHeight(block) < VEventText.compactHeight ? '12vp' : VType.caption)
+            .lineHeight(this.blockHeight(block) < VEventText.compactHeight ? '14vp' : VEventText.lineFp + 'fp')
+            .fontWeight(FontWeight.Medium)
+            .fontColor(str(block.row, 'status') === 'done' ? $r('app.color.subtle') : $r('app.color.deep'))
+            .decoration({ type: str(block.row, 'status') === 'done' ? TextDecorationType.LineThrough : TextDecorationType.None })
+            .maxLines(this.eventLines(block) >= 2 ? this.eventLines(block) - 1 : 1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.eventLines(block) >= 2) {
+            Text(this.eventTimeRange(block))
+              .fontSize(VType.micro)
+              .lineHeight(VEventText.lineFp + 'fp')
+              .fontColor($r('app.color.muted'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }.width('100%').height('100%').alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Start)
+          .padding({ left: VSpace.xs + 2, right: VSpace.xs,
+            top: VEventText.inset(this.blockHeight(block)), bottom: VEventText.inset(this.blockHeight(block)) })
+        if (!str(block.row, 'calendarKey') && this.blockHeight(block) >= 36) {
+          Column() {
+            Row().width(22).height(2.5).borderRadius(1.5)
+              .backgroundColor($r('app.color.accent'))
+              .opacity(this.dragKey === this.blockKey(block) && this.edge === 'start' ? 0.95 : 0.42)
+            Blank()
+            Row().width(22).height(2.5).borderRadius(1.5)
+              .backgroundColor($r('app.color.accent'))
+              .opacity(this.dragKey === this.blockKey(block) && this.edge === 'end' ? 0.95 : 0.42)
+          }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
+            .padding({ top: 2, bottom: 2 }).hitTestBehavior(HitTestMode.None)
+        }
+      }
+        .accessibilityText(this.eventTimeRange(block) + ' ' + str(block.row, 'title'))
+        .height(this.blockHeight(block))
+        .width(Math.max(4, this.columnWidth() / block.lanes - 2))
+        .backgroundColor(str(block.row, 'calendarKey') ? $r('app.color.mutedSurface') : $r('app.color.accentSoft'))
+        .opacity(str(block.row, 'status') === 'done' ? 0.6 : 1)
+        .borderRadius(VRadius.small).clip(true)
+        .border({ width: { left: 3 }, color: str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent') })
+        .position({ x: block.lane * this.columnWidth() / block.lanes, y: block.start * HOUR_HEIGHT / 60 })
+        .translate({ x: this.dragKey === this.blockKey(block) ? this.dx : 0,
+          y: this.dragKey === this.blockKey(block) && this.edge !== 'end' ? this.dy : 0 })
+        .zIndex(this.dragKey === this.blockKey(block) ? 3 : 1)
+        .onClick(() => this.go('task', str(block.row, 'taskId')))
+        .gesture(GestureGroup(GestureMode.Sequence,
+          LongPressGesture({ duration: 220 }).onAction((e: GestureEvent) => this.pickEdge(block, e)),
+          PanGesture({ direction: PanDirection.All }).onActionUpdate((event: GestureEvent) => this.drag(block, event))
+            .onActionEnd(() => this.drop(block))
+        ).onCancel(() => this.clearDrag()))
+    }
+  }
+
+  @Builder
   grid() {
     Column({ space: VSpace.xs }) {
-      Text('长按空白或 ＋ 拖选，拖动日程或边缘调整时间')
-        .fontSize(VType.caption).fontColor($r('app.color.subtle')).padding({ left: VSpace.xs })
+      if (this.dragPreviewText) {
+        Row({ space: VSpace.xs }) {
+          SymbolGlyph($r('sys.symbol.clock')).fontSize(13).fontColor([$r('app.color.deep')])
+          Text((this.edge ? '调整时段 ' : '移至 ') + this.dragPreviewText)
+            .fontSize(VType.caption).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+        }.padding({ left: VSpace.sm, right: VSpace.sm, top: 3, bottom: 3 })
+          .borderRadius(VRadius.pill).backgroundColor($r('app.color.accentSoft'))
+      } else {
+        Text('点空白新建，长按拖动日程或拉动上下边缘调整时间')
+          .fontSize(VType.caption).fontColor($r('app.color.subtle')).padding({ left: VSpace.xs })
+      }
       Column() {
         Scroll(this.columns) {
           Column() {
@@ -703,11 +1115,11 @@ export struct Schedule {
                     this.dateTarget(day)
                     ForEach(this.allDayItems(day), (item: Block) => {
                       this.dayItem(item, -1)
-                    })
+                    }, (item: Block) => this.blockKey(item) + ':' + str(item.row, 'title'))
                   }.width('100%').borderRadius(VRadius.small).padding({ left: 2, right: 2 })
                     .backgroundColor(this.daySelected(day) ? $r('app.color.selected') : $r('app.color.surface'))
                 }.width(this.columnWidth())
-              })
+              }, (day: string) => day)
             }.alignItems(VerticalAlign.Top).backgroundColor($r('app.color.secondarySurface'))
             Divider().strokeWidth(0.5).color($r('app.color.line'))
             Scroll(this.hours) {
@@ -716,11 +1128,11 @@ export struct Schedule {
                   ForEach(HOURS, (h: number) => {
                     Text(labelTime(h * 60)).fontSize(VType.micro).fontColor($r('app.color.subtle'))
                       .height(HOUR_HEIGHT).align(Alignment.TopStart).padding({ left: 4, top: 2 })
-                  })
+                  }, (h: number) => 'h' + h)
                 }.width(40).backgroundColor($r('app.color.secondarySurface')).translate({ x: this.scrollX }).zIndex(5)
                 ForEach(this.days, (day: string) => {
                   this.hourColumn(day)
-                })
+                }, (day: string) => 'col:' + day)
               }
             }.width(40 + this.days.length * (this.columnWidth() + 1)).height(this.chartHeight)
               .edgeEffect(VScroll.edge, VScroll.nested)
@@ -753,12 +1165,12 @@ export struct Schedule {
             .border({ width: { top: 0.5 }, color: $r('app.color.line') })
             .onClick((e: ClickEvent) => this.create(day, quarterAt(h, e.y, HOUR_HEIGHT)))
             .gesture(GestureGroup(GestureMode.Sequence,
-              LongPressGesture({ duration: 380 }).onAction((e: GestureEvent) => this.begin(day, h, e)),
+              LongPressGesture({ duration: 220 }).onAction((e: GestureEvent) => this.begin(day, h, e)),
               PanGesture({ direction: PanDirection.Vertical }).onActionUpdate((e: GestureEvent) => {
                 this.range = dragSpan(this.anchor, e.offsetY * 60 / HOUR_HEIGHT)
               }).onActionEnd(() => this.finishRange())
             ).onCancel(() => this.clearDrag()))
-        })
+        }, (h: number) => 'cell:' + day + ':' + h)
       }.width('100%')
       if (this.drawing === day) {
         Text(labelTime(this.range[0]) + ' – ' + labelTime(this.range[1]))
@@ -770,7 +1182,19 @@ export struct Schedule {
       }
       ForEach(this.timed(day), (item: Block) => {
         this.event(item)
-      })
+      }, (item: Block) => this.blockKey(item) + ':' + item.start + ':' + item.end + ':' + item.lane + ':' + item.lanes + ':' + str(item.row, 'title'))
+      if (this.draggingDay === day && this.dragPreviewText) {
+        Text(this.dragPreviewText)
+          .fontSize(VType.micro).fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.onAccent'))
+          .backgroundColor($r('app.color.accent'))
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(VRadius.pill)
+          .shadow(VShadow.floating)
+          .position({ x: this.dragBubbleX, y: Math.max(2, this.dragBubbleY) })
+          .zIndex(6)
+          .hitTestBehavior(HitTestMode.None)
+      }
       if (day === this.today) {
         Row() {
           Circle().width(6).height(6).fill($r('app.color.danger'))
@@ -843,17 +1267,168 @@ export struct Schedule {
     }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
   }
 
-  build() {
-    Column() {
-      this.navBar()
-      Scroll(this.scroller) {
-        Column({ space: VSpace.xs }) {
-          if (this.error) {
-            Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.refresh())
+  private draftSummary(): string {
+    if (!this.start) return ''
+    const day = this.start.slice(0, 10)
+    const dayLabel = Number(day.slice(5, 7)) + '月' + Number(day.slice(8)) + '日'
+    if (this.allDay) {
+      const endDay = this.due ? this.due.slice(0, 10) : day
+      return endDay && endDay !== day ? dayLabel + ' – ' + Number(endDay.slice(5, 7)) + '月' + Number(endDay.slice(8)) + '日 全天' : dayLabel + ' 全天'
+    }
+    const endLabel = this.due ? (this.due.slice(0, 10) !== day ? '次日 ' : '') + this.due.slice(11) : ''
+    return dayLabel + ' ' + this.start.slice(11) + (endLabel ? '–' + endLabel : '')
+  }
+
+  private extendDraft(minutes: number): void {
+    if (!this.start) return
+    this.allDay = false
+    const startMin = toMinute(this.start)
+    const nextEnd = Math.min(1440, startMin + minutes)
+    const day = this.start.slice(0, 10)
+    this.due = nextEnd === 1440 ? shiftDay(day, 1) + 'T00:00' : day + 'T' + labelTime(nextEnd)
+  }
+
+  @Builder
+  createDockSheet() {
+    Column({ space: VSpace.md }) {
+      Row({ space: VSpace.sm }) {
+        Text('新建日程').fontSize(VType.section).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text(this.draftSummary()).fontSize(VType.caption).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.deep')).backgroundColor($r('app.color.accentSoft'))
+          .padding({ left: VSpace.sm, right: VSpace.sm, top: 3, bottom: 3 }).borderRadius(VRadius.pill)
+        Blank()
+      }.width('100%').alignItems(VerticalAlign.Center)
+      TextInput({ text: this.title, placeholder: '输入日程标题' }).height(VSize.field).maxLength(500)
+        .fontSize(VType.body).fontColor($r('app.color.ink')).placeholderColor($r('app.color.subtle'))
+        .backgroundColor($r('app.color.field')).borderRadius(VRadius.field)
+        .enabled(!this.busy).onChange((s: string) => { this.title = s; this.error = '' })
+        .onSubmit(() => this.save())
+      if (!this.allDay) {
+        Row({ space: VSpace.xs }) {
+          ForEach([15, 30, 60, 120], (mins: number) => {
+            VAction({ mode: 'choice', label: mins >= 60 ? (mins / 60) + ' 小时' : mins + ' 分钟',
+              active: draftMinutes(this.start, this.due).length === 2 &&
+                draftMinutes(this.start, this.due)[1] - draftMinutes(this.start, this.due)[0] === mins,
+              tap: () => this.extendDraft(mins) })
+          }, (mins: number) => String(mins))
+        }.width('100%')
+      }
+      if (this.error) {
+        Text(this.error).fontSize(VType.caption).fontColor($r('app.color.danger'))
+      }
+      Row({ space: VSpace.xs }) {
+        VAction({ mode: 'plain', label: '详细调整', disabled: this.busy, tap: () => {
+          this.createSheetOpen = false
+          this.draft = true
+        } })
+        Blank()
+        VAction({ mode: 'secondary', label: '取消', disabled: this.busy, tap: () => {
+          this.createSheetOpen = false
+          this.error = ''
+        } })
+        VAction({ mode: 'primary', label: this.busy ? '保存中…' : '创建',
+          disabled: this.busy || !this.title.trim(), tap: () => this.save() })
+      }.width('100%')
+    }.width('100%').padding({ left: VSpace.lg, right: VSpace.lg, top: VSpace.md, bottom: VSpace.xl })
+      .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  monthDaySheet() {
+    Column({ space: VSpace.sm }) {
+      Row({ space: VSpace.xs }) {
+        Text(this.daySheetDate ? Number(this.daySheetDate.slice(5, 7)) + '月' + Number(this.daySheetDate.slice(8)) + '日 周' +
+          WEEK[new Date(this.daySheetDate + 'T00:00Z').getUTCDay()] : '当天日程')
+          .fontSize(VType.section).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        VAction({ mode: 'plain', label: '＋ 新建', tap: () => {
+          const target = this.daySheetDate || this.cursor
+          this.daySheetOpen = false
+          this.create(target, 540, 600)
+        } })
+        VAction({ mode: 'plain', label: '日视图', tap: () => {
+          const target = this.daySheetDate || this.cursor
+          this.daySheetOpen = false
+          this.open(target, 'day')
+        } })
+      }.width('100%').padding({ left: VSpace.lg, right: VSpace.sm, top: VSpace.sm })
+      List({ space: VSpace.xs }) {
+        ForEach(this.cells(this.daySheetDate), (block: Block) => {
+          ListItem() {
+            Row({ space: VSpace.sm }) {
+              Row({ space: VSpace.md }) {
+                Row().width(3).height(30).borderRadius(2)
+                  .backgroundColor(str(block.row, 'calendarKey') ? $r('app.color.subtle') : $r('app.color.accent'))
+                Column({ space: 2 }) {
+                  Text(flag(block.row, 'isAllDay') ? '全天' : labelTime(block.start))
+                    .fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+                  if (!flag(block.row, 'isAllDay') && str(block.row, 'endsAt')) {
+                    Text(labelTime(block.until)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+                  }
+                }.constraintSize({ minWidth: VSize.timeColumn }).alignItems(HorizontalAlign.Start)
+                Column({ space: 2 }) {
+                  Text(str(block.row, 'title')).fontSize(VType.body).fontWeight(FontWeight.Medium)
+                    .lineHeight('21fp').fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (str(block.row, 'calendarKey')) {
+                    Text('来自' + calendarSource(block.row)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+                  }
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }.layoutWeight(1).constraintSize({ minHeight: 52 })
+                .onClick(() => {
+                  this.daySheetOpen = false
+                  this.go('task', str(block.row, 'taskId'))
+                })
+              if (!str(block.row, 'calendarKey')) {
+                VAction({ mode: 'choice', label: '调整', tap: () => {
+                  this.daySheetOpen = false
+                  this.move(block)
+                } })
+              }
+            }.width('100%').padding({ left: VSpace.md, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.xs })
+              .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
+              .border({ width: 0.5, color: $r('app.color.line') })
           }
-          if (this.draft) {
-            this.editor()
-          } else {
+        }, (block: Block) => this.blockKey(block) + ':' + str(block.row, 'title') + ':' + block.start + ':' + block.until)
+      }.width('100%').layoutWeight(1)
+        .padding({ left: VSpace.lg, right: VSpace.lg, bottom: VSpace.xl })
+        .nestedScroll({
+          scrollForward: NestedScrollMode.PARENT_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .edgeEffect(VScroll.edge, VScroll.nested)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  jumpCalendarSheet() {
+    VCalendarSheet({
+      selected: this.cursor || this.today,
+      weekStartsOn: this.first,
+      maxDate: '',
+      title: '选择日期',
+      pick: (d: string) => {
+        this.datePickerOpen = false
+        this.open(d, this.view)
+      },
+      close: () => {
+        this.datePickerOpen = false
+      }
+    })
+  }
+
+  private hoverTopHeight(): Length {
+    return this.hover.topHeight > 0 ? this.hover.topHeight : '48%'
+  }
+
+  @Builder
+  hoverLayout() {
+    Column() {
+      Column() {
+        this.navBar()
+        Scroll(this.scroller) {
+          Column({ space: VSpace.xs }) {
+            if (this.error) {
+              Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.refresh())
+            }
             this.period()
             if (this.loading && this.blocks.length === 0) {
               LoadingProgress().width(28).height(28).color($r('app.color.accent'))
@@ -863,13 +1438,113 @@ export struct Schedule {
             } else {
               this.grid()
             }
+          }.width('100%').padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSpace.sm }).alignItems(HorizontalAlign.Start)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
+          .onAreaChange((_: Area, area: Area) => {
+            this.chartHeight = Math.max(160, Math.min(480, Number(area.height) - 96))
+          })
+      }.width('100%').height(this.hoverTopHeight()).clip(true)
+
+      Row().width('100%').height(Math.max(0, this.hover.creaseHeight))
+        .backgroundColor($r('app.color.canvas'))
+
+      Column({ space: VSpace.xs }) {
+        Scroll() {
+          Row({ space: VSpace.xs }) {
+            VAction({
+              mode: 'primary',
+              label: '新建日程',
+              tap: () => this.create(this.cursor || this.today, 540, 600)
+            })
+            VAction({
+              mode: 'choice',
+              active: this.cursor === this.today,
+              label: '回到今天',
+              tap: () => this.open(this.today, this.view)
+            })
+            VAction({
+              mode: 'secondary',
+              label: '切换视图',
+              tap: () => {
+                const nextIdx = (MODES.indexOf(this.view) + 1) % MODES.length
+                this.open(this.cursor, MODES[nextIdx])
+              }
+            })
+          }.padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs })
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+          .edgeEffect(VScroll.edge, VScroll.nested)
+        Scroll() {
+          Column() {
             this.agenda()
+          }.width('100%').padding({ left: VSpace.md, right: VSpace.md, bottom: VSize.denseHit }).alignItems(HorizontalAlign.Start)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
+      }.width('100%').layoutWeight(1).backgroundColor($r('app.color.canvas'))
+    }.width('100%').height('100%')
+  }
+
+  build() {
+    Column() {
+      Column() {
+        Column() {
+          if (this.hover.active && !this.draft) {
+            this.hoverLayout()
+          } else {
+            Column() {
+              this.navBar()
+            }.width('100%')
+            Scroll(this.scroller) {
+              Column({ space: VSpace.xs }) {
+                if (this.error) {
+                  Text(this.error).fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.refresh())
+                }
+                if (this.draft) {
+                  this.editor()
+                } else {
+                  this.period()
+                  if (this.loading && this.blocks.length === 0) {
+                    LoadingProgress().width(28).height(28).color($r('app.color.accent'))
+                  }
+                  if (this.view === 'month') {
+                    this.calendar()
+                  } else {
+                    this.grid()
+                  }
+                  this.agenda()
+                }
+              }.width('100%').padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSize.denseHit }).alignItems(HorizontalAlign.Start)
+            }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
+              .onAreaChange((_: Area, area: Area) => {
+                this.chartHeight = Math.max(240, Math.min(760, Number(area.height) - (this.paneWidth < 560 ? 250 : 210)))
+              })
           }
-        }.width('100%').padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSize.denseHit }).alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
-        .onAreaChange((_: Area, area: Area) => {
-          this.chartHeight = Math.max(240, Math.min(760, Number(area.height) - (this.paneWidth < 560 ? 250 : 210)))
+        }.width('100%').height('100%')
+          .bindSheet($$this.datePickerOpen, this.jumpCalendarSheet(), {
+            detents: [SheetSize.FIT_CONTENT, SheetSize.MEDIUM], showClose: false, dragBar: false,
+            preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.elevated'),
+            onDisappear: () => { this.datePickerOpen = false }
+          })
+      }.width('100%').height('100%')
+        .bindSheet($$this.daySheetOpen, this.monthDaySheet(), {
+          detents: [SheetSize.MEDIUM, SheetSize.LARGE], showClose: false, dragBar: true,
+          preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.elevated'),
+          onDisappear: () => { this.daySheetOpen = false }
         })
     }.width('100%').height('100%')
+      .bindSheet($$this.createSheetOpen, this.createDockSheet(), {
+        detents: [SheetSize.FIT_CONTENT], showClose: false, dragBar: true,
+        preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.elevated'),
+        keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
+        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss() },
+        onDisappear: () => { this.createSheetOpen = false }
+      })
+      .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, currentRatio: number) => {
+        this.visible = isVisible && currentRatio > 0
+        if (this.visible && this.appForeground) {
+          this.clock()
+          this.startClock()
+        } else {
+          this.stopClock()
+        }
+      })
   }
 }

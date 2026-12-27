@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   changedFields, configuredModels, inwitSettings, mergeFields, preferencePayload, profileFields,
-  providerChanges, invalidRoutes, routeUpdate
+  providerChanges, invalidRoutes, routeUpdate, validTimezone
 } from '../entry/src/main/ets/features/personal/Settings.ts'
 import { notificationDraft, notificationChanges, withTime } from '../entry/src/main/ets/features/personal/Models.ts'
 import { TIMES } from '../entry/src/main/ets/features/personal/Copy.ts'
@@ -42,6 +42,11 @@ test('limits accept inclusive boundaries, reject malformed and out-of-range valu
     assert.throws(() => preferencePayload({ dailyModelCallLimit }))
   }
   assert.throws(() => preferencePayload({ timezone: '   ' }))
+  assert.throws(() => preferencePayload({ timezone: 'Invalid/Timezone' }), /无效的时区/)
+  assert.equal(validTimezone('Asia/Shanghai'), true)
+  assert.equal(validTimezone('UTC'), true)
+  assert.equal(validTimezone('Mars/Olympus'), false)
+  assert.equal(validTimezone('   '), false)
   assert.deepEqual(preferencePayload({ timezone: ' Asia/Tokyo ' }), { timezone: 'Asia/Tokyo' })
 })
 

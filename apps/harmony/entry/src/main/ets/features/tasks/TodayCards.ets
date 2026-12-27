@@ -53,12 +53,25 @@ export struct EnergyPad {
     this.busy = true
     this.report()
     try {
-      await api.post('/energy-logs', { energy: level, mood: this.mood || null, note: this.note.trim() || null })
+      const mood: string | null = this.mood || null
+      const note: string | null = this.note.trim() || null
+      const created = await api.post('/energy-logs', { energy: level, mood: mood, note: note })
       if (this.closed) return
+      let entry: Obj = created
+      if (!str(created, 'id')) {
+        const local: Obj = {}
+        local['id'] = 'local-' + Date.now()
+        local['energy'] = level
+        local['mood'] = mood
+        local['note'] = note
+        local['loggedAt'] = new Date().toISOString()
+        entry = local
+      }
+      this.logs = [entry].concat(this.logs.filter((item: Obj) => str(item, 'id') !== str(entry, 'id')))
       this.note = ''
       this.mood = ''
       this.details = false
-      await this.load()
+      this.error = ''
     } catch (err) {
       if (!this.closed) this.error = (err as Error).message
     } finally {
@@ -99,7 +112,7 @@ export struct EnergyPad {
                   color: $r('app.color.line') })
             }.width(VSize.denseHit - 2).height(VSize.denseHit).padding(0).backgroundColor(Color.Transparent)
               .accessibilityText('记录精力 ' + level).onClick(() => this.save(level))
-          })
+          }, (level: number) => String(level))
         }
         if (this.latestMeta()) {
           Text(this.latestMeta()).fontSize(VType.caption).fontColor($r('app.color.muted'))
@@ -116,7 +129,7 @@ export struct EnergyPad {
                 this.mood = word === this.mood ? '' : word
                 this.report()
               } })
-            })
+            }, (word: string) => word)
           }
           TextInput({ text: this.note, placeholder: '写下感受后，点上方数字保存' }).maxLength(200).height(VSize.field)
             .fontSize(VType.label).fontColor($r('app.color.ink')).placeholderColor($r('app.color.subtle'))
@@ -124,7 +137,7 @@ export struct EnergyPad {
             .onChange((s: string) => { this.note = s; this.report() })
           ForEach(this.logs.slice(1), (item: Obj) => {
             Text(this.summary(item)).fontSize(VType.caption).fontColor($r('app.color.muted'))
-          })
+          }, (item: Obj) => str(item, 'id') || str(item, 'loggedAt'))
         }.width('100%').padding(VSpace.sm).backgroundColor($r('app.color.surface'))
           .borderRadius(VRadius.field).border({ width: 0.5, color: $r('app.color.line') })
       }

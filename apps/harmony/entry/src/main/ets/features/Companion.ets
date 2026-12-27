@@ -3,6 +3,8 @@ import { VRadius, VShadow, VSize, VSpace, VType } from '../design/Tokens'
 import { VSectionHeader } from '../design/Controls'
 import { VMenuRow } from '../design/Rows'
 import { api } from '../core/Api'
+import { CoalescedRunner, createCoalescedRunner } from '../core/Coalesce'
+import { taskWrites } from '../core/TaskWrites'
 import { Obj, str, num, rows, obj, flag } from '../core/Json'
 import { localStamp, todayIn, WEEK } from './tasks/Model'
 
@@ -14,30 +16,57 @@ export struct Companion {
   @State private summary: Obj = {}
   @State private error: string = ''
   @State private day: string = ''
+  private rawTasks: Obj[] = []
   private zone: string = str(api.user, 'timezone', 'UTC')
   private request: number = 0
+  private closed: boolean = false
+  private runner: CoalescedRunner = createCoalescedRunner()
+  private unsubWrites: () => void = () => {}
 
-  aboutToAppear(): void { this.load() }
+  aboutToAppear(): void {
+    this.closed = false
+    this.unsubWrites = taskWrites.subscribe(() => {
+      if (!this.closed) this.rebuild()
+    })
+    this.load()
+  }
 
-  async load(): Promise<void> {
+  private rebuild(): void {
+    this.tasks = this.rawTasks
+      .map((t: Obj) => taskWrites.overlay(t))
+      .filter((t: Obj) => !flag(t, 'isAllDay') && !str(t, 'deletedAt') && !!str(t, 'dueAt') &&
+        str(t, 'status') !== 'done' && str(t, 'status') !== 'canceled' &&
+        localStamp(str(t, 'dueAt'), this.zone).startsWith(this.day))
+      .sort((a: Obj, b: Obj) => Date.parse(str(a, 'dueAt')) - Date.parse(str(b, 'dueAt')))
+  }
+
+  load(): Promise<void> {
+    return this.runner(() => this.doLoad())
+  }
+
+  private async doLoad(): Promise<void> {
+    if (this.closed) return
     const request = ++this.request
     this.zone = str(api.user, 'timezone', 'UTC')
     this.day = todayIn(this.zone)
     try {
-      const board = await api.get('/today')
-      if (request !== this.request) return
+      const board = await api.getShared('/today')
+      if (this.closed || request !== this.request) return
       this.summary = obj(board, 'pulse')
-      this.tasks = rows(board, 'tasks')
-        .filter((t: Obj) => !flag(t, 'isAllDay') && !!str(t, 'dueAt') && str(t, 'status') !== 'done' &&
-          str(t, 'status') !== 'canceled' && localStamp(str(t, 'dueAt'), this.zone).startsWith(this.day))
-        .sort((a: Obj, b: Obj) => Date.parse(str(a, 'dueAt')) - Date.parse(str(b, 'dueAt')))
+      this.rawTasks = rows(board, 'tasks')
+      this.rebuild()
       this.error = ''
     } catch (e) {
-      if (request === this.request) this.error = (e as Error).message
+      if (!this.closed && request === this.request) this.error = (e as Error).message
     }
   }
 
-  aboutToDisappear(): void { this.request++ }
+  aboutToDisappear(): void {
+    this.closed = true
+    this.request++
+    this.unsubWrites()
+    this.unsubWrites = () => {}
+  }
 
   @Builder
   calendarLink() {
@@ -109,7 +138,7 @@ export struct Companion {
             Column() {
               ForEach(this.tasks, (item: Obj, index: number) => {
                 this.agendaItem(item, index)
-              }, (item: Obj, index: number) => index + ':' + this.tasks.length + ':' + JSON.stringify(item))
+              }, (item: Obj) => str(item, 'id') + ':' + str(item, 'status') + ':' + str(item, 'updatedAt'))
             }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
               .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.subtle).clip(true)
           }

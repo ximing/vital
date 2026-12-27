@@ -6,16 +6,39 @@ import { Obj, str } from '../../core/Json'
 import { api } from '../../core/Api'
 import { dateAtZone } from './Models'
 
+const stampFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function stampFormatter(zone: string): Intl.DateTimeFormat {
+  const key = zone || 'UTC'
+  let fmt = stampFormatters.get(key)
+  if (!fmt) {
+    try {
+      fmt = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: key,
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+      })
+      stampFormatters.set(key, fmt)
+    } catch {
+      fmt = stampFormatters.get('UTC')
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat('zh-CN', {
+          timeZone: 'UTC',
+          month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+        })
+        stampFormatters.set('UTC', fmt)
+      }
+    }
+  }
+  return fmt
+}
+
 export function today(): string {
   return dateAtZone(str(api.user, 'timezone', 'Asia/Shanghai'))
 }
 
 export function stamp(value: string): string {
   if (!value || !Number.isFinite(Date.parse(value))) return ''
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: str(api.user, 'timezone', 'Asia/Shanghai'),
-    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
-  }).format(new Date(value))
+  return stampFormatter(str(api.user, 'timezone', 'Asia/Shanghai')).format(new Date(value))
 }
 
 export function strings(value: Obj, key: string): string[] {
@@ -38,42 +61,55 @@ export class RequestState {
   loadError: string = ''
   notice: string = ''
   private received: boolean = false
+  private sequence: number = 0
+  private disposed: boolean = false
 
   resetLoading(): void {
     this.received = false
   }
-  private sequence: number = 0
+
+  isDisposed(): boolean {
+    return this.disposed
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.sequence++
+    this.loading = false
+    this.saving = false
+  }
 
   // Keep a slow response from replacing a more recent month or a refreshed list.
   async load(work: () => Promise<Obj[]>, apply: (data: Obj[]) => void): Promise<void> {
+    if (this.disposed) return
     const ticket = ++this.sequence
     this.loading = !this.received
     try {
       const next = await work()
-      if (ticket === this.sequence) {
+      if (!this.disposed && ticket === this.sequence) {
         apply(next)
         this.received = true
         this.loadError = ''
       }
     } catch (err) {
-      if (ticket === this.sequence) this.loadError = (err as Error).message || '读取失败'
+      if (!this.disposed && ticket === this.sequence) this.loadError = (err as Error).message || '读取失败'
     } finally {
-      if (ticket === this.sequence) this.loading = false
+      if (!this.disposed && ticket === this.sequence) this.loading = false
     }
   }
 
   async save(work: () => Promise<void>, message: string = '已保存'): Promise<void> {
-    if (this.saving) return
+    if (this.saving || this.disposed) return
     this.saving = true
     this.error = ''
     this.notice = ''
     try {
       await work()
-      this.notice = message
+      if (!this.disposed) this.notice = message
     } catch (err) {
-      this.error = (err as Error).message || '操作失败，请重试'
+      if (!this.disposed) this.error = (err as Error).message || '操作失败，请重试'
     } finally {
-      this.saving = false
+      if (!this.disposed) this.saving = false
     }
   }
 
@@ -140,13 +176,15 @@ export struct InputLine {
   @Prop value: string
   @Prop limit: number = 120
   @Prop numeric: boolean = false
+  @Prop decimal: boolean = false
   commit: () => void = () => {}
   write: (text: string) => void = () => {}
 
   build() {
     TextInput({ placeholder: this.label, text: this.value }).maxLength(this.limit).height(VSize.field)
       .fontSize(VType.body).placeholderColor($r('app.color.subtle'))
-      .type(this.numeric ? InputType.Number : InputType.Normal).accessibilityText(this.label)
+      .type(this.decimal ? InputType.NUMBER_DECIMAL : this.numeric ? InputType.Number : InputType.Normal)
+      .accessibilityText(this.label)
       .onBlur(() => this.commit())
       .backgroundColor($r('app.color.field')).fontColor($r('app.color.ink'))
       .borderRadius(VRadius.field).onChange((v: string) => this.write(v))
@@ -155,12 +193,23 @@ export struct InputLine {
 
 @Component
 export struct ProposalText {
-  @Prop body: string
+  @Prop @Watch('onBodyChange') body: string
   @State private expanded: boolean = false
   @State private multiline: boolean = false
+  private lastWidth: number = 0
+  private lastBody: string = ''
+
+  private onBodyChange(): void {
+    if (this.lastWidth > 0 && this.body !== this.lastBody) {
+      this.measure(this.lastWidth)
+    }
+  }
 
   private measure(width: number): void {
     if (width <= 0) return
+    if (this.lastWidth > 0 && Math.abs(width - this.lastWidth) < 2 && this.body === this.lastBody) return
+    this.lastWidth = width
+    this.lastBody = this.body
     const measure = this.getUIContext().getMeasureUtils()
     const full = measure.measureTextSize({
       textContent: this.body, fontSize: VType.body, lineHeight: '23fp', constraintWidth: width
@@ -200,7 +249,7 @@ export struct Feedback {
             .fontColor(this.phase.error || this.phase.loadError ? $r('app.color.danger') : $r('app.color.deep'))
             .layoutWeight(1)
           if (this.phase.loadError && !this.phase.error) {
-            VAction({ mode: 'plain', label: '重试', tap: this.retry })
+            VAction({ mode: 'plain', label: '重试', disabled: this.phase.loading, tap: this.retry })
           } else {
             VAction({ mode: 'plain', label: '关闭', tap: () => this.phase.clear() })
           }

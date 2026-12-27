@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   dateAtZone, monthStart, monthEnd, monthCells, lunarDate, toggleScope, notificationPayload,
-  HabitDraft, DayDraft, ProviderDraft, PriceTier
+  HabitDraft, DayDraft, ProviderDraft, PriceTier, rateError
 } from '../entry/src/main/ets/features/personal/Models.ts'
 import { TIMES } from '../entry/src/main/ets/features/personal/Copy.ts'
 
@@ -127,4 +127,31 @@ test('native provider pricing accepts overnight windows and zero, reset keeps ot
   assert.deepEqual(draft.payload().modelPricing, { b: { input: 1 } })
   draft.models = 'a'
   assert.deepEqual(draft.payload().modelPricing, {})
+})
+
+test('dateAtZone caches formatters and falls back to UTC on invalid timezones without throwing', () => {
+  const utc = new Date('2024-02-29T17:00:00Z')
+  assert.equal(dateAtZone('Invalid/Zone', utc), '2024-02-29')
+  assert.equal(dateAtZone('', utc), '2024-02-29')
+  assert.equal(dateAtZone('Asia/Shanghai', utc), '2024-03-01')
+})
+
+test('PriceTier immutable helpers preserve uid, avoid in-place mutation and validate decimal rates', () => {
+  const tier = new PriceTier({ start: '00:00', end: '08:00', input: 1.2 }, true)
+  const updatedRate = tier.withRate('output', '2.5')
+  assert.notEqual(updatedRate, tier)
+  assert.equal(updatedRate.uid, tier.uid)
+  assert.equal(tier.rates.output, '')
+  assert.equal(updatedRate.rates.output, '2.5')
+  assert.equal(updatedRate.rates.input, '1.2')
+  const updatedTime = updatedRate.withTime('end', '06:30')
+  assert.equal(updatedTime.uid, tier.uid)
+  assert.equal(updatedRate.end, '08:00')
+  assert.equal(updatedTime.end, '06:30')
+  assert.equal(rateError(''), '')
+  assert.equal(rateError('0'), '')
+  assert.equal(rateError('12.345'), '')
+  assert.match(rateError('-0.5'), /单价/)
+  assert.match(rateError('abc'), /单价/)
+  assert.match(rateError('1000001'), /单价/)
 })

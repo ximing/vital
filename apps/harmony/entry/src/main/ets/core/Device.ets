@@ -5,11 +5,16 @@ import { notificationManager } from '@kit.NotificationKit'
 import { pushService } from '@kit.PushKit'
 import { util } from '@kit.ArkTS'
 import { api } from './Api'
+import { vLog } from './Log'
 import { PRIVACY_VERSION } from './Privacy'
 import { PushBinding } from './PushBinding'
 import { sync } from './Sync'
+import { tabs } from './Workspace'
 import { Obj, str, num } from './Json'
 import { atZone, localStamp, shiftDay, todayIn } from '../features/tasks/Model'
+
+const LAST_TAB_KEY: string = 'nav.lastTab'
+const CACHED_USER_KEY: string = 'session.cachedUser'
 
 class Device {
   private timer: number = -1
@@ -41,21 +46,76 @@ class Device {
   })
   private lastSnapshot: string = ''
   private lastUpload: number = 0
-  onPushInterest: (enabled: boolean) => void = () => {}
-  onCalendar: (message: string) => void = () => {}
+  private pushInterestSlot: (enabled: boolean) => void = () => {}
+  private calendarSlot: (message: string) => void = () => {}
+  private pushInterestListeners: Set<(enabled: boolean) => void> = new Set()
+  private calendarListeners: Set<(message: string) => void> = new Set()
+
+  get onPushInterest(): (enabled: boolean) => void {
+    return (enabled: boolean) => {
+      this.notifyPushInterest(enabled)
+    }
+  }
+
+  set onPushInterest(fn: (enabled: boolean) => void) {
+    this.pushInterestSlot = fn
+  }
+
+  get onCalendar(): (message: string) => void {
+    return (message: string) => {
+      this.notifyCalendar(message)
+    }
+  }
+
+  set onCalendar(fn: (message: string) => void) {
+    this.calendarSlot = fn
+  }
+
+  addPushInterestListener(fn: (enabled: boolean) => void): () => void {
+    this.pushInterestListeners.add(fn)
+    return () => {
+      this.pushInterestListeners.delete(fn)
+    }
+  }
+
+  addCalendarListener(fn: (message: string) => void): () => void {
+    this.calendarListeners.add(fn)
+    return () => {
+      this.calendarListeners.delete(fn)
+    }
+  }
+
+  private notifyPushInterest(enabled: boolean): void {
+    try { this.pushInterestSlot(enabled) } catch {}
+    this.pushInterestListeners.forEach((listener: (on: boolean) => void) => {
+      try { listener(enabled) } catch {}
+    })
+  }
+
+  private notifyCalendar(message: string): void {
+    try { this.calendarSlot(message) } catch {}
+    this.calendarListeners.forEach((listener: (msg: string) => void) => {
+      try { listener(message) } catch {}
+    })
+  }
 
   init(context: common.UIAbilityContext): void {
     this.context = context
     try {
       this.store = preferences.getPreferencesSync(context, { name: 'vital_device' })
-    } catch {
+    } catch (e) {
+      vLog.warn('Device', 'getPreferencesSync failed', e as Error)
       // Start in system mode without opting into device services when preferences are unavailable.
       this.store = undefined
       return
     }
     const preferred = this.mode()
     if (preferred !== 'system') {
-      try { this.applyMode(preferred) } catch { /* Retain other preferences if the OS rejects the theme. */ }
+      try {
+        this.applyMode(preferred)
+      } catch (e) {
+        vLog.warn('Device', 'applyMode failed on init', e as Error)
+      }
     }
   }
 
@@ -64,8 +124,85 @@ class Device {
       if (!this.store) throw new Error('偏好不可用')
       this.store.putSync(key, value)
       this.store.flushSync()
-    } catch {
+    } catch (e) {
+      vLog.warn('Device', 'remember failed for ' + key, e as Error)
       throw new Error('未能保存本机设置，请稍后重试')
+    }
+  }
+
+  lastTab(): string {
+    try {
+      const saved = this.store?.getSync(LAST_TAB_KEY, '') as string || ''
+      return tabs.includes(saved) ? saved : 'today'
+    } catch (e) {
+      vLog.warn('Device', 'read lastTab failed', e as Error)
+      return 'today'
+    }
+  }
+
+  saveLastTab(route: string): void {
+    if (!tabs.includes(route) || !this.store) return
+    try {
+      this.store.putSync(LAST_TAB_KEY, route)
+      this.store.flushSync()
+    } catch (e) {
+      vLog.warn('Device', 'saveLastTab failed', e as Error)
+    }
+  }
+
+  clearLastTab(): void {
+    if (!this.store) return
+    try {
+      this.store.putSync(LAST_TAB_KEY, '')
+      this.store.flushSync()
+    } catch (e) {
+      vLog.warn('Device', 'clearLastTab failed', e as Error)
+    }
+  }
+
+  // Persist only non-sensitive profile metadata for offline read-only cold start.
+  cacheUserProfile(user: Obj): void {
+    const id = str(user, 'id')
+    if (!id || !this.store) return
+    const profile: Obj = {
+      id: id,
+      displayName: str(user, 'displayName'),
+      email: str(user, 'email'),
+      timezone: str(user, 'timezone', 'Asia/Shanghai'),
+      weekStartsOn: num(user, 'weekStartsOn', 1),
+      avatarUrl: str(user, 'avatarUrl')
+    }
+    try {
+      this.store.putSync(CACHED_USER_KEY, JSON.stringify(profile))
+      this.store.flushSync()
+    } catch (e) {
+      vLog.warn('Device', 'cacheUserProfile failed', e as Error)
+    }
+  }
+
+  readCachedUserProfile(): Obj | null {
+    if (!this.store) return null
+    try {
+      const raw = this.store.getSync(CACHED_USER_KEY, '') as string || ''
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as Obj
+      if (parsed && typeof parsed === 'object' && typeof parsed.id === 'string' && parsed.id.length > 0) {
+        return parsed
+      }
+      return null
+    } catch (e) {
+      vLog.warn('Device', 'readCachedUserProfile failed', e as Error)
+      return null
+    }
+  }
+
+  clearCachedUserProfile(): void {
+    if (!this.store) return
+    try {
+      this.store.putSync(CACHED_USER_KEY, '')
+      this.store.flushSync()
+    } catch (e) {
+      vLog.warn('Device', 'clearCachedUserProfile failed', e as Error)
     }
   }
 
@@ -133,9 +270,15 @@ class Device {
 
   async disconnect(): Promise<void> {
     this.stop()
+    this.clearCachedUserProfile()
+    this.clearLastTab()
     this.onPushInterest(false)
     await this.binding.reset()
-    try { await notificationManager.setBadgeNumber(0) } catch {}
+    try {
+      await notificationManager.setBadgeNumber(0)
+    } catch (e) {
+      vLog.warn('Device', 'clear badge on disconnect failed', e as Error)
+    }
   }
 
   async notificationsAllowed(): Promise<boolean> {
@@ -232,6 +375,9 @@ class Device {
       const day = todayIn(zone)
       const start = atZone(day, zone)
       const end = atZone(shiftDay(day, 8), zone)
+      const startMs = Date.parse(start)
+      const endMs = Date.parse(end)
+      const queryStartMs = Date.parse(atZone(shiftDay(day, -7), zone))
       const calendars = await calendarManager.getCalendarManager(this.context).getAllCalendars()
       if (!calendars.length) throw new Error('未找到可读日历，保留原有任务')
       let installation = this.store?.getSync('calendar.id', '') as string
@@ -242,19 +388,23 @@ class Device {
       const items: Obj[] = []
       const keys: Set<string> = new Set()
       for (const calendar of calendars) {
-        const events = await calendar.queryEventInstances(Date.parse(start), Date.parse(end))
+        if (items.length >= 200) break
+        const events = await calendar.queryEventInstances(queryStartMs, endMs)
         for (const event of events) {
-          if (event.id === undefined || !Number.isFinite(event.startTime)) throw new Error('日历数据不完整，已跳过本次同步')
-          if (event.startTime < Date.parse(start) || event.startTime >= Date.parse(end)) continue
+          if (items.length >= 200) break
+          if (event.id === undefined || !Number.isFinite(event.startTime)) continue
+          const hasEnd = Number.isFinite(event.endTime) && event.endTime > event.startTime
+          const eventEnd = hasEnd ? event.endTime : event.startTime + 1
+          if (!(eventEnd > startMs && event.startTime < endMs)) continue
           const title = (event.title || '').trim()
           if (!title) continue
           const instant = new Date(event.startTime).toISOString()
           const dayKey = event.recurrenceRule ? ':' + localStamp(instant, zone).slice(0, 10) : ''
           const key = 'harmony:' + installation + ':' + calendar.id + ':' + event.id + dayKey
-          if (keys.has(key) || items.length >= 200) throw new Error('日历条目重复或超过 200 条，已跳过本次同步')
+          if (keys.has(key)) continue
           keys.add(key)
           items.push({ key: key, title: title.slice(0, 500), start: instant,
-            end: event.endTime > event.startTime ? new Date(event.endTime).toISOString() : null,
+            end: hasEnd ? new Date(event.endTime).toISOString() : null,
             allDay: event.isAllDay === true })
         }
       }
@@ -268,8 +418,9 @@ class Device {
       this.lastSnapshot = snapshot
       this.lastUpload = Date.now()
       this.onCalendar('未来八天已同步，共 ' + items.length + ' 项日程')
-      if (num(result, 'created') + num(result, 'updated') + num(result, 'removed') > 0) api.onChange()
+      if (num(result, 'created') + num(result, 'updated') + num(result, 'removed') > 0) api.onChange('tasks')
     } catch (e) {
+      vLog.warn('Device', 'calendar sync failed', e as Error)
       if (owner === str(api.user, 'id')) this.onCalendar('日历同步暂停 · ' + (e as Error).message)
     } finally {
       this.syncing = false

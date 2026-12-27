@@ -45,7 +45,10 @@ export struct Welcome {
             .fontSize(VType.body).lineHeight('24fp').fontColor($r('app.color.muted'))
         }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: VSpace.sm, bottom: VSpace.sm })
         VAction({ label: ['去收集', '去今天', '去复盘'][this.index], mode: 'primary', fill: true,
-          tap: () => this.finish(['inbox', 'today', 'reports'][this.index]) })
+          tap: () => {
+            if (this.index === 2) api.patch('/auth/onboarding', { openedWeekly: true }).catch(() => {})
+            this.finish(['inbox', 'today', 'reports'][this.index])
+          } })
         Row() {
           VAction({ label: '跳过引导', mode: 'plain', tap: () => { this.complete(true) } })
           Blank()

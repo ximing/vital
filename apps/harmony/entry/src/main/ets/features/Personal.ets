@@ -7,6 +7,7 @@ import { Preferences } from './personal/Preferences'
 export struct Personal {
   @Prop route: string
   @Prop entityId: string
+  @Prop selectedId: string = ''
   @Prop selectionRevision: number = 0
   @Prop @Watch('refreshVisible') revision: number
   @Prop @Watch('paneChanged') paneWidth: number
@@ -37,7 +38,8 @@ export struct Personal {
         Preferences({ revision: this.viewRevision, paneWidth: this.paneWidth, entityId: this.entityId,
           selectionRevision: this.selectionRevision, go: this.go })
       } else if (this.route === 'threads' || this.route === 'thread') {
-        Threads({ paneWidth: this.paneWidth, detail: this.route === 'thread', entity: this.entityId, revision: this.viewRevision,
+        Threads({ paneWidth: this.paneWidth, detail: this.route === 'thread', entity: this.entityId,
+          selectedId: this.selectedId, revision: this.viewRevision,
           go: this.go, back: this.back })
       } else if (this.route === 'activity' || this.route === 'memory') {
         AssistantPanel({ paneWidth: this.paneWidth, entityId: this.entityId, memory: this.route === 'memory', revision: this.viewRevision, go: this.go })

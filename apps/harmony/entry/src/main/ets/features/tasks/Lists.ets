@@ -90,7 +90,9 @@ export struct Lists {
 
   private async icon(): Promise<void> {
     const image = await api.pickImage()
+    if (!image) return
     const id = str(image, 'id')
+    if (!id) return
     await api.post('/uploads/' + id + '/bind', { ownerType: 'list', ownerId: this.target })
     await this.update({ iconAttachmentId: id, icon: null })
   }
@@ -137,7 +139,7 @@ export struct Lists {
       VAction({ label: '图片图标', tap: () => this.run(() => this.icon()) })
       ForEach(['📌', '📚', '🏃', '💡', '🏠', '💼', '🎯', '🌿', '✨', '📝', '🧪', '🧳', '⭐', '🌱', '✈️'], (icon: string) => {
         VAction({ label: icon, tap: () => this.run(() => this.update({ icon: icon, iconAttachmentId: null })) })
-      })
+      }, (icon: string) => icon)
       VAction({ label: '清除图标', tap: () => this.run(() => this.update({ icon: null, iconAttachmentId: null })) })
       VAction({ label: '归档', tap: () => this.confirm(row, true) })
       VAction({ label: '删除', danger: true, tap: () => this.confirm(row, false) })
@@ -162,7 +164,7 @@ export struct Lists {
           }.width('100%').padding({ left: VSpace.md, right: VSpace.md }).constraintSize({ minHeight: VSize.hit })
             .backgroundColor(id === this.selected ? $r('app.color.selected') : $r('app.color.surface'))
             .accessibilitySelected(id === this.selected).onClick(() => this.select(id))
-        })
+        }, (id: string) => id)
       }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
         .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.subtle).clip(true)
       Row() {
@@ -194,7 +196,8 @@ export struct Lists {
         if (this.target === str(row, 'id')) {
           this.manage(row)
         }
-      })
+      }, (row: Obj) => str(row, 'id') + ':' + str(row, 'name') + ':' + String(flag(row, 'pinned')) + ':' +
+        str(row, 'icon') + ':' + str(row, 'iconUrl') + ':' + str(row, 'parentId') + ':' + str(row, 'updatedAt'))
     }.alignItems(HorizontalAlign.Start).width('100%').enabled(!this.busy)
   }
 }

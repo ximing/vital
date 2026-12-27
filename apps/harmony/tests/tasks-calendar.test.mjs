@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { adjustDraft, calendarPatch, draftMinutes, shiftBlock } from '../entry/src/main/ets/features/tasks/Model.ts'
-import { Block, dragDay, dragMinutes, firstColumn, monthPreview, monthRows, place, quarterAt, visibleDays, weekdayShift } from '../entry/src/main/ets/features/tasks/Calendar.ts'
+import { applyOptimisticInstance, Block, dragDay, dragMinutes, firstColumn, groupBlocksByDay, monthPreview, monthRows, place, quarterAt, visibleDays, weekdayShift } from '../entry/src/main/ets/features/tasks/Calendar.ts'
 
 test('the interval slider can move and resize drafts without crossing midnight or either edge', () => {
   const a = '2026-12-31T09:00'
@@ -108,4 +109,58 @@ test('rescheduling a deadline-only point never invents a start; calendar mirrors
   assert.deepEqual(calendarPatch({ startAt: due }, [due, due], later, later, false, 'UTC'), { startAt: later })
   assert.deepEqual(calendarPatch(row, [due, due], due, later, false, 'UTC'), { startAt: due, dueAt: later })
   assert.throws(() => calendarPatch({ ...row, calendarKey: 'mirror' }, [due, due], later, later, false, 'UTC'))
+})
+
+test('grouping calendar blocks by day builds O(1) buckets while preserving block order', () => {
+  const days = ['2026-12-26', '2026-12-27']
+  const items = place([
+    { title: 'morning', occurrenceAt: '2026-12-26T09:00', endsAt: '2026-12-26T10:00' },
+    { title: 'allday', isAllDay: true, occurrenceAt: '2026-12-26T00:00' },
+    { title: 'next', occurrenceAt: '2026-12-27T11:00' }
+  ], days, stamp => stamp)
+  const grouped = groupBlocksByDay(items)
+  assert.deepEqual(grouped.get('2026-12-26').map(b => b.row.title), ['allday', 'morning'])
+  assert.deepEqual(grouped.get('2026-12-27').map(b => b.row.title), ['next'])
+  assert.equal(grouped.get('2026-12-28'), undefined)
+})
+
+test('optimistic drag instance update moves only the matching occurrence and preserves source rows', () => {
+  const original = [
+    { taskId: 't1', title: '站会', occurrenceAt: '2026-12-26T09:00', endsAt: '2026-12-26T09:30' },
+    { taskId: 't2', title: '评审', occurrenceAt: '2026-12-26T10:00', endsAt: '2026-12-26T11:00' }
+  ]
+  const next = applyOptimisticInstance(original, 't1', '2026-12-26T09:00', '2026-12-26T10:15', '2026-12-26T10:45')
+  assert.equal(original[0].occurrenceAt, '2026-12-26T09:00')
+  assert.equal(next[0].occurrenceAt, '2026-12-26T10:15')
+  assert.equal(next[0].endsAt, '2026-12-26T10:45')
+  assert.equal(next[1], original[1])
+  const placed = place(next, ['2026-12-26'], s => s)
+  assert.deepEqual(placed.map(b => [b.row.taskId, b.start, b.until, b.lanes]), [
+    ['t2', 600, 660, 2],
+    ['t1', 615, 645, 2]
+  ])
+})
+
+test('Schedule binds foreground clock control, direct drag commit, resize handles and bindSheet flows', () => {
+  const scheduleView = readFileSync(new URL('../entry/src/main/ets/features/tasks/Schedule.ets', import.meta.url), 'utf8')
+  assert.match(scheduleView, /@StorageProp\('vital_foreground'\) @Watch\('onForegroundChange'\) appForeground: boolean = true/)
+  assert.match(scheduleView, /private async commitDrag\(/)
+  assert.match(scheduleView, /this\.blockHeight\(block\) >= 36/)
+  assert.match(scheduleView, /LongPressGesture\(\{ duration: 220 \}\)/)
+  assert.doesNotMatch(scheduleView, /LongPressGesture\(\{ duration: 380 \}\)/)
+  assert.match(scheduleView, /\.bindSheet\(\$\$this\.createSheetOpen, this\.createDockSheet\(\), \{\s*detents: \[SheetSize\.FIT_CONTENT\]/)
+  assert.match(scheduleView, /label: '详细调整'/)
+  assert.match(scheduleView, /\.bindSheet\(\$\$this\.daySheetOpen, this\.monthDaySheet\(\), \{\s*detents: \[SheetSize\.MEDIUM, SheetSize\.LARGE\]/)
+  assert.match(scheduleView, /NestedScrollMode\.PARENT_FIRST[\s\S]*?NestedScrollMode\.SELF_FIRST/)
+  const saveBody = scheduleView.slice(scheduleView.indexOf('private async save('), scheduleView.indexOf('private blockKey('))
+  assert.doesNotMatch(saveBody, /this\.open\(|this\.refresh\(/)
+  assert.match(scheduleView, /private isPointEvent\(block: Block\): boolean/)
+  assert.match(scheduleView, /pointChip\(block: Block\)/)
+  assert.match(scheduleView, /\.height\(22\)/)
+  assert.match(scheduleView, /VCalendarSheet\(\{/)
+  assert.match(scheduleView, /\.bindSheet\(\$\$this\.datePickerOpen, this\.jumpCalendarSheet\(\)/)
+  assert.match(scheduleView, /createCoalescedRunner\(\)/)
+  assert.match(scheduleView, /taskWrites\.subscribe\(/)
+  assert.match(scheduleView, /taskWrites\.overlay\(/)
+  assert.match(scheduleView, /taskWrites\.enqueue\(/)
 })

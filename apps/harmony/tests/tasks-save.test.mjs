@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { SaveQueue } from '../entry/src/main/ets/features/tasks/SaveQueue.ts'
-import { editorBody, parseReady, shortcutPatch, TaskFields, taskSections, versionedPatch } from '../entry/src/main/ets/features/tasks/Model.ts'
+import { cloneTaskFields, decodeHtmlEntities, editorBody, onlyTitleChanged, parseReady, shortcutPatch, TaskFields, taskFieldsEqual, taskSections, versionedPatch } from '../entry/src/main/ets/features/tasks/Model.ts'
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const row = { id: 'task', listId: 'list', title: 'task', notes: 'notes', priority: 0, updatedAt: 'v1' }
@@ -143,4 +144,119 @@ test('reapplying a conflicting draft sends only local fields against a freshly r
   const patch = versionedPatch(remote, editorBody(draft, row, previous))
   assert.deepEqual(patch, { notes: 'new', expectedUpdatedAt: 'v2' })
   assert.equal(row.notes, 'notes')
+})
+
+test('task field equality detects edits without JSON serialization and identifies title-only clearing', () => {
+  const large = 'x'.repeat(50000)
+  const base = new TaskFields({ ...row, notes: large, tagIds: ['a', 'b'] }, 'UTC')
+  const copy = cloneTaskFields(base)
+  assert.equal(taskFieldsEqual(base, copy), true)
+  assert.equal(onlyTitleChanged(base, copy), false)
+  copy.title = '   '
+  assert.equal(taskFieldsEqual(base, copy), false)
+  assert.equal(onlyTitleChanged(base, copy), true)
+  copy.tagIds.push('c')
+  assert.equal(onlyTitleChanged(base, copy), false)
+  assert.deepEqual(base.tagIds, ['a', 'b'])
+})
+
+test('new tasks can configure delegable and isMilestone while keeping defaults sparse', () => {
+  const form = new TaskFields({ listId: 'list', title: '新任务', outcomeId: 'thread-1' }, 'UTC')
+  assert.equal(Object.hasOwn(editorBody(form, {}), 'delegable'), false)
+  assert.equal(Object.hasOwn(editorBody(form, {}), 'isMilestone'), false)
+  form.delegable = true
+  form.isMilestone = true
+  const body = editorBody(form, {})
+  assert.equal(body.delegable, true)
+  assert.equal(body.isMilestone, true)
+  form.outcomeId = ''
+  assert.equal(Object.hasOwn(editorBody(form, {}), 'isMilestone'), false)
+})
+
+test('note preview entity decoding handles basic HTML entities without double decoding', () => {
+  assert.equal(decodeHtmlEntities('A &amp; B &lt;tag&gt; &quot;hi&quot; &#39;ok&#39;'), 'A & B <tag> "hi" \'ok\'')
+  assert.equal(decodeHtmlEntities('&amp;lt;literal&amp;gt;'), '&lt;literal&gt;')
+  assert.equal(decodeHtmlEntities('plain text'), 'plain text')
+})
+
+test('section keys stay stable across single-task edits and Tasks/Editor contracts hold', () => {
+  const lists = [{ id: 'sub', name: '子清单', parentId: 'list', kind: 'user' }]
+  const before = taskSections([{ ...row, id: 'a', title: '旧标题' }, { ...row, id: 'b', listId: 'sub' }], lists, 'list', 'UTC', false)
+  const after = taskSections([{ ...row, id: 'a', title: '新标题', priority: 2 }, { ...row, id: 'b', listId: 'sub' }], lists, 'list', 'UTC', false)
+  assert.deepEqual(before.map(g => g.key), ['main:list:open', 'category:sub'])
+  assert.deepEqual(after.map(g => g.key), before.map(g => g.key))
+
+  const tasksView = readFileSync(new URL('../entry/src/main/ets/features/Tasks.ets', import.meta.url), 'utf8')
+  assert.match(tasksView, /function sectionKey\(group: TaskSection\): string \{\s*return group\.key\s*\}/)
+  assert.doesNotMatch(tasksView, /function taskRowKey\(/)
+  assert.match(tasksView, /,\s*\(row: Obj\) => str\(row, 'id'\)\)/)
+  assert.match(tasksView, /snap\['dueAt'\] = live\['dueAt'\] \?\? null/)
+  assert.match(tasksView, /this\.undo = completionId\s+this\.scheduleUndoHide\(\)/)
+  assert.match(tasksView, /const QUICK_TIMES = \['09:00', '14:00', '18:00', '21:00'\]/)
+  assert.match(tasksView, /const PARSE_STAGES = \['理解任务意图…', '提取时间与优先级…', '匹配清单与标签…'\]/)
+  assert.match(tasksView, /\.bindSheet\(\$\$this\.showLists, this\.listsSheet\(\), \{\s*detents: \[SheetSize\.MEDIUM, SheetSize\.LARGE\]/)
+  assert.match(tasksView, /\.bindSheet\(\$\$this\.similarOpen, this\.similarSheet\(\), \{\s*detents: \[SheetSize\.FIT_CONTENT, SheetSize\.MEDIUM\]/)
+
+  const editorView = readFileSync(new URL('../entry/src/main/ets/features/tasks/Editor.ets', import.meta.url), 'utf8')
+  assert.match(editorView, /this\.savedAt = localStamp\(new Date\(\)\.toISOString\(\), this\.form\.zone\)\.slice\(11\)/)
+  assert.match(editorView, /'已保存 ' \+ this\.savedAt/)
+
+  // Virtualized grouped List + delta merge + coalesced refresh + taskWrites + skeleton + global toast
+  assert.match(tasksView, /class TaskRowSource implements IDataSource/)
+  assert.match(tasksView, /ListItemGroup\(\{ header: this\.sectionHeader\(group\) \}\)/)
+  assert.match(tasksView, /LazyForEach\(this\.sourceForSection\(group\.key\)/)
+  assert.match(tasksView, /\.cachedCount\(6\)\.edgeEffect\(VScroll\.edge, VScroll\.page\)/)
+  assert.match(tasksView, /sync\.addDeltaListener\(/)
+  assert.match(tasksView, /createCoalescedRunner\(\)/)
+  assert.match(tasksView, /api\.getShared\('\/today'\)/)
+  assert.match(tasksView, /api\.getShared\('\/lists'\)/)
+  assert.match(tasksView, /api\.getShared\('\/tags'\)/)
+  assert.match(tasksView, /taskWrites\.overlay\(/)
+  assert.match(tasksView, /taskWrites\.enqueue\(/)
+  assert.match(tasksView, /taskWrites\.subscribe\(/)
+  assert.match(tasksView, /VSkeletonRows\(\{ count: 5 \}\)/)
+  assert.match(tasksView, /vToast\.success\('已完成任务'/)
+
+  // Companion shares /today + coalesces refresh + subscribes to taskWrites
+  const companionView = readFileSync(new URL('../entry/src/main/ets/features/Companion.ets', import.meta.url), 'utf8')
+  assert.match(companionView, /api\.getShared\('\/today'\)/)
+  assert.match(companionView, /createCoalescedRunner\(\)/)
+  assert.match(companionView, /taskWrites\.subscribe\(/)
+  assert.match(companionView, /taskWrites\.overlay\(/)
+
+  // Controls & Editor integrate VCalendarSheet (keeping time wheel), taskWrites, and global undo toast
+  const controlsView = readFileSync(new URL('../entry/src/main/ets/features/tasks/Controls.ets', import.meta.url), 'utf8')
+  assert.match(controlsView, /VCalendarSheet\(\{/)
+  assert.match(controlsView, /\.bindSheet\(\$\$this\.calendarOpen, this\.calendarSheet\(\)/)
+  assert.match(controlsView, /showTimePickerDialog\(/)
+  assert.match(editorView, /VCalendarSheet\(\{/)
+  assert.match(editorView, /\.bindSheet\(\$\$this\.calendarSheetOpen, this\.dueCalendarSheet\(\)/)
+  assert.match(editorView, /taskWrites\.enqueue\(/)
+  assert.match(editorView, /taskWrites\.overlay\(/)
+  assert.match(editorView, /taskWrites\.subscribe\(/)
+  assert.match(editorView, /vToast\.success\('已完成任务'/)
+})
+
+test('Tasks supports UDMF drop and offline OCR; Editor supports Ctrl+S shortcut and OCR notes', () => {
+  const tasksView = readFileSync(new URL('../entry/src/main/ets/features/Tasks.ets', import.meta.url), 'utf8')
+  assert.match(tasksView, /import \{ DROP_TYPES, extractDrop \} from '\.\.\/core\/DropHelper'/)
+  assert.match(tasksView, /import \{ visionOcr \} from '\.\.\/core\/VisionOcr'/)
+  assert.match(tasksView, /\.allowDrop\(DROP_TYPES\)/)
+  assert.match(tasksView, /\.onDragEnter\(/)
+  assert.match(tasksView, /\.onDragLeave\(/)
+  assert.match(tasksView, /\.onDrop\(\(event: DragEvent\)/)
+  assert.match(tasksView, /extractDrop\(event\)/)
+  assert.match(tasksView, /松手创建待办/)
+  assert.match(tasksView, /vToast\.success\('已填入待办内容，点提交即可创建'\)/)
+  assert.match(tasksView, /visionOcr\.pickAndRecognize\(\)/)
+  assert.match(tasksView, /label: this\.scanningOcr \? '识别中…' : '识图'/)
+  assert.match(tasksView, /vToast\.success\('已识别图片文字'\)/)
+
+  const editorView = readFileSync(new URL('../entry/src/main/ets/features/tasks/Editor.ets', import.meta.url), 'utf8')
+  assert.match(editorView, /import \{ visionOcr \} from '\.\.\/\.\.\/core\/VisionOcr'/)
+  assert.match(editorView, /\.keyboardShortcut\('s', \[ModifierKey\.CTRL\],/)
+  assert.match(editorView, /vToast\.success\('已保存'\)/)
+  assert.match(editorView, /label: this\.scanningOcr \? '识别中…' : '识图插入'/)
+  assert.match(editorView, /visionOcr\.pickAndRecognize\(\)/)
+  assert.match(editorView, /vToast\.success\('已插入识别文字'\)/)
 })

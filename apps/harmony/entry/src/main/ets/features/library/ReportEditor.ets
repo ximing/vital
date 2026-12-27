@@ -1,6 +1,7 @@
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius, VShadow } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment } from '../../design/Controls'
+import { vToast } from '../../design/Feedback'
 import { common } from '@kit.AbilityKit'
 import { AiNotice } from '../AiNotice'
 import { Markdown } from './Markdown'
@@ -8,16 +9,17 @@ import { pasteboard } from '@kit.BasicServicesKit'
 import { api, ApiError } from '../../core/Api'
 import { guard } from '../../core/Guard'
 import { Obj, obj, str, num, rows } from '../../core/Json'
+import { visionOcr } from '../../core/VisionOcr'
 import { DocumentTitle, notice, Issue, markChecklist } from './Controls'
 import { draftEmbeds, insertEntity, mergeReportDraft, notesOf, reportRefreshMode, ReportLine, reportPatch, writeNotes } from './Model'
-import { EditedText, formats, formatSelection, insertPicture, webUrl, weeklyExcerpt } from './Model'
-import { dailyOrigin, generatedDailyNotes, reportClipboard, reportNotice, ReportPreviewPart, reportPreviewParts } from './Model'
+import { EditedText, formatClock, formats, formatSelection, insertPicture, webUrl, weeklyExcerpt } from './Model'
+import { dailyOrigin, generatedDailyNotes, reportClipboard, reportNotice, ReportPreviewPart, reportPreviewParts, textFingerprint } from './Model'
 import { SearchPanel } from './Search'
 import { Review } from './Review'
 
 @Component
 export struct ReportEditor {
-  @Prop reportId: string
+  @Prop @Watch('onReportChange') reportId: string
   @Prop @Watch('refresh') revision: number
   @Prop paneWidth: number
   go: (route: string, id: string) => void = () => {}
@@ -34,6 +36,9 @@ export struct ReportEditor {
   @State private origin: string = ''
   @State private originError: boolean = false
   @State private checkingOrigin: boolean = false
+  @State private previewParts: ReportPreviewPart[] = []
+  @State private weeklyInsight: string = ''
+  @State private weeklyGoals: string = ''
   private generatedNotes: string[] = []
   private originRequest: number = 0
   @State private mode: number = 0
@@ -44,6 +49,12 @@ export struct ReportEditor {
   @State private saving: boolean = false
   @State private conflict: boolean = false
   @State private action: string = ''
+  @State private uploading: boolean = false
+  @State private uploadPercent: number = 0
+  @State private ocrBusy: boolean = false
+  private uploadCancelled: boolean = false
+  private lastEditMode: number = 0
+  private lastInteractiveTapAt: number = 0
   @State private href: string = ''
   @State private showFormat: boolean = false
   @State private showLink: boolean = false
@@ -53,22 +64,97 @@ export struct ReportEditor {
   private notesController: TextAreaController = new TextAreaController()
   private bodyController: TextAreaController = new TextAreaController()
   private autosave: number = -1
+  private selectionTimer: number = -1
+  private pollTimer: number = -1
+  private pollCancel: (() => void) | null = null
+  private pendingRefresh: boolean = false
+  private activeReportId: string = ''
   private sequence: number = 0
   private mounted: boolean = false
   private writing: Promise<boolean> | null = null
 
   aboutToAppear(): void {
     this.mounted = true
-    guard.set('report', this.reportId, () => this.canLeave(), async () => { await this.flush() })
+    this.activeReportId = this.reportId
+    guard.set('report', this.activeReportId, () => this.canLeave(), async () => { await this.flush() })
     this.refresh()
   }
 
   aboutToDisappear(): void {
     this.mounted = false
+    if (this.uploading) this.cancelUpload()
+    this.stopPolling()
     this.originRequest++
     this.sequence++
-    guard.clear('report', this.reportId)
+    guard.clear('report', this.activeReportId || this.reportId)
     clearTimeout(this.autosave)
+    clearTimeout(this.selectionTimer)
+    this.selectionTimer = -1
+  }
+
+  private onReportChange(): void {
+    if (this.reportId === this.activeReportId) return
+    if (this.uploading) this.cancelUpload()
+    this.stopPolling()
+    clearTimeout(this.autosave)
+    clearTimeout(this.selectionTimer)
+    this.selectionTimer = -1
+    if (this.activeReportId) guard.clear('report', this.activeReportId)
+    this.activeReportId = this.reportId
+    this.originRequest++
+    this.sequence++
+    this.pendingRefresh = false
+    this.head = null
+    this.report = {}
+    this.embeds = {}
+    this.title = ''
+    this.body = ''
+    this.notes = ''
+    this.notesBase = ''
+    this.origin = ''
+    this.originError = false
+    this.checkingOrigin = false
+    this.generatedNotes = []
+    this.previewParts = []
+    this.weeklyInsight = ''
+    this.weeklyGoals = ''
+    this.insert = ''
+    this.showLink = false
+    this.href = ''
+    this.error = ''
+    this.saveError = ''
+    this.savedAt = ''
+    this.conflict = false
+    this.action = ''
+    this.ocrBusy = false
+    if (this.mounted) {
+      guard.set('report', this.activeReportId, () => this.canLeave(), async () => { await this.flush() })
+      this.refresh()
+    }
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer !== -1) {
+      clearTimeout(this.pollTimer)
+      this.pollTimer = -1
+    }
+    if (this.pollCancel) {
+      const cancel = this.pollCancel
+      this.pollCancel = null
+      cancel()
+    }
+  }
+
+  private waitPoll(ms: number): Promise<boolean> {
+    this.stopPolling()
+    return new Promise<boolean>((resolve) => {
+      this.pollCancel = () => resolve(false)
+      this.pollTimer = setTimeout(() => {
+        this.pollTimer = -1
+        this.pollCancel = null
+        resolve(true)
+      }, ms)
+    })
   }
 
   private path(): string {
@@ -117,8 +203,12 @@ export struct ReportEditor {
   }
 
   private updateOrigin(): void {
+    const weekly = str(this.report, 'type') === 'weekly'
+    this.weeklyInsight = weekly ? weeklyExcerpt(this.body, '洞察') : ''
+    this.weeklyGoals = weekly ? weeklyExcerpt(this.body, '按目标') : ''
     this.origin = this.daily() ? dailyOrigin(this.notes, this.generatedNotes) :
-      str(this.report, 'type') === 'weekly' && weeklyExcerpt(this.body, '洞察') ? 'weekly' : ''
+      weekly && this.weeklyInsight ? 'weekly' : ''
+    this.previewParts = this.body.trim() ? reportPreviewParts(this.body, this.origin) : []
   }
 
   private async confirmGeneration(): Promise<boolean> {
@@ -159,6 +249,7 @@ export struct ReportEditor {
 
   private async refresh(): Promise<void> {
     if (this.action || this.saving || this.conflict) return
+    this.pendingRefresh = false
     const serial = ++this.sequence
     try {
       const hasReport = !!str(this.report, 'id')
@@ -188,9 +279,7 @@ export struct ReportEditor {
   }
 
   private clock(): string {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: str(api.user, 'timezone', 'UTC'), hour: '2-digit', minute: '2-digit', hour12: false
-    }).format(new Date())
+    return formatClock(new Date(), str(api.user, 'timezone', 'UTC'))
   }
 
   private changed(): void {
@@ -227,6 +316,8 @@ export struct ReportEditor {
         if (this.body === submittedBody && this.title === submittedTitle) {
           this.body = str(saved, 'bodyMd')
           this.title = str(saved, 'title')
+          this.notesBase = this.body
+          this.updateOrigin()
         }
         this.savedAt = this.clock()
       }
@@ -236,6 +327,11 @@ export struct ReportEditor {
       return false
     } finally {
       this.saving = false
+      if (this.pendingRefresh && this.mounted && !this.conflict && !this.action) {
+        this.pendingRefresh = false
+        this.head = null
+        this.refresh()
+      }
     }
   }
 
@@ -252,6 +348,60 @@ export struct ReportEditor {
     }
   }
 
+  private async shortcutSave(): Promise<void> {
+    if (!str(this.report, 'id') || this.action || this.saving || this.conflict || this.ocrBusy) return
+    if (!this.dirty()) {
+      vToast.success('当前已是最新内容')
+      return
+    }
+    const ok = await this.flush()
+    if (ok && this.mounted) {
+      vToast.success('已保存复盘')
+    }
+  }
+
+  private async recognizeInsert(): Promise<void> {
+    if (this.action || this.saving || this.conflict || this.ocrBusy) return
+    const mode = this.mode
+    const start = this.selectionStart
+    const end = this.selectionEnd
+    const before = this.textValue()
+    this.cancelInsert()
+    this.ocrBusy = true
+    try {
+      const recognized = await visionOcr.pickAndRecognize()
+      if (!this.mounted || recognized === null) return
+      const text = recognized.trim()
+      if (!text) {
+        vToast.error('未识别到有效文字')
+        return
+      }
+      if (this.mode === 2) {
+        this.switchMode(this.lastEditMode === 1 ? 1 : 0)
+        const current = this.textValue()
+        const prefix = current && !current.endsWith('\n') ? '\n' : ''
+        const value = current + prefix + text
+        const caret = value.length
+        this.replaceSelection({ value: value, start: caret, end: caret })
+      } else {
+        const current = this.textValue()
+        const sameTarget = mode === this.mode && before === current
+        const a = sameTarget ? Math.max(0, Math.min(start, end, current.length)) : current.length
+        const b = sameTarget ? Math.max(0, Math.min(Math.max(start, end), current.length)) : current.length
+        const head = current.slice(0, a)
+        const tail = current.slice(b)
+        const inserted = (head && !head.endsWith('\n') && text.includes('\n') ? '\n' : '') + text
+        const caret = a + inserted.length
+        this.replaceSelection({ value: head + inserted + tail, start: caret, end: caret })
+      }
+      vToast.success('已插入识别文字')
+    } catch (err) {
+      if (this.mounted) vToast.error((err as Error).message || '识图插入失败，请稍后重试')
+    } finally {
+      if (this.mounted) this.ocrBusy = false
+    }
+  }
+
   private async confirmDiscard(message: string): Promise<boolean> {
     try {
       const answer = await this.getUIContext().getPromptAction().showDialog({
@@ -265,7 +415,19 @@ export struct ReportEditor {
   }
 
   private async canLeave(): Promise<boolean> {
-    if (this.action === '上传图片中…' || this.action === '合并修改中…') return false
+    if (this.action === '合并修改中…') return false
+    if (this.uploading) {
+      try {
+        const answer = await this.getUIContext().getPromptAction().showDialog({
+          title: '取消图片上传并离开？', message: '图片仍在上传中，离开将会取消当前上传。',
+          buttons: [{ text: '继续上传', color: $r('app.color.accent') }, { text: '取消并离开', color: $r('app.color.danger') }]
+        })
+        if (answer.index !== 1) return false
+        this.cancelUpload()
+      } catch {
+        return false
+      }
+    }
     if (await this.flush()) return true
     return this.confirmDiscard('当前复盘尚未保存。你可以返回编辑器，复制草稿后再离开。')
   }
@@ -289,7 +451,7 @@ export struct ReportEditor {
       this.copyDraft()
       return
     }
-    const text = this.daily() ? this.notes : weeklyExcerpt(this.body, '洞察')
+    const text = this.daily() ? this.notes : this.weeklyInsight
     this.copyText(reportNotice(this.origin) + '\n\n' + text)
   }
 
@@ -354,17 +516,20 @@ export struct ReportEditor {
     }
   }
 
-  private async generate(): Promise<void> {
+  private async generate(serial: number): Promise<void> {
     const before = notesOf(this.body, 'daily')
+    const targetId = this.reportId
     const queued = await api.post(this.path() + '/generate', {})
+    if (!this.mounted || serial !== this.sequence || targetId !== this.reportId) return
     if (str(queued, 'status') === 'disabled') {
       this.toast('AI 生成服务尚未启用')
       return
     }
     for (let i = 0; i < 20; i++) {
-      await new Promise<void>((resolve) => { setTimeout(() => resolve(), 3000) })
-      if (!this.mounted) return
+      const proceed = await this.waitPoll(3000)
+      if (!proceed || !this.mounted || serial !== this.sequence || targetId !== this.reportId) return
       const remote = await api.get(this.path())
+      if (!this.mounted || serial !== this.sequence || targetId !== this.reportId) return
       if (notesOf(str(remote, 'bodyMd'), 'daily') !== before) {
         this.adopt(remote)
         this.savedAt = this.clock()
@@ -372,27 +537,37 @@ export struct ReportEditor {
         return
       }
     }
-    this.toast('AI 仍在生成，请稍后再查看')
+    if (this.mounted && serial === this.sequence && targetId === this.reportId) {
+      this.toast('AI 仍在生成，请稍后再查看')
+    }
   }
 
   private async run(generate: boolean): Promise<void> {
     if (this.action || this.saving || this.conflict) return
     if (generate && !await this.confirmGeneration()) return
     if (!await this.flush() || !this.mounted || this.action) return
-    this.sequence++
+    const serial = ++this.sequence
     this.action = generate ? '正在用 AI 生成记录…' : '正在填充…'
     this.insert = ''
     try {
       if (generate) {
-        await this.generate()
+        await this.generate(serial)
       } else {
-        this.adopt(await api.post(this.path() + '/fill', { revision: num(this.report, 'revision') }))
+        const filled = await api.post(this.path() + '/fill', { revision: num(this.report, 'revision') })
+        if (!this.mounted || serial !== this.sequence) return
+        this.adopt(filled)
         this.savedAt = this.clock()
       }
     } catch (err) {
-      this.failed(err as Error)
+      if (this.mounted && serial === this.sequence) this.failed(err as Error)
     } finally {
+      this.stopPolling()
       this.action = ''
+      if (this.pendingRefresh && this.mounted && !this.saving && !this.conflict) {
+        this.pendingRefresh = false
+        this.head = null
+        this.refresh()
+      }
     }
   }
 
@@ -440,10 +615,17 @@ export struct ReportEditor {
   private switchMode(next: number): void {
     if (this.mode === next) return
     this.cancelInsert()
+    if (next === 0 || next === 1) this.lastEditMode = next
     if (next === 2) this.getUIContext().getFocusController().clearFocus()
     this.mode = next
     this.notesBase = this.body
     this.selectionStart = this.selectionEnd = this.textValue().length
+  }
+
+  private enterEditFromPreview(): void {
+    if (this.mode !== 2 || this.action || this.conflict) return
+    if (Date.now() - this.lastInteractiveTapAt < 300) return
+    this.switchMode(this.lastEditMode === 1 ? 1 : 0)
   }
 
   private textValue(): string {
@@ -474,7 +656,9 @@ export struct ReportEditor {
     const mode = this.mode
     this.onText(next.value)
     this.onSelection(next.start, next.end)
-    setTimeout(() => {
+    clearTimeout(this.selectionTimer)
+    this.selectionTimer = setTimeout(() => {
+      this.selectionTimer = -1
       if (!this.mounted || mode !== this.mode || next.value !== this.textValue()) return
       const controller = this.mode === 0 ? this.notesController : this.bodyController
       controller.setTextSelection(next.start, next.end)
@@ -496,6 +680,12 @@ export struct ReportEditor {
     this.href = ''
   }
 
+  private cancelUpload(): void {
+    if (!this.uploading) return
+    this.uploadCancelled = true
+    api.cancelPending('report-upload')
+  }
+
   private async addImage(): Promise<void> {
     if (this.action || this.saving || this.conflict) return
     const start = this.selectionStart
@@ -509,21 +699,67 @@ export struct ReportEditor {
     }
     this.cancelInsert()
     this.sequence++
-    this.action = '上传图片中…'
+    this.uploading = true
+    this.uploadPercent = 0
+    this.uploadCancelled = false
+    this.action = '上传图片 0%'
+    let uploadedId = ''
     try {
-      const uploaded = await api.pickImage()
+      const uploaded = await api.pickImage({
+        onProgress: (pct: number) => {
+          if (!this.mounted || !this.uploading) return
+          this.uploadPercent = Math.max(0, Math.min(100, Math.round(pct)))
+          this.action = '上传图片 ' + this.uploadPercent.toString() + '%'
+        },
+        tag: 'report-upload',
+        resumeKey: this.reportId
+      }) as Obj | null
+      if (!uploaded) return
       const id = str(uploaded, 'id')
-      if (!id || !this.mounted) return
+      if (!id) return
+      uploadedId = id
+      if (!this.mounted || this.uploadCancelled) {
+        try { await api.post('/uploads/' + encodeURIComponent(id) + '/abort', {}) } catch {}
+        uploadedId = ''
+        return
+      }
       await api.post('/uploads/' + encodeURIComponent(id) + '/bind', { ownerType: 'report', ownerId: this.reportId })
+      uploadedId = ''
       if (this.mounted) this.replaceSelection(insertPicture(this.textValue(), start, end, id))
     } catch (err) {
-      this.toast((err as Error).message)
+      if (uploadedId) {
+        try { await api.post('/uploads/' + encodeURIComponent(uploadedId) + '/abort', {}) } catch {}
+      }
+      if (this.mounted) {
+        if (this.uploadCancelled || (err instanceof ApiError && err.code === 'REQUEST_CANCELLED')) {
+          this.toast('已取消上传')
+        } else {
+          this.toast((err as Error).message)
+        }
+      }
     } finally {
+      this.uploading = false
+      this.uploadPercent = 0
+      this.uploadCancelled = false
       this.action = ''
     }
   }
 
+  private markEmbedDone(taskId: string): void {
+    const previous = obj(this.embeds, 'tasks')
+    const existing = obj(previous, taskId)
+    const nextTasks: Obj = {}
+    for (const key of Object.keys(previous)) nextTasks[key] = previous[key]
+    const updated: Obj = {}
+    for (const key of Object.keys(existing)) updated[key] = existing[key]
+    updated['status'] = 'done'
+    if (!str(updated, 'id')) updated['id'] = taskId
+    nextTasks[taskId] = updated
+    this.embeds = { tasks: nextTasks, inbox: obj(this.embeds, 'inbox') }
+  }
+
   private async openMarkdown(url: string): Promise<void> {
+    this.lastInteractiveTapAt = Date.now()
     if (!webUrl(url)) return
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext
@@ -534,6 +770,7 @@ export struct ReportEditor {
   }
 
   private async openReference(line: ReportLine): Promise<void> {
+    this.lastInteractiveTapAt = Date.now()
     if (this.changingTask || !line.id || line.gone) return
     if (line.kind === 'task' && !line.done) {
       this.changingTask = true
@@ -545,8 +782,14 @@ export struct ReportEditor {
         if (!this.mounted) return
         if (result.index === 1) {
           await api.post('/tasks/' + encodeURIComponent(line.id) + '/complete', {})
+          if (!this.mounted) return
+          this.markEmbedDone(line.id)
           this.head = null
-          if (this.mounted) this.refresh()
+          if (this.saving || this.action) {
+            this.pendingRefresh = true
+          } else {
+            this.refresh()
+          }
           return
         }
       } catch (err) {
@@ -574,6 +817,16 @@ export struct ReportEditor {
       .backgroundColor($r('app.color.secondarySurface'))
     } else if (this.saveError) {
       Issue({ message: this.saveError, retry: () => this.flush() })
+    } else if (this.uploading) {
+      Column({ space: VSpace.xs }) {
+        Row({ space: VSpace.sm }) {
+          Text('上传图片 ' + this.uploadPercent.toString() + '%')
+            .fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+          VAction({ label: '取消上传', mode: 'plain', tap: () => this.cancelUpload() })
+        }.width('100%').alignItems(VerticalAlign.Center)
+        Progress({ value: this.uploadPercent, total: 100, type: ProgressType.Linear })
+          .width('100%').height(4).color($r('app.color.accent')).backgroundColor($r('app.color.accentSoft'))
+      }.width('100%')
     } else if (this.action) {
       Text(this.action).fontSize(VType.control).fontColor($r('app.color.muted'))
     }
@@ -581,16 +834,22 @@ export struct ReportEditor {
 
   @Builder
   private preview() {
-    Column() {
-      if (this.body.trim()) {
-        ForEach(reportPreviewParts(this.body, this.origin), (part: ReportPreviewPart) => {
+    Column({ space: VSpace.xs }) {
+      if (this.previewParts.length) {
+        ForEach(this.previewParts, (part: ReportPreviewPart) => {
           Markdown({ body: part.text, embeds: this.embeds, copyEnabled: !part.attributed && !this.checkingOrigin,
             follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
-        }, (part: ReportPreviewPart, i: number) => i.toString() + String(part.attributed) + part.text)
+        }, (part: ReportPreviewPart, i: number) => i.toString() + ':' + (part.attributed ? '1' : '0') + ':' +
+          (this.checkingOrigin ? '1' : '0') + ':' + textFingerprint(part.text))
       } else {
-        Text('还没有正文').fontSize(VType.body).fontColor($r('app.color.muted'))
+        Text('还没有正文，轻点此处开始编辑').fontSize(VType.body).fontColor($r('app.color.muted'))
       }
+      Row({ space: VSpace.xs }) {
+        SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(12).fontColor([$r('app.color.subtle')])
+        Text('轻点正文直接编辑').fontSize(VType.caption).fontColor($r('app.color.subtle'))
+      }.margin({ top: VSpace.xs })
     }.width('100%').padding({ top: VSpace.xs, bottom: VSpace.sm }).alignItems(HorizontalAlign.Start)
+      .onClick(() => this.enterEditFromPreview())
   }
 
   @Builder
@@ -620,20 +879,24 @@ export struct ReportEditor {
   private insertBar() {
     Column() {
       Divider().color($r('app.color.line'))
-      Row() {
-        VAction({ label: '插入待办', mode: 'choice', active: this.insert === 'task',
-          tap: () => this.toggleInsert('task') })
-        VAction({ label: '插入收集', mode: 'choice', active: this.insert === 'inbox',
-          tap: () => this.toggleInsert('inbox') })
-        if (this.mode !== 2) {
-          VAction({ label: '图片', mode: 'choice', tap: () => this.addImage(), disabled: this.saving || this.conflict })
-          Blank()
-          VAction({ label: 'Aa 格式', mode: 'choice', active: this.showFormat, tap: () => {
-            this.showFormat = !this.showFormat
-            this.cancelInsert()
-          } })
+      Scroll() {
+        Row({ space: 2 }) {
+          VAction({ label: '插入待办', mode: 'choice', active: this.insert === 'task',
+            tap: () => this.toggleInsert('task') })
+          VAction({ label: '插入收集', mode: 'choice', active: this.insert === 'inbox',
+            tap: () => this.toggleInsert('inbox') })
+          if (this.mode !== 2) {
+            VAction({ label: '图片', mode: 'choice', tap: () => this.addImage(), disabled: this.saving || this.conflict || this.ocrBusy })
+            VAction({ label: this.ocrBusy ? '识别中…' : '识图插入', mode: 'choice',
+              tap: () => this.recognizeInsert(), disabled: this.saving || this.conflict || this.ocrBusy })
+            VAction({ label: 'Aa 格式', mode: 'choice', active: this.showFormat, tap: () => {
+              this.showFormat = !this.showFormat
+              this.cancelInsert()
+            } })
+          }
         }
-      }.width('100%')
+      }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Off)
+        .edgeEffect(VScroll.edge, VScroll.nested)
       if (this.mode !== 2 && this.showFormat) {
         this.formatBar()
       }
@@ -706,26 +969,31 @@ export struct ReportEditor {
         }.width('100%')
       }
       if (this.mode === 0 && str(this.report, 'type') === 'weekly') {
-        ForEach(['洞察', '按目标'], (heading: string) => {
-          if (weeklyExcerpt(this.body, heading)) {
-            Text(heading).fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
-              .margin({ top: VSpace.sm })
-            Markdown({ body: weeklyExcerpt(this.body, heading), embeds: this.embeds, copyEnabled: heading !== '洞察',
-              follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
-          }
-        }, (heading: string) => heading)
+        if (this.weeklyInsight) {
+          Text('洞察').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+            .margin({ top: VSpace.sm })
+          Markdown({ body: this.weeklyInsight, embeds: this.embeds, copyEnabled: false,
+            follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
+        }
+        if (this.weeklyGoals) {
+          Text('按目标').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+            .margin({ top: VSpace.sm })
+          Markdown({ body: this.weeklyGoals, embeds: this.embeds, copyEnabled: true,
+            follow: (url: string) => this.openMarkdown(url), reference: (line: ReportLine) => this.openReference(line) })
+        }
       }
       if (this.mode === 2) {
         this.preview()
       } else if (this.mode === 0) {
         TextArea({ text: this.notes, controller: this.notesController, placeholder: this.daily() ? '今天，想记下什么？' : '这段时间，有哪些收获和调整？' })
           .copyOption(this.daily() && (this.origin || this.checkingOrigin) ? CopyOptions.None : CopyOptions.LocalDevice)
-          .height(this.paneWidth > 560 ? 230 : 164).fontSize(VType.body).fontColor($r('app.color.ink'))
+          .constraintSize({ minHeight: this.paneWidth > 560 ? 230 : 164 }).fontSize(VType.body).fontColor($r('app.color.ink'))
           .lineHeight('26fp').placeholderColor($r('app.color.subtle')).padding({ top: VSpace.sm, bottom: VSpace.sm, left: 0, right: 0 })
           .backgroundColor(Color.Transparent).onChange((v: string) => this.onText(v))
           .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
       } else {
-        TextArea({ text: this.body, controller: this.bodyController, placeholder: '编辑 Markdown 全文' }).height(this.paneWidth > 600 ? 420 : 330)
+        TextArea({ text: this.body, controller: this.bodyController, placeholder: '编辑 Markdown 全文' })
+          .constraintSize({ minHeight: this.paneWidth > 600 ? 420 : 330 })
           .fontSize(VType.body).lineHeight('25fp').placeholderColor($r('app.color.subtle'))
           .padding({ top: VSpace.sm, bottom: VSpace.sm, left: 0, right: 0 }).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
           .copyOption(this.origin || this.checkingOrigin ? CopyOptions.None : CopyOptions.LocalDevice)
@@ -787,5 +1055,8 @@ export struct ReportEditor {
         }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 740 }).backgroundColor($r('app.color.canvas'))
+      .keyboardShortcut('s', [ModifierKey.CTRL], () => {
+        this.shortcutSave()
+      })
   }
 }

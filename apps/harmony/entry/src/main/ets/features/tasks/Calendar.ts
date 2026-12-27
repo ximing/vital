@@ -150,3 +150,26 @@ export function place(rows: Obj[], days: string[], stamp: (iso: string) => strin
   for (const member of group) member.lanes = lanes.length
   return blocks
 }
+
+export function groupBlocksByDay(blocks: Block[]): Map<string, Block[]> {
+  const byDay = new Map<string, Block[]>()
+  for (const block of blocks) {
+    const bucket = byDay.get(block.day)
+    if (bucket) bucket.push(block)
+    else byDay.set(block.day, [block])
+  }
+  return byDay
+}
+
+export function applyOptimisticInstance(
+  instances: Obj[], taskId: string, occurrenceAt: string, nextStart: string, nextEnd: string
+): Obj[] {
+  return instances.map((item: Obj) => {
+    if (String(item.taskId ?? '') !== taskId || String(item.occurrenceAt ?? '') !== occurrenceAt) return item
+    const copy: Obj = {}
+    for (const key of Object.keys(item)) copy[key] = item[key]
+    copy.occurrenceAt = nextStart
+    copy.endsAt = item.endsAt || nextEnd !== nextStart ? nextEnd : null
+    return copy
+  })
+}

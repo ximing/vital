@@ -225,14 +225,16 @@ export function ordered(rows: Obj[], key: string, ascending: boolean, zone: stri
 }
 
 export class TaskSection {
+  key: string
   kind: string
   title: string
   items: Obj[] = []
   count: number = 0
 
-  constructor(kind: string, title: string) {
+  constructor(kind: string, title: string, key: string = '') {
     this.kind = kind
     this.title = title
+    this.key = key || (kind + ':' + title)
   }
 }
 
@@ -242,16 +244,16 @@ export function taskSections(tasks: Obj[], lists: Obj[], listId: string, zone: s
   const children = listId.startsWith('smart:') ? [] : lists.filter((item: Obj) =>
     item.parentId === listId && item.kind === 'user' && !item.isArchived).sort((a: Obj, b: Obj) =>
     Number(a.sortOrder) - Number(b.sortOrder) || String(a.id).localeCompare(String(b.id)))
-  const pinned = new TaskSection('pinned', '置顶')
-  const late = new TaskSection('late', '已逾期')
+  const pinned = new TaskSection('pinned', '置顶', 'pinned')
+  const late = new TaskSection('late', '已逾期', 'late')
   const main = new TaskSection('main', children.length ? '本清单' : done ? '已完成' :
-    listId === 'smart:today' ? '今天' : '待办')
+    listId === 'smart:today' ? '今天' : '待办', 'main:' + listId + ':' + (done ? 'done' : 'open'))
   const sections = [pinned, late, main]
   const categories = new Map<string, TaskSection>()
   const roots = new Map<string, TaskSection>()
   const now = new Date()
   for (const child of children) {
-    const section = new TaskSection('category', String(child.name))
+    const section = new TaskSection('category', String(child.name), 'category:' + String(child.id))
     categories.set(String(child.id), section)
     sections.push(section)
   }
@@ -349,6 +351,73 @@ export class TaskFields {
   }
 }
 
+export function decodeHtmlEntities(text: string): string {
+  if (!text || !text.includes('&')) return text
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+export function upcomingDayLabel(name: string, daysUntil: number): string {
+  return daysUntil === 0 ? '今天是 ' + name : name + ' · ' + daysUntil + ' 天'
+}
+
+export function cloneTaskFields(source: TaskFields): TaskFields {
+  const copy = new TaskFields({}, source.zone)
+  copy.title = source.title
+  copy.notes = source.notes
+  copy.listId = source.listId
+  copy.outcomeId = source.outcomeId
+  copy.priority = source.priority
+  copy.status = source.status
+  copy.pinned = source.pinned
+  copy.delegable = source.delegable
+  copy.isMilestone = source.isMilestone
+  copy.tagIds = source.tagIds.slice()
+  copy.estimate = source.estimate
+  copy.zone = source.zone
+  copy.allDay = source.allDay
+  copy.start = source.start
+  copy.due = source.due
+  copy.repeat = source.repeat
+  copy.reminder = source.reminder
+  copy.remindAt = source.remindAt
+  return copy
+}
+
+export function taskFieldsEqual(a: TaskFields, b: TaskFields): boolean {
+  if (a.title !== b.title || a.notes !== b.notes || a.listId !== b.listId || a.outcomeId !== b.outcomeId ||
+    a.priority !== b.priority || a.status !== b.status || a.pinned !== b.pinned ||
+    a.delegable !== b.delegable || a.isMilestone !== b.isMilestone || a.estimate !== b.estimate ||
+    a.zone !== b.zone || a.allDay !== b.allDay || a.start !== b.start || a.due !== b.due ||
+    a.repeat !== b.repeat || a.reminder !== b.reminder || a.remindAt !== b.remindAt) return false
+  if (a.tagIds.length !== b.tagIds.length) return false
+  for (let i = 0; i < a.tagIds.length; i++) {
+    if (a.tagIds[i] !== b.tagIds[i]) return false
+  }
+  return true
+}
+
+export function onlyTitleChanged(baseline: TaskFields, current: TaskFields): boolean {
+  if (baseline.title === current.title) return false
+  if (baseline.notes !== current.notes || baseline.listId !== current.listId ||
+    baseline.outcomeId !== current.outcomeId || baseline.priority !== current.priority ||
+    baseline.status !== current.status || baseline.pinned !== current.pinned ||
+    baseline.delegable !== current.delegable || baseline.isMilestone !== current.isMilestone ||
+    baseline.estimate !== current.estimate || baseline.zone !== current.zone ||
+    baseline.allDay !== current.allDay || baseline.start !== current.start || baseline.due !== current.due ||
+    baseline.repeat !== current.repeat || baseline.reminder !== current.reminder ||
+    baseline.remindAt !== current.remindAt) return false
+  if (baseline.tagIds.length !== current.tagIds.length) return false
+  for (let i = 0; i < baseline.tagIds.length; i++) {
+    if (baseline.tagIds[i] !== current.tagIds[i]) return false
+  }
+  return true
+}
+
 export function newTaskFields(lists: Obj[], zone: string, list: string, day: string, today: string): TaskFields {
   const form = new TaskFields({}, zone)
   const inbox = !list || list.startsWith('smart:')
@@ -376,9 +445,9 @@ export function editorBody(f: TaskFields, task: Obj, baseline?: TaskFields): Obj
   if (f.status !== previous.status && f.status !== 'done') body.status = f.status
   if (!task.parentId && f.pinned !== previous.pinned) body.pinned = f.pinned
   if (f.outcomeId !== previous.outcomeId) body.outcomeId = f.outcomeId || null
-  if (!fresh && f.delegable !== previous.delegable) body.delegable = f.delegable
+  if (f.delegable !== previous.delegable) body.delegable = f.delegable
   const milestone = Boolean(f.outcomeId && f.isMilestone)
-  if (!fresh && milestone !== previous.isMilestone) body.isMilestone = milestone
+  if (milestone !== previous.isMilestone) body.isMilestone = milestone
   if (f.estimate !== previous.estimate) {
     const minutes = Number(f.estimate)
     if (!Number.isInteger(minutes) || minutes < 0 || minutes > 100000) throw new Error('预计用时应为 0 到 100000 分钟')
@@ -478,5 +547,35 @@ export function newestTasks(incoming: Obj[], current: Obj[]): Obj[] {
     const seen = known.get(String(next.id))
     if (seen && newerVersion(String(seen.updatedAt ?? ''), String(next.updatedAt ?? ''))) return seen
     return next
+  })
+}
+
+function threadSignalRank(row: Obj): number {
+  const signal = String(row.ruleSignal ?? '')
+  if (signal === 'alert') return 0
+  if (signal === 'up') return 1
+  return 2
+}
+
+function threadDeadlineMs(row: Obj): number {
+  const raw = String(row.dueAt ?? row.targetDate ?? row.nextDueAt ?? '')
+  if (!raw) return Number.POSITIVE_INFINITY
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY
+}
+
+export function sortThreads(outcomes: Obj[]): Obj[] {
+  return outcomes.slice().sort((a: Obj, b: Obj) => {
+    const signalDiff = threadSignalRank(a) - threadSignalRank(b)
+    if (signalDiff !== 0) return signalDiff
+    const dueA = threadDeadlineMs(a)
+    const dueB = threadDeadlineMs(b)
+    if (dueA !== dueB) return dueA - dueB
+    const activityA = Number(a.openTaskCount ?? 0) + Number(a.completedLast7d ?? 0)
+    const activityB = Number(b.openTaskCount ?? 0) + Number(b.completedLast7d ?? 0)
+    if (activityA !== activityB) return activityB - activityA
+    const updatedDiff = String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))
+    if (updatedDiff !== 0) return updatedDiff
+    return String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh')
   })
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { CalendarStatus, confirmWebLogin, leaveWelcome } from '../entry/src/main/ets/features/AccountFlow.ts'
 import { ApiError } from '../entry/src/main/ets/core/Session.ts'
@@ -72,4 +73,17 @@ test('calendar state distinguishes denial, revoked permission, an unrequested op
   assert.deepEqual(state(false, false, true), { active: false, blocked: true, paused: false })
   assert.deepEqual(state(true, false), { active: false, blocked: true, paused: true })
   assert.deepEqual(state(true, true), { active: true, blocked: false, paused: false })
+})
+
+test('Account screen uses square crop avatar upload with progress, bindSheet QR login card and vToast feedback', () => {
+  const view = readFileSync(new URL('../entry/src/main/ets/features/Account.ets', import.meta.url), 'utf8')
+  assert.match(view, /import\s+\{\s*vToast\s*\}\s+from\s+'\.\.\/design\/Feedback'/)
+  assert.match(view, /api\.pickImage\(\{[\s\S]*?square:\s*true,[\s\S]*?onProgress:/)
+  assert.match(view, /正在上传头像/)
+  assert.match(view, /vToast\.success\('头像已更新'\)/)
+  assert.match(view, /scanBarcode\.startScanForResult\(/)
+  assert.match(view, /confirmWebLogin\(/)
+  assert.match(view, /\.bindSheet\(\$\$this\.scanSheetOpen,\s*this\.scanConfirmSheet\(\),\s*\{[\s\S]*?detents:\s*\[SheetSize\.FIT_CONTENT\]/)
+  assert.match(view, /vToast\.success\('昵称已保存'\)/)
+  assert.match(view, /vToast\.error\(/)
 })

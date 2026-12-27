@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   DayDraft, RhythmProfile, ProviderDraft, PriceTier, proposalBody, threadTasks, threadCandidates,
-  habitActivity, habitCalendar, notificationDraft, notificationPayload, withTime, preferredSection, executionCount,
-  catalogMatches, modelParameters
+  habitActivity, habitTickDelta, habitCalendar, notificationDraft, notificationPayload, withTime, preferredSection, executionCount,
+  catalogMatches, modelParameters, formatDuration, catalogGroups, heroDayIds, patchThreadTask, applyThreadTask, removeThreadTask, rollbackThreadTask
 } from '../entry/src/main/ets/features/personal/Models.ts'
-import { TIMES, SCOPES, ROUTES, ROUTE_HINTS } from '../entry/src/main/ets/features/personal/Copy.ts'
+import { TIMES, SCOPES, ROUTES, ROUTE_HINTS, CATALOG_NAMES } from '../entry/src/main/ets/features/personal/Copy.ts'
 
 test('acknowledging a habit switch preserves concurrent progress and never revives a deleted habit', () => {
   const rows = [{ id: 'water', active: true, todayDone: 6 }, { id: 'walk', active: false }]
@@ -148,4 +149,147 @@ test('parameter validation rejects transport fields, conflicting token limits an
   }
   draft.models = 'm'.repeat(129)
   assert.throws(() => draft.payload())
+})
+
+test('execution durations format into readable ms, second and minute units', () => {
+  assert.equal(formatDuration(0), '0ms')
+  assert.equal(formatDuration(420), '420ms')
+  assert.equal(formatDuration(1000), '1s')
+  assert.equal(formatDuration(1240), '1.2s')
+  assert.equal(formatDuration(60000), '1m')
+  assert.equal(formatDuration(65400), '1m 5s')
+  assert.equal(formatDuration(-1), '')
+  assert.equal(formatDuration(undefined), '')
+  assert.equal(formatDuration('120'), '')
+})
+
+test('habit optimistic ticks increment, roll back cleanly and never drop below zero', () => {
+  const rows = [{ id: 'a', todayDone: 1 }, { id: 'b', todayDone: 0 }]
+  const ticked = habitTickDelta(rows, 'a', 1)
+  assert.equal(ticked[0].todayDone, 2)
+  assert.equal(rows[0].todayDone, 1)
+  assert.equal(ticked[1], rows[1])
+  assert.equal(habitTickDelta(ticked, 'a', -1)[0].todayDone, 1)
+  assert.equal(habitTickDelta(rows, 'b', -1)[1].todayDone, 0)
+})
+
+test('holiday catalog groups entries by statutory, traditional and international order and caps pinned heroes at 2', () => {
+  const entries = [
+    { key: 'valentine', name: '情人节', kind: 'international' },
+    { key: 'spring', name: '春节', kind: 'statutory' },
+    { key: 'qixi', name: '七夕', kind: 'traditional' },
+    { key: 'national', name: '国庆节', kind: 'statutory' }
+  ]
+  const groups = catalogGroups(entries, '', CATALOG_NAMES)
+  assert.deepEqual(groups.map(g => g.kind), ['statutory', 'traditional', 'international'])
+  assert.deepEqual(groups[0].items.map(i => i.key), ['spring', 'national'])
+  assert.equal(catalogGroups(entries, '七夕', CATALOG_NAMES).length, 1)
+  assert.deepEqual(heroDayIds([
+    { id: 'd1', pinned: false }, { id: 'd2', pinned: true },
+    { id: 'd3', pinned: true }, { id: 'd4', pinned: true }
+  ], 2), ['d2', 'd3'])
+})
+
+test('thread task optimistic toggle updates status and openTaskCount, reconciles server response and rolls back per task', () => {
+  const t1 = { id: 't1', status: 'todo', title: '一' }
+  const t2 = { id: 't2', status: 'todo', title: '二' }
+  const initial = { outcome: { id: 'o1', openTaskCount: 2 }, tasks: [t1, t2] }
+  const optimistic = patchThreadTask(initial, 't1', 'done', '2026-12-27T01:00:00Z')
+  assert.equal(optimistic.tasks[0].status, 'done')
+  assert.equal(optimistic.outcome.openTaskCount, 1)
+  assert.equal(initial.tasks[0].status, 'todo')
+  const reconciled = applyThreadTask(optimistic, { task: { id: 't1', status: 'done', title: '一' }, undo: { completionId: 'c-undo' }, completionId: 'c-legacy' })
+  assert.equal(reconciled.tasks[0].completionId, 'c-undo')
+  assert.equal(reconciled.outcome.openTaskCount, 1)
+  const fallback = applyThreadTask(optimistic, { task: { id: 't1', status: 'done', title: '一' }, completionId: 'c1' })
+  assert.equal(fallback.tasks[0].completionId, 'c1')
+  // Recurring task completes and immediately spawns the next open instance: openTaskCount must recover.
+  const recurring = applyThreadTask(optimistic, { task: { id: 't1', status: 'todo', title: '一', dueAt: '2026-12-28T00:00:00Z' }, undo: { completionId: 'c-rec' } })
+  assert.equal(recurring.tasks[0].status, 'todo')
+  assert.equal(recurring.tasks[0].completedAt, null)
+  assert.equal(recurring.tasks[0].completionId, 'c-rec')
+  assert.equal(recurring.outcome.openTaskCount, 2)
+  const both = patchThreadTask(reconciled, 't2', 'done', '2026-12-27T01:01:00Z')
+  assert.equal(both.outcome.openTaskCount, 0)
+  const rolled = rollbackThreadTask(both, t2)
+  assert.equal(rolled.tasks[0].status, 'done')
+  assert.equal(rolled.tasks[1].status, 'todo')
+  assert.equal(rolled.outcome.openTaskCount, 1)
+  // Deleting an open task decrements openTaskCount; deleting a done task leaves openTaskCount intact.
+  const afterDelOpen = removeThreadTask(rolled, 't2')
+  assert.deepEqual(afterDelOpen.tasks.map(t => t.id), ['t1'])
+  assert.equal(afterDelOpen.outcome.openTaskCount, 0)
+  const afterDelDone = removeThreadTask(rolled, 't1')
+  assert.deepEqual(afterDelDone.tasks.map(t => t.id), ['t2'])
+  assert.equal(afterDelDone.outcome.openTaskCount, 1)
+})
+
+test('personal screens enforce bindSheet nested scrolling, stable keys, deferred reload and cached ProposalText measurement', () => {
+  const read = path => readFileSync(new URL('../entry/src/main/ets/features/personal/' + path, import.meta.url), 'utf8')
+  const controls = read('Controls.ets')
+  assert.match(controls, /@Prop @Watch\('onBodyChange'\) body: string/)
+  assert.match(controls, /Math\.abs\(width - this\.lastWidth\) < 2 && this\.body === this\.lastBody/)
+
+  const threads = read('Threads.ets')
+  assert.match(threads, /if \(this\.pendingTaskIds\.length > 0\)/)
+  assert.match(threads, /this\.pendingReload = true/)
+  assert.match(threads, /__failed: true/)
+  assert.match(threads, /shortcut:\s*\(task: Obj, action: string, value: string\)/)
+  assert.match(threads, /selected:\s*this\.currentSelectedId\(\) === str\(item, 'id'\)/)
+  assert.match(threads, /\.bindSheet\(\$\$this\.sheetOpen,/)
+
+  const routines = read('Routines.ets')
+  assert.match(routines, /pendingHabitIds: string\[\] = \[\]/)
+  assert.match(routines, /this\.pendingReload = true/)
+  assert.match(routines, /struct HabitCard\s*\{/)
+  assert.match(routines, /card\.id \+ ':' \+ this\.calendarVersion/)
+  assert.match(routines, /cachedCatalogGroups/)
+  assert.match(routines, /\(group: CatalogGroupView\) => group\.kind/)
+  assert.match(routines, /\.bindSheet\(\$\$this\.sheetOpen,/)
+
+  const assistant = read('AssistantPanel.ets')
+  assert.match(assistant, /\.bindSheet\(\$\$this\.editing,/)
+
+  for (const [name, view] of [['Threads.ets', threads], ['Routines.ets', routines], ['AssistantPanel.ets', assistant]]) {
+    assert.match(view, /detents:\s*\[SheetSize\.MEDIUM, SheetSize\.LARGE\]/, name)
+    assert.match(view, /dragBar:\s*true/, name)
+    assert.match(view, /scrollForward:\s*NestedScrollMode\.PARENT_FIRST,\s*scrollBackward:\s*NestedScrollMode\.SELF_FIRST/, name)
+    assert.match(view, /\.edgeEffect\(VScroll\.edge, VScroll\.nested\)/, name)
+  }
+})
+
+test('personal views adopt LazyForEach habit virtualization, VSkeletonRows, taskWrites sync and vToast feedback', () => {
+  const read = path => readFileSync(new URL('../entry/src/main/ets/features/personal/' + path, import.meta.url), 'utf8')
+
+  const routines = read('Routines.ets')
+  assert.match(routines, /class HabitCardSource implements IDataSource/)
+  assert.match(routines, /List\(\{\s*scroller:\s*this\.habitScroller\s*\}\)/)
+  assert.match(routines, /LazyForEach\(this\.habitSource,/)
+  assert.match(routines, /\.cachedCount\(4\)/)
+  assert.match(routines, /VSkeletonRows\(\{\s*count:\s*4\s*\}\)/)
+  assert.match(routines, /vToast\.success\(/)
+  assert.match(routines, /vToast\.error\(/)
+
+  const threads = read('Threads.ets')
+  assert.match(threads, /import\s+\{\s*taskWrites\s*\}\s+from\s+'\.\.\/\.\.\/core\/TaskWrites'/)
+  assert.match(threads, /taskWrites\.subscribe\(/)
+  assert.match(threads, /taskWrites\.overlay\(/)
+  assert.match(threads, /taskWrites\.enqueue\(/)
+  assert.match(threads, /vToast\.success\('已完成任务',\s*'',\s*'撤销',/)
+  assert.match(threads, /VSkeletonRows\(\{\s*count:\s*4\s*\}\)/)
+
+  const assistant = read('AssistantPanel.ets')
+  assert.match(assistant, /VSkeletonRows\(\{\s*count:\s*4\s*\}\)/)
+  assert.match(assistant, /vToast\.success\(/)
+  assert.match(assistant, /vToast\.error\(/)
+
+  const preferences = read('Preferences.ets')
+  assert.match(preferences, /vToast\.success\(/)
+  assert.match(preferences, /vToast\.error\(/)
+
+  const providers = read('Providers.ets')
+  assert.match(providers, /vToast\.pending\(/)
+  assert.match(providers, /vToast\.replace\(/)
+  assert.match(providers, /vToast\.success\(/)
+  assert.match(providers, /vToast\.error\(/)
 })

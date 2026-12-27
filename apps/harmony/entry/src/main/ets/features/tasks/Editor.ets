@@ -1,15 +1,19 @@
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize, VSegmentMetrics } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment, VSectionHeader } from '../../design/Controls'
+import { vToast } from '../../design/Feedback'
+import { VCalendarSheet } from '../../design/CalendarSheet'
 import { LengthMetrics } from '@kit.ArkUI'
 import { api, ApiError } from '../../core/Api'
+import { taskWrites } from '../../core/TaskWrites'
+import { visionOcr } from '../../core/VisionOcr'
 import { AiNotice } from '../AiNotice'
 import { TaskNotes } from './Notes'
 import { SaveQueue } from './SaveQueue'
 import { guard } from '../../core/Guard'
-import { Obj, flag, obj, rows, str } from '../../core/Json'
+import { Obj, flag, num, obj, rows, str } from '../../core/Json'
 import { DateField, TaskLine, toggleTask, markTask } from './Controls'
-import { calendarHint, canDraft, editorBody, listPath, newTaskFields, newerVersion, PRIORITY, shiftDay, TaskFields, todayIn, versionedPatch } from './Model'
+import { calendarHint, canDraft, cloneTaskFields, editorBody, listPath, localStamp, newTaskFields, newerVersion, onlyTitleChanged, PRIORITY, shiftDay, TaskFields, taskFieldsEqual, todayIn, versionedPatch } from './Model'
 
 const REPEAT = ['', 'daily', 'weekly', 'monthly', 'yearly', 'weekdays', 'weekends', 'holidays', 'legal_workdays']
 const REPEAT_LABEL = ['不重复', '每天', '每周', '每月', '每年', '周一至周五', '周末', '节假日', '法定工作日']
@@ -49,13 +53,17 @@ export struct TaskEditor {
   @State private busy: boolean = false
   @State private writing: boolean = false
   @State private savedOnce: boolean = false
+  @State private savedAt: string = ''
   @State private conflict: boolean = false
   @State private saveError: string = ''
   @State private pending: boolean = false
   @State private quickScheduleOpen: boolean = false
+  @State private calendarSheetOpen: boolean = false
   @State private tagEditorOpen: boolean = false
-  private baseline: string = ''
+  @State private scanningOcr: boolean = false
+  private baselineFields: TaskFields = new TaskFields({}, 'UTC')
   private queue: SaveQueue = new SaveQueue(() => this.writeDraft())
+  private unsubWrites: () => void = () => {}
   private accepting: boolean = false
   private poll: number = -1
   private generation: number = 0
@@ -64,6 +72,7 @@ export struct TaskEditor {
   aboutToAppear(): void {
     this.closed = false
     guard.set('task', this.entityId, () => this.checkLeave(), () => this.flush())
+    this.unsubWrites = taskWrites.subscribe(() => this.onExternalTaskWrite())
     this.load()
   }
 
@@ -72,11 +81,43 @@ export struct TaskEditor {
     this.generation++
     clearTimeout(this.poll)
     this.queue.stop()
+    this.unsubWrites()
+    this.unsubWrites = () => {}
     guard.clear('task', this.entityId)
   }
 
+  private onExternalTaskWrite(): void {
+    if (this.closed || !this.ready) return
+    if (this.entityId && !this.writing && !this.conflict && !this.changed()) {
+      const overlaid = taskWrites.overlay(this.task)
+      if (!str(overlaid, 'deletedAt') && (
+        str(overlaid, 'status') !== str(this.task, 'status') ||
+        flag(overlaid, 'pinned') !== flag(this.task, 'pinned') ||
+        num(overlaid, 'priority', 3) !== num(this.task, 'priority', 3) ||
+        str(overlaid, 'dueAt') !== str(this.task, 'dueAt') ||
+        str(overlaid, 'startAt') !== str(this.task, 'startAt') ||
+        str(overlaid, 'title') !== str(this.task, 'title')
+      )) {
+        this.adopt(overlaid)
+      }
+    }
+    if (this.children.length > 0) {
+      let childChanged = false
+      const nextChildren = this.children
+        .map((child: Obj) => {
+          const overlaid = taskWrites.overlay(child)
+          if (overlaid !== child) childChanged = true
+          return overlaid
+        })
+        .filter((child: Obj) => !str(child, 'deletedAt'))
+      if (childChanged || nextChildren.length !== this.children.length) {
+        this.children = nextChildren
+      }
+    }
+  }
+
   private changed(): boolean {
-    return this.baseline !== JSON.stringify(this.form)
+    return !taskFieldsEqual(this.baselineFields, this.form)
   }
 
   private edited(): void {
@@ -96,20 +137,26 @@ export struct TaskEditor {
       this.saveError = ''
       return
     }
-    const snapshot = JSON.stringify(this.form)
+    if (!this.form.title.trim()) {
+      this.saveError = '任务标题不能为空，请输入标题或离开自动恢复原标题'
+      this.pending = true
+      return
+    }
+    const snapshot = cloneTaskFields(this.form)
     const wasDraftable = canDraft(this.task)
     this.writing = true
     this.saveError = ''
     try {
-      const patch = editorBody(this.form, this.task, JSON.parse(this.baseline) as TaskFields)
+      const patch = editorBody(this.form, this.task, this.baselineFields)
       if (Object.keys(patch).length) {
         const saved = await api.patch('/tasks/' + this.entityId, versionedPatch(this.task, patch))
         if (this.closed) return
         this.task = saved
       }
       // The user may have continued typing. Never replace newer input with this response.
-      this.baseline = snapshot
+      this.baselineFields = snapshot
       this.savedOnce = true
+      this.savedAt = localStamp(new Date().toISOString(), this.form.zone).slice(11)
       this.pending = this.changed()
       if (wasDraftable !== canDraft(this.task)) this.syncRelated()
     } catch (err) {
@@ -127,9 +174,78 @@ export struct TaskEditor {
     if (!this.closed && this.ready && this.entityId) await this.queue.flush()
   }
 
+  private async shortcutSave(): Promise<void> {
+    if (!this.ready || this.busy || this.conflict || this.closed) return
+    if (!this.entityId) {
+      if (!this.form.title.trim()) {
+        vToast.error('请输入任务标题')
+        return
+      }
+      await this.execute(async () => {
+        await this.save()
+        vToast.success('已保存')
+      }, true)
+      return
+    }
+    if (!this.form.title.trim()) {
+      this.saveError = '任务标题不能为空，请输入标题或离开自动恢复原标题'
+      vToast.error('请输入任务标题')
+      return
+    }
+    try {
+      await this.flush()
+      if (!this.closed && !this.saveError && !this.conflict) {
+        vToast.success('已保存')
+      }
+    } catch {
+      // writeDraft records saveError / conflict state.
+    }
+  }
+
+  private async scanNotesOcr(): Promise<void> {
+    if (this.scanningOcr || this.busy || this.closed) return
+    this.scanningOcr = true
+    try {
+      const recognized = await visionOcr.pickAndRecognize()
+      if (this.closed || !recognized || !recognized.trim()) return
+      const text = recognized.trim()
+      const base = this.form.notes.trimEnd()
+      const merged = base ? base + '\n\n' + text : text
+      this.form.notes = merged.length > 50000 ? merged.slice(0, 50000) : merged
+      if (this.entityId) this.queue.edit()
+      vToast.success('已插入识别文字')
+    } catch (err) {
+      if (!this.closed) vToast.error((err as Error).message || '识图失败')
+    } finally {
+      if (!this.closed) this.scanningOcr = false
+    }
+  }
+
+  private handleTitleBlur(): void {
+    if (this.entityId && !this.form.title.trim()) {
+      this.saveError = '任务标题不能为空，请输入标题或离开自动恢复原标题'
+      return
+    }
+    this.flush().catch(() => {})
+  }
+
   private async checkLeave(): Promise<boolean> {
     if (!this.ready) return true
     if (this.busy) return false
+    if (this.entityId && !this.form.title.trim() && onlyTitleChanged(this.baselineFields, this.form) &&
+      !this.conflict && !this.subTitle.trim() && !this.tagName.trim()) {
+      this.accepting = true
+      this.form.title = this.baselineFields.title
+      this.accepting = false
+      this.saveError = ''
+      this.pending = false
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: '标题不能为空，已恢复原标题' })
+      } catch {
+        // Ignore toast errors during page transitions.
+      }
+      return true
+    }
     this.busy = true
     try {
       await this.flush()
@@ -147,7 +263,7 @@ export struct TaskEditor {
         secondaryButton: { value: '放弃改动', action: () => {
           // A list action may verify the same guard again before it closes a split editor.
           this.accepting = true
-          this.form = JSON.parse(this.baseline) as TaskFields
+          this.form = cloneTaskFields(this.baselineFields)
           this.accepting = false
           this.tagName = ''
           this.subTitle = ''
@@ -165,7 +281,7 @@ export struct TaskEditor {
     this.accepting = true
     this.task = row
     this.form = new TaskFields(row, str(api.user, 'timezone', 'UTC'))
-    this.baseline = JSON.stringify(this.form)
+    this.baselineFields = cloneTaskFields(this.form)
     this.saveError = ''
     this.conflict = false
     this.pending = false
@@ -182,7 +298,7 @@ export struct TaskEditor {
           const path = '/tasks/' + this.entityId
           const remote = await api.get(path)
           if (this.closed) return
-          const changes: Obj = reapply ? editorBody(this.form, this.task, JSON.parse(this.baseline) as TaskFields) : {}
+          const changes: Obj = reapply ? editorBody(this.form, this.task, this.baselineFields) : {}
           const next = Object.keys(changes).length ? await api.patch(path, versionedPatch(remote, changes)) : remote
           if (!this.closed) this.adopt(next)
         })
@@ -193,18 +309,18 @@ export struct TaskEditor {
   private async load(): Promise<void> {
     this.error = ''
     try {
-      const result = await Promise.all([api.get('/lists'), api.get('/tags'), this.entityId ?
+      const result = await Promise.all([api.getShared('/lists'), api.getShared('/tags'), this.entityId ?
         api.get('/tasks/' + this.entityId) : Promise.resolve<Obj>({})])
       if (this.closed) return
       this.lists = rows(result[0]).filter((row: Obj) => str(row, 'kind') !== 'smart' && !flag(row, 'isArchived'))
       this.tags = rows(result[1])
       this.accepting = true
-      this.task = result[2]
+      this.task = this.entityId ? taskWrites.overlay(result[2]) : result[2]
       const zone = str(api.user, 'timezone', 'UTC')
       this.form = this.entityId ? new TaskFields(this.task, zone) :
         newTaskFields(this.lists, zone, this.initialList, this.initialDay, todayIn(zone))
       if (!this.entityId && !this.form.listId) this.error = '原清单不可用，请重新选择清单'
-      this.baseline = JSON.stringify(this.form)
+      this.baselineFields = cloneTaskFields(this.form)
       if (!this.entityId && this.initialTitle) this.form.title = this.initialTitle
       this.accepting = false
       this.saveError = ''
@@ -369,12 +485,20 @@ export struct TaskEditor {
   private async save(): Promise<void> {
     if (this.subTitle.trim() || this.tagName.trim()) throw new Error('请先添加或清空未提交的子任务和标签')
     if (this.entityId) {
+      if (!this.form.title.trim()) throw new Error('请输入任务标题')
       await this.flush()
       return
     }
-    await api.post('/tasks', editorBody(this.form, this.task))
+    const created = await api.post('/tasks', editorBody(this.form, this.task))
+    const newId = str(created, 'id')
+    const extra: Obj = {}
+    if (this.form.delegable && !flag(created, 'delegable')) extra.delegable = true
+    if (Boolean(this.form.outcomeId && this.form.isMilestone) && !flag(created, 'isMilestone')) extra.isMilestone = true
+    if (newId && Object.keys(extra).length) {
+      await api.patch('/tasks/' + newId, versionedPatch(created, extra))
+    }
     markTask('createdTask')
-    this.baseline = JSON.stringify(this.form)
+    this.baselineFields = cloneTaskFields(this.form)
   }
 
   private confirmDelete(): void {
@@ -541,6 +665,102 @@ export struct TaskEditor {
     Divider().strokeWidth(0.5).color($r('app.color.line'))
   }
 
+  private async toggleComplete(): Promise<void> {
+    const id = this.entityId
+    if (!id || this.busy || taskWrites.hasPending(id)) return
+    const completing = this.form.status !== 'done'
+    await this.execute(async () => {
+      await this.save()
+      const base = this.task
+      const snapDue = base['dueAt'] ?? null
+      const snapStart = base['startAt'] ?? null
+      const snapRemind = base['reminderAt'] ?? null
+      const taskTitle = str(base, 'title')
+      let completionId = ''
+      const optimistic: Obj = {}
+      optimistic['status'] = completing ? 'done' : 'todo'
+      optimistic['completedAt'] = completing ? new Date().toISOString() : null
+      taskWrites.applyLocal(id, optimistic)
+      try {
+        let result: Obj = {}
+        await taskWrites.enqueue(id, async (): Promise<void> => {
+          result = await toggleTask(base)
+          completionId = str(obj(result, 'undo'), 'completionId')
+        })
+        const updated = obj(result, 'task').id ? obj(result, 'task') : result
+        if (!this.closed && updated.id) this.adopt(updated)
+      } catch (err) {
+        taskWrites.clearLocal(id)
+        throw err as Error
+      }
+      taskWrites.clearLocal(id)
+      if (completing) {
+        const cid = completionId
+        const undoAction = (): void => {
+          const restore: Obj = {}
+          restore['status'] = 'todo'
+          restore['completedAt'] = null
+          restore['dueAt'] = snapDue
+          restore['startAt'] = snapStart
+          restore['reminderAt'] = snapRemind
+          taskWrites.applyLocal(id, restore)
+          taskWrites.enqueue(id, async () => {
+            if (cid) {
+              await api.post('/tasks/' + id + '/uncomplete', { completionId: cid })
+            } else {
+              await api.patch('/tasks/' + id, { status: 'todo' })
+            }
+          }).then(() => {
+            taskWrites.clearLocal(id)
+          }).catch((err: Error) => {
+            taskWrites.clearLocal(id)
+            vToast.error(err.message || '撤销失败，请重试')
+          })
+        }
+        vToast.success('已完成任务', taskTitle, '撤销', undoAction)
+      } else {
+        vToast.success('已重新打开任务')
+      }
+    }, true)
+  }
+
+  private async toggleSubtask(row: Obj): Promise<void> {
+    const id = str(row, 'id')
+    if (!id || taskWrites.hasPending(id)) return
+    const completing = str(row, 'status') !== 'done'
+    await this.execute(async () => {
+      const optimistic: Obj = {}
+      optimistic['status'] = completing ? 'done' : 'todo'
+      optimistic['completedAt'] = completing ? new Date().toISOString() : null
+      taskWrites.applyLocal(id, optimistic)
+      try {
+        await taskWrites.enqueue(id, async () => {
+          await toggleTask(row)
+        })
+      } finally {
+        taskWrites.clearLocal(id)
+      }
+      this.syncRelated()
+    })
+  }
+
+  @Builder
+  dueCalendarSheet() {
+    VCalendarSheet({
+      selected: this.form.due ? this.form.due.slice(0, 10) : (this.form.start ? this.form.start.slice(0, 10) : todayIn(this.form.zone)),
+      weekStartsOn: num(api.user, 'weekStartsOn', 1),
+      maxDate: '',
+      title: '选择截止日期',
+      pick: (d: string) => {
+        this.retime(d)
+        this.calendarSheetOpen = false
+      },
+      close: () => {
+        this.calendarSheetOpen = false
+      }
+    })
+  }
+
   @Builder
   scheduleBar() {
     // TickTick-style date + reminder + repeat bar right above the task title
@@ -558,10 +778,7 @@ export struct TaskEditor {
               .border({ width: this.form.status === 'done' ? 0 : 1.75, color: this.priorityTint(this.form.priority) })
           }.width(36).height(36).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText(this.form.status === 'done' ? '重新打开任务' : '完成任务')
-            .onClick(() => this.execute(async () => {
-              await this.save()
-              await toggleTask(this.task)
-            }, true))
+            .onClick(() => this.toggleComplete())
         }
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.calendar')).fontSize(15).fontColor([this.dueSummaryColor()])
@@ -607,7 +824,10 @@ export struct TaskEditor {
               VAction({ mode: 'choice', label: ['今天', '明天', '下周'][index],
                 active: this.form.due.slice(0, 10) === shiftDay(todayIn(this.form.zone), offset),
                 tap: () => this.retime(shiftDay(todayIn(this.form.zone), offset)) })
-            })
+            }, (offset: number) => String(offset))
+            VAction({ mode: 'choice', label: '月历', active: false, tap: () => {
+              this.calendarSheetOpen = true
+            } })
             VAction({ mode: 'choice', label: '不安排', active: !this.form.start && !this.form.due, tap: () => {
               this.form.start = ''
               this.changeDue('')
@@ -655,7 +875,17 @@ export struct TaskEditor {
         .width('100%').padding({ left: 0, right: 0, top: VSpace.xs, bottom: 2 }).backgroundColor(Color.Transparent)
         .constraintSize({ minHeight: VSize.hit }).maxLength(500).maxLines(5)
         .onChange((s: string) => this.form.title = s)
-        .onBlur(() => { this.flush().catch(() => {}) })
+        .onBlur(() => this.handleTitleBlur())
+
+      Row({ space: VSpace.sm }) {
+        Text('备注').fontSize(VType.caption).fontColor($r('app.color.subtle')).layoutWeight(1)
+        VAction({
+          mode: 'choice',
+          label: this.scanningOcr ? '识别中…' : '识图插入',
+          disabled: this.scanningOcr || this.busy,
+          tap: () => { this.scanNotesOcr() }
+        })
+      }.width('100%').alignItems(VerticalAlign.Center)
 
       TaskNotes({ value: this.form.notes, editorId: 'task-notes-' + this.entityId, paneWidth: this.paneWidth,
         change: (s: string) => { this.form.notes = s }, commit: () => { this.flush().catch(() => {}) } })
@@ -685,7 +915,7 @@ export struct TaskEditor {
                   this.form.tagIds = this.form.tagIds.includes(id)
                     ? this.form.tagIds.filter((item: string) => item !== id) : this.form.tagIds.concat([id])
                 } })
-              })
+              }, (tag: Obj) => str(tag, 'id') + ':' + str(tag, 'name'))
             }
           }
           Row({ space: VSpace.sm }) {
@@ -710,12 +940,9 @@ export struct TaskEditor {
           VSectionHeader({ title: this.childLabel(), tone: 'accent' })
           Column() {
             ForEach(this.children, (child: Obj) => {
-              TaskLine({ task: child, zone: this.form.zone, open: (id: string) => this.go('task', id),
-                check: (row: Obj) => this.execute(async () => {
-                  await toggleTask(row)
-                  this.syncRelated()
-                }) })
-            })
+              TaskLine({ task: taskWrites.overlay(child), zone: this.form.zone, open: (id: string) => this.go('task', id),
+                check: (row: Obj) => this.toggleSubtask(row) })
+            }, (child: Obj) => str(child, 'id') + ':' + str(child, 'status') + ':' + str(child, 'updatedAt') + ':' + str(child, 'title'))
           }.width('100%')
           if (this.childCursor) {
             VAction({ mode: 'plain', label: this.loadingChildren ? '正在查找…' : '查找更多子任务', tap: () => {
@@ -744,14 +971,18 @@ export struct TaskEditor {
           Column({ space: VSpace.sm }) {
             AiNotice({ label: str(action, 'actionType') === 'task.decompose' ?
               'AI 生成子任务，采纳前请核对' : 'AI 生成计划，采纳前请核对' })
+            if (this.proposalDeferCount(action) > 0) {
+              Text('已延期 ' + this.proposalDeferCount(action) + ' 次')
+                .fontSize(VType.caption).fontWeight(FontWeight.Medium).fontColor($r('app.color.amber'))
+            }
             if (str(obj(action, 'payload'), 'draft') || !rows(obj(action, 'payload'), 'subtasks').length) {
               Text(str(obj(action, 'payload'), 'draft') || str(action, 'payloadSummary', '建议子任务'))
                 .fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.ink'))
             }
-            ForEach(rows(obj(action, 'payload'), 'subtasks'), (item: Obj) => {
+            ForEach(rows(obj(action, 'payload'), 'subtasks'), (item: Obj, idx: number) => {
               Text('· ' + str(item, 'title') + (typeof item.estimateMinutes === 'number' ?
                 '  ·  ' + item.estimateMinutes + ' 分钟' : '')).fontSize(VType.control).fontColor($r('app.color.muted'))
-            })
+            }, (item: Obj, idx: number) => idx + ':' + str(item, 'title'))
             Row({ space: VSpace.sm }) {
               VAction({ mode: 'choice', active: true, label: '采纳', tap: () => this.execute(() => this.settle(action, 'accepted')) })
               VAction({ mode: 'plain', label: '忽略', tap: () => this.execute(() => this.settle(action, 'dismissed')) })
@@ -759,7 +990,7 @@ export struct TaskEditor {
           }.width('100%').padding(VSpace.md).alignItems(HorizontalAlign.Start)
             .backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.panel)
             .border({ width: 0.5, color: $r('app.color.line') })
-        })
+        }, (action: Obj) => str(action, 'id') + ':' + str(action, 'actionType'))
       }.width('100%').padding({ left: this.gutter(), right: this.gutter(), bottom: VSpace.sm })
     }
   }
@@ -818,11 +1049,11 @@ export struct TaskEditor {
         Row({ space: VSpace.sm }) {
           this.picker('所属线程', () => this.associationName(this.threads, this.form.outcomeId, this.form.outcomeId ? '当前线程' : '无'))
         }.width('100%').constraintSize({ minHeight: VSize.hit }).bindMenu(this.threadMenu)
-        if (this.entityId && this.form.outcomeId) {
+        if (this.form.outcomeId) {
           VAction({ mode: 'choice', label: '标记为里程碑', active: this.form.isMilestone,
             tap: () => this.form.isMilestone = !this.form.isMilestone })
         }
-        if (this.entityId && (this.form.status === 'todo' || this.form.status === 'doing')) {
+        if (this.form.status === 'todo' || this.form.status === 'doing') {
           Divider().color($r('app.color.line')).strokeWidth(0.5)
           Row({ space: VSpace.sm }) {
             SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(15).fontColor([$r('app.color.deep')])
@@ -830,7 +1061,7 @@ export struct TaskEditor {
             Toggle({ type: ToggleType.Switch, isOn: this.form.delegable }).selectedColor($r('app.color.accent'))
               .accessibilityText('允许 AI 代拟计划').onChange((v: boolean) => this.form.delegable = v)
           }.width('100%').constraintSize({ minHeight: VSize.hit })
-          if (this.form.delegable && this.agentStatus !== 'pending') {
+          if (this.entityId && this.form.delegable && this.agentStatus !== 'pending') {
             AiNotice({ label: 'AI 生成计划，采纳前请核对' })
             if (this.agentStatus === 'queued') {
               Text('起草中…').fontSize(VType.control).fontColor($r('app.color.muted'))
@@ -843,6 +1074,8 @@ export struct TaskEditor {
                 this.syncRelated()
               }) })
             }
+          } else if (!this.entityId && this.form.delegable) {
+            Text('创建后可在任务详情中由 AI 代拟执行计划').fontSize(VType.caption).fontColor($r('app.color.muted'))
           }
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -870,7 +1103,7 @@ export struct TaskEditor {
       ForEach([15, 30, 60, 120], (minutes: number) => {
         MenuItem({ content: minutes + ' 分钟' }).selected(this.form.estimate === String(minutes))
           .onClick(() => this.form.estimate = this.form.estimate === String(minutes) ? '' : String(minutes))
-      })
+      }, (minutes: number) => String(minutes))
       if (this.form.estimate) {
         MenuItem({ content: '清除估时' }).onClick(() => this.form.estimate = '')
       }
@@ -893,7 +1126,7 @@ export struct TaskEditor {
             this.form.remindAt = this.form.due || todayIn(this.form.zone) + 'T09:00'
           }
         })
-      })
+      }, (value: string) => value)
     }
   }
 
@@ -902,7 +1135,7 @@ export struct TaskEditor {
     Menu() {
       ForEach(REPEAT, (value: string, i: number) => {
         MenuItem({ content: REPEAT_LABEL[i] }).selected(this.form.repeat === value).onClick(() => this.form.repeat = value)
-      })
+      }, (value: string) => value)
     }
   }
 
@@ -926,7 +1159,7 @@ export struct TaskEditor {
       ForEach(this.lists, (item: Obj) => {
         MenuItem({ content: str(item, 'name') }).selected(this.form.listId === str(item, 'id'))
           .onClick(() => this.form.listId = str(item, 'id'))
-      })
+      }, (item: Obj) => str(item, 'id') + ':' + str(item, 'name'))
     }
   }
 
@@ -940,8 +1173,12 @@ export struct TaskEditor {
       ForEach(this.threads, (item: Obj) => {
         MenuItem({ content: str(item, 'name') }).selected(this.form.outcomeId === str(item, 'id'))
           .onClick(() => this.form.outcomeId = str(item, 'id'))
-      })
+      }, (item: Obj) => str(item, 'id') + ':' + str(item, 'name'))
     }
+  }
+
+  private proposalDeferCount(action: Obj): number {
+    return num(obj(action, 'payload'), 'deferCount') || num(this.task, 'deferCount')
   }
 
   private visibleProposals(): Obj[] {
@@ -999,7 +1236,8 @@ export struct TaskEditor {
               if (this.entityId && !this.saveError) {
                 Row({ space: 6 }) {
                   Circle().width(6).height(6).fill(this.writing || this.pending ? $r('app.color.amber') : $r('app.color.accent'))
-                  Text(this.writing ? '正在保存…' : this.pending ? '等待保存' : this.savedOnce ? '已自动保存' : '修改后自动保存')
+                  Text(this.writing ? '正在保存…' : this.pending ? '等待保存' :
+                    this.savedOnce ? (this.savedAt ? '已保存 ' + this.savedAt : '已自动保存') : '修改后自动保存')
                     .fontSize(VType.caption).fontColor($r('app.color.subtle'))
                 }
               }
@@ -1011,5 +1249,13 @@ export struct TaskEditor {
         }.width('100%').backgroundColor($r('app.color.surface'))
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.surface'))
+      .keyboardShortcut('s', [ModifierKey.CTRL], () => {
+        this.shortcutSave()
+      })
+      .bindSheet($$this.calendarSheetOpen, this.dueCalendarSheet(), {
+        detents: [SheetSize.FIT_CONTENT, SheetSize.MEDIUM], showClose: false, dragBar: false,
+        preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.elevated'),
+        onDisappear: () => { this.calendarSheetOpen = false }
+      })
   }
 }

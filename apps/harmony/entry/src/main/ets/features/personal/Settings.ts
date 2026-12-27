@@ -43,6 +43,17 @@ export function changedFields(previous: Obj, local: Obj, field: string = ''): Ob
   return patch
 }
 
+export function validTimezone(zone: string): boolean {
+  const trimmed = zone.trim()
+  if (!trimmed) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function preferencePayload(changes: Obj): Obj {
   const patch: Obj = {}
   if (has(changes, 'dailyModelCallLimit')) {
@@ -56,6 +67,7 @@ export function preferencePayload(changes: Obj): Obj {
   if (has(changes, 'timezone')) {
     const zone = String(changes['timezone'] || '').trim()
     if (!zone) throw new Error('请填写所在时区')
+    if (!validTimezone(zone)) throw new Error('无效的时区名称，例如 Asia/Shanghai')
     patch['timezone'] = zone
   }
   if (has(changes, 'weekStartsOn')) patch['weekStartsOn'] = changes['weekStartsOn']

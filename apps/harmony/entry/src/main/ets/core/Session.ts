@@ -21,6 +21,53 @@ export interface Vault {
   clear(): void
 }
 
+const ERROR_MESSAGES: Record<string, string> = {
+  INVALID_CREDENTIALS: '邮箱或密码不正确，请检查后重试',
+  EMAIL_TAKEN: '该邮箱已被注册',
+  INVALID_TOKEN: '登录状态已失效，请重新登录',
+  FORBIDDEN: '没有权限执行此操作',
+  NOT_FOUND: '未找到对应内容，可能已被删除',
+  RATE_LIMITED: '操作过于频繁，请稍后再试',
+  VALIDATION_ERROR: '输入内容格式有误，请检查后重试',
+  TASK_VERSION_CONFLICT: '任务已在其他设备更新，请刷新后重试',
+  REPORT_REVISION_CONFLICT: '报告已在其他设备更新，请刷新后重试',
+  NETWORK_ERROR: '无法连接 Vital，请检查网络后重试'
+}
+
+function hasChinese(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(text)
+}
+
+export function errorMessage(code: string, raw: string, status: number): string {
+  const trimmed = raw.trim()
+  if (trimmed && hasChinese(trimmed)) return trimmed
+  const mapped = ERROR_MESSAGES[code]
+  if (mapped) return mapped
+  if (trimmed) return trimmed
+  return '请求失败（' + status + '）'
+}
+
+function matchPrefix(path: string, prefixes: string[]): boolean {
+  for (const prefix of prefixes) {
+    if (path.startsWith(prefix)) return true
+  }
+  return false
+}
+
+export function changeScope(path: string): string {
+  const clean = path.split('?')[0]
+  if (clean.startsWith('/inbox/') && clean.endsWith('/convert')) return 'inbox+tasks'
+  if (matchPrefix(clean, ['/auth', '/llm', '/integrations/inwit', '/inwit', '/notification-channels', '/agent/memory', '/memories'])) {
+    return 'personal'
+  }
+  if (matchPrefix(clean, ['/tasks', '/lists', '/tags', '/habits', '/days', '/energy', '/outcomes', '/agent', '/today'])) {
+    return 'tasks'
+  }
+  if (matchPrefix(clean, ['/inbox'])) return 'inbox'
+  if (matchPrefix(clean, ['/reports'])) return 'reports'
+  return 'all'
+}
+
 export function parseResponse(status: number, text: string): Obj {
   let data: Obj = {}
   if (text.length > 0) {
@@ -36,14 +83,17 @@ export function parseResponse(status: number, text: string): Obj {
   if (status >= 200 && status < 300) return data
   const error = data.error as Obj | undefined
   const code = typeof error?.code === 'string' ? error.code : 'HTTP_' + status
-  const message = typeof error?.message === 'string' ? error.message : '请求失败（' + status + '）'
+  const rawMessage = typeof error?.message === 'string' ? error.message : ''
+  const message = errorMessage(code, rawMessage, status)
   throw new ApiError(status, code, message, (error?.details as Obj) ?? {})
 }
 
 export class Session {
   user: Obj = {}
-  onChange: () => void = () => {}
-  onExpired: () => void = () => {}
+  private changeSlot: (scope?: string) => void = () => {}
+  private expiredSlot: (manual?: boolean) => void = () => {}
+  private changeListeners: Set<(scope?: string) => void> = new Set()
+  private expiredListeners: Set<(manual?: boolean) => void> = new Set()
   private access: string = ''
   private refresh: string = ''
   private generation: number = 0
@@ -54,6 +104,54 @@ export class Session {
   constructor(send: Transport, vault: Vault) {
     this.send = send
     this.vault = vault
+  }
+
+  get onChange(): (scope?: string) => void {
+    return (scope?: string) => {
+      this.notifyChange(scope)
+    }
+  }
+
+  set onChange(fn: (scope?: string) => void) {
+    this.changeSlot = fn
+  }
+
+  get onExpired(): (manual?: boolean) => void {
+    return (manual?: boolean) => {
+      this.notifyExpired(manual)
+    }
+  }
+
+  set onExpired(fn: (manual?: boolean) => void) {
+    this.expiredSlot = fn
+  }
+
+  addChangeListener(fn: (scope?: string) => void): () => void {
+    this.changeListeners.add(fn)
+    return () => {
+      this.changeListeners.delete(fn)
+    }
+  }
+
+  addExpiredListener(fn: (manual?: boolean) => void): () => void {
+    this.expiredListeners.add(fn)
+    return () => {
+      this.expiredListeners.delete(fn)
+    }
+  }
+
+  private notifyChange(scope?: string): void {
+    this.changeSlot(scope)
+    this.changeListeners.forEach((listener: (s?: string) => void) => {
+      try { listener(scope) } catch {}
+    })
+  }
+
+  private notifyExpired(manual?: boolean): void {
+    this.expiredSlot(manual)
+    this.expiredListeners.forEach((listener: (m?: boolean) => void) => {
+      try { listener(manual) } catch {}
+    })
   }
 
   // The refresh token is the only persisted field. Never persist passwords or signed URLs.
@@ -101,7 +199,7 @@ export class Session {
     return this.access ? JSON.stringify({ type: 'hello', token: this.access }) : ''
   }
 
-  private invalidate(): void {
+  private invalidate(manual: boolean = false): void {
     this.generation++
     this.renewing = null
     this.access = ''
@@ -110,14 +208,14 @@ export class Session {
     try {
       this.vault.clear()
     } finally {
-      this.onExpired()
+      this.onExpired(manual)
     }
   }
 
   async logout(): Promise<void> {
     const previous = this.refresh
     try {
-      this.invalidate()
+      this.invalidate(true)
     } finally {
       // Still revoke the server session when secure storage reports a local error.
       if (previous) {
@@ -178,7 +276,7 @@ export class Session {
     // POST search and device registration are not workspace edits. Avoid refresh loops.
     if (method !== 'GET' && !path.startsWith('/search') && !path.startsWith('/uploads') &&
         !path.startsWith('/push-devices') && !path.startsWith('/auth/qr') &&
-        !path.startsWith('/today/layout') && path !== '/tasks/device-calendar') this.onChange()
+        !path.startsWith('/today/layout') && path !== '/tasks/device-calendar') this.onChange(changeScope(path))
     return result
   }
 

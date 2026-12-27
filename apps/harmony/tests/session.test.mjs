@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ApiError, parseResponse, Session } from '../entry/src/main/ets/core/Session.ts'
+import { ApiError, changeScope, parseResponse, Session } from '../entry/src/main/ets/core/Session.ts'
+import { createCoalescedRunner } from '../entry/src/main/ets/core/Coalesce.ts'
+import { TaskWritesStore, taskWrites } from '../entry/src/main/ets/core/TaskWrites.ts'
 import { rows, str, obj, flag, num } from '../entry/src/main/ets/core/Json.ts'
 
 function vault(refresh = '') {
@@ -179,4 +181,218 @@ test('unified sign-in uses the standard session and stores only the refresh toke
   await session.exchangeSignIn('01234567','v')
   assert.equal(store.saved,'r7')
   assert.equal(session.user.id,'owner')
+})
+
+test('mutations emit scoped change notifications and distinguish manual logout from expiry', async () => {
+  assert.equal(changeScope('/tasks/123?foo=1'), 'tasks')
+  assert.equal(changeScope('/lists'), 'tasks')
+  assert.equal(changeScope('/tags/1'), 'tasks')
+  assert.equal(changeScope('/habits/h1/tick'), 'tasks')
+  assert.equal(changeScope('/days'), 'tasks')
+  assert.equal(changeScope('/energy-logs'), 'tasks')
+  assert.equal(changeScope('/outcomes/o1'), 'tasks')
+  assert.equal(changeScope('/agent/threads'), 'tasks')
+  assert.equal(changeScope('/agent/memory'), 'personal')
+  assert.equal(changeScope('/today'), 'tasks')
+  assert.equal(changeScope('/inbox/item-1'), 'inbox')
+  assert.equal(changeScope('/inbox/item-1/convert'), 'inbox+tasks')
+  assert.equal(changeScope('/inbox/item-1/convert?foo=1'), 'inbox+tasks')
+  assert.equal(changeScope('/reports/r1'), 'reports')
+  assert.equal(changeScope('/auth/me'), 'personal')
+  assert.equal(changeScope('/llm/routing'), 'personal')
+  assert.equal(changeScope('/integrations/inwit'), 'personal')
+  assert.equal(changeScope('/inwit'), 'personal')
+  assert.equal(changeScope('/memories/m1'), 'personal')
+  assert.equal(changeScope('/notification-channels'), 'personal')
+  assert.equal(changeScope('/other/resource'), 'all')
+
+  const scopes = []
+  const expiries = []
+  let failRefresh = false
+  const client = new Session(async (_, path) => {
+    if (path === '/auth/login') return response(1)
+    if (path === '/auth/logout') return {}
+    if (path === '/auth/refresh') {
+      if (failRefresh) throw denied()
+      return response(2)
+    }
+    return {}
+  }, vault('saved'))
+  client.onChange = scope => scopes.push(scope)
+  client.onExpired = manual => expiries.push(manual)
+
+  failRefresh = true
+  await assert.rejects(client.restore(), { status: 401 })
+  assert.deepEqual(expiries, [false])
+
+  failRefresh = false
+  await client.authenticate('a', 'b', null)
+  await client.post('/tasks', {})
+  await client.patch('/inbox/1', {})
+  await client.post('/inbox/1/convert', {})
+  await client.put('/reports/1', {})
+  await client.patch('/auth/me', {})
+  await client.post('/notification-channels', {})
+  await client.post('/integrations/inwit/sync', {})
+  await client.post('/agent/memory', {})
+  await client.post('/other/resource', {})
+  assert.deepEqual(scopes, ['tasks', 'inbox', 'inbox+tasks', 'reports', 'personal', 'personal', 'personal', 'personal', 'all'])
+
+  await client.logout()
+  assert.deepEqual(expiries, [false, true])
+})
+
+test('parseResponse maps common English or empty error codes to Chinese while keeping Chinese server text', () => {
+  const cases = [
+    [401, 'INVALID_CREDENTIALS', 'Invalid credentials'],
+    [409, 'EMAIL_TAKEN', 'Email already exists'],
+    [401, 'INVALID_TOKEN', ''],
+    [403, 'FORBIDDEN', 'Forbidden'],
+    [404, 'NOT_FOUND', 'Not found'],
+    [429, 'RATE_LIMITED', 'Too many requests'],
+    [400, 'VALIDATION_ERROR', 'Validation failed'],
+    [409, 'TASK_VERSION_CONFLICT', 'Version conflict'],
+    [409, 'REPORT_REVISION_CONFLICT', 'Revision conflict'],
+    [503, 'NETWORK_ERROR', 'Network error']
+  ]
+  for (const [status, code, raw] of cases) {
+    assert.throws(
+      () => parseResponse(status, JSON.stringify({ error: { code, message: raw, details: { ok: false } } })),
+      err => err instanceof ApiError && err.status === status && err.code === code &&
+        /[\u4e00-\u9fff]/.test(err.message) && err.details.ok === false
+    )
+  }
+  assert.throws(
+    () => parseResponse(400, JSON.stringify({ error: { code: 'VALIDATION_ERROR', message: '标题不能为空' } })),
+    err => err instanceof ApiError && err.code === 'VALIDATION_ERROR' && err.message === '标题不能为空'
+  )
+})
+
+test('Session multicast change and expired listeners coexist with single-slot callbacks and support unsubscribe', async () => {
+  const client = new Session(async (_, path) => {
+    if (path === '/auth/login') return response(1)
+    if (path === '/auth/logout') return {}
+    return {}
+  }, vault())
+  const slotEvents = []
+  const listenerA = []
+  const listenerB = []
+  const expiredEvents = []
+  client.onChange = scope => slotEvents.push(scope)
+  const offA = client.addChangeListener(scope => listenerA.push(scope))
+  const offB = client.addChangeListener(scope => listenerB.push(scope))
+  const offThrow = client.addChangeListener(() => { throw new Error('listener boom') })
+  const offExp = client.addExpiredListener(manual => expiredEvents.push(manual))
+
+  await client.authenticate('a', 'b', null)
+  await client.post('/tasks', {})
+  client.onChange('inbox')
+  offA()
+  await client.post('/inbox/item-1/convert', {})
+
+  assert.deepEqual(slotEvents, ['tasks', 'inbox', 'inbox+tasks'])
+  assert.deepEqual(listenerA, ['tasks', 'inbox'])
+  assert.deepEqual(listenerB, ['tasks', 'inbox', 'inbox+tasks'])
+
+  await client.logout()
+  assert.deepEqual(expiredEvents, [true])
+  offB()
+  offThrow()
+  offExp()
+})
+
+test('createCoalescedRunner coalesces mid-flight calls to run the latest work once and recovers from errors', async () => {
+  const run = createCoalescedRunner()
+  const seen = []
+  let release = () => {}
+  const gate = new Promise(resolve => { release = resolve })
+
+  const p1 = run(async () => {
+    seen.push('first')
+    await gate
+  })
+  const p2 = run(async () => { seen.push('superseded') })
+  const p3 = run(async () => { seen.push('latest') })
+  assert.equal(p1, p2)
+  assert.equal(p2, p3)
+  release()
+  await p1
+  assert.deepEqual(seen, ['first', 'latest'])
+
+  await assert.rejects(run(async () => { throw new Error('boom') }), /boom/)
+  await run(async () => { seen.push('after-error') })
+  assert.deepEqual(seen, ['first', 'latest', 'after-error'])
+})
+
+test('TaskWritesStore overlays optimistic patches, serializes same-task writes, runs different tasks concurrently and resets cleanly', async () => {
+  assert.ok(taskWrites instanceof TaskWritesStore)
+  const store = new TaskWritesStore()
+  let notifications = 0
+  const offA = store.subscribe(() => { notifications++ })
+  const offThrow = store.subscribe(() => { throw new Error('subscriber boom') })
+
+  const base = { id: 't1', title: '原标题', status: 'todo', priority: 3 }
+  assert.deepEqual(store.overlay(base), base)
+
+  store.applyLocal('t1', { status: 'done' })
+  store.applyLocal('t1', { priority: 1 })
+  const merged = store.overlay(base)
+  assert.notEqual(merged, base)
+  assert.equal(base.status, 'todo')
+  assert.equal(merged.status, 'done')
+  assert.equal(merged.priority, 1)
+  assert.equal(merged.title, '原标题')
+  assert.equal(notifications, 2)
+
+  store.clearLocal('t1')
+  assert.deepEqual(store.overlay(base), base)
+  assert.equal(notifications, 3)
+
+  const order = []
+  let releaseT1 = () => {}
+  const gateT1 = new Promise(resolve => { releaseT1 = resolve })
+  const p1 = store.enqueue('t1', async () => {
+    order.push('t1:1:start')
+    await gateT1
+    order.push('t1:1:end')
+  })
+  const p2 = store.enqueue('t1', async () => {
+    order.push('t1:2:fail')
+    throw new Error('write failed')
+  })
+  const p3 = store.enqueue('t1', async () => {
+    order.push('t1:3:after-fail')
+  })
+  const pOther = store.enqueue('t2', async () => {
+    order.push('t2:concurrent')
+  })
+
+  assert.equal(store.hasPending('t1'), true)
+  assert.equal(store.hasPending('t2'), true)
+  await pOther
+  assert.equal(store.hasPending('t2'), false)
+  assert.deepEqual(order, ['t1:1:start', 't2:concurrent'])
+
+  releaseT1()
+  await p1
+  await assert.rejects(p2, /write failed/)
+  await p3
+  assert.equal(store.hasPending('t1'), false)
+  assert.deepEqual(order, ['t1:1:start', 't2:concurrent', 't1:1:end', 't1:2:fail', 't1:3:after-fail'])
+
+  store.applyLocal('t1', { status: 'doing' })
+  let releaseBeforeReset = () => {}
+  const gateReset = new Promise(resolve => { releaseBeforeReset = resolve })
+  let skippedRan = false
+  const r1 = store.enqueue('t1', async () => { await gateReset })
+  const r2 = store.enqueue('t1', async () => { skippedRan = true })
+  store.reset()
+  assert.equal(store.hasPending('t1'), false)
+  assert.deepEqual(store.overlay(base), base)
+  releaseBeforeReset()
+  await Promise.all([r1, r2])
+  assert.equal(skippedRan, false)
+
+  offA()
+  offThrow()
 })

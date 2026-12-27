@@ -2,6 +2,7 @@ import { VScroll } from '../design/Scrolling'
 import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
 import { VAction, VSegment } from '../design/Controls'
 import { VAvatar, VMenuRow } from '../design/Rows'
+import { vToast } from '../design/Feedback'
 import { checkUpdates } from '../core/Store'
 import { PrivacyLinks } from './Privacy'
 import { guard } from '../core/Guard'
@@ -29,7 +30,18 @@ export struct Account {
   @State private profile: Obj = {}
   @State private name: string = ''
   @State private message: string = ''
-  @State private busy: boolean = false
+  @State private savingName: boolean = false
+  @State private uploadingAvatar: boolean = false
+  @State private avatarProgress: number = -1
+  @State private checkingUpdate: boolean = false
+  @State private togglingPush: boolean = false
+  @State private togglingCalendar: boolean = false
+  @State private scanning: boolean = false
+  @State private scanSheetOpen: boolean = false
+  @State private scanStep: string = ''
+  @State private scanSubmitting: boolean = false
+  @State private dismissingOnboarding: boolean = false
+  @State private loggingOut: boolean = false
   @State private version: string = ''
   @State private mode: string = 'system'
   @State private calendar: CalendarStatus = new CalendarStatus()
@@ -43,6 +55,7 @@ export struct Account {
   private calendarAttempted: boolean = false
   private active: boolean = false
   private originalName: string = ''
+  private scanResolve: ((ok: boolean) => void) | null = null
 
   aboutToAppear(): void {
     this.active = true
@@ -66,6 +79,7 @@ export struct Account {
 
   aboutToDisappear(): void {
     this.active = false
+    this.resolveScanSheet(false)
     this.calendarCheck++
     this.checkedNotices++
     if (this.route === 'account') {
@@ -88,28 +102,45 @@ export struct Account {
     if (this.calendar.blocked) this.calendarInfo = ''
   }
 
-  private async run(work: () => Promise<void>): Promise<void> {
-    if (this.busy) return
-    this.busy = true
+  private async runTask(busy: () => boolean, setBusy: (value: boolean) => void, work: () => Promise<void>): Promise<void> {
+    if (busy()) return
+    setBusy(true)
     this.message = ''
     try {
       await work()
-      this.update()
+      if (this.active) this.update()
     } catch (e) {
-      this.message = (e as Error).message || '操作未完成，请重试'
+      if (this.active) {
+        const msg = (e as Error).message || '操作未完成，请重试'
+        this.message = ''
+        vToast.error(msg)
+      }
     } finally {
-      this.busy = false
+      if (this.active) setBusy(false)
     }
   }
 
   private async avatar(): Promise<void> {
-    const upload = await api.pickImage()
-    await api.post('/uploads/' + str(upload, 'id') + '/bind', { ownerType: 'user', ownerId: str(api.user, 'id') })
-    await api.patch('/auth/me', { avatarAttachmentId: str(upload, 'id') })
+    this.avatarProgress = 0
+    try {
+      const upload: Obj | null = await api.pickImage({
+        square: true,
+        onProgress: (pct: number) => {
+          if (this.active) this.avatarProgress = pct
+        }
+      })
+      if (!upload) return
+      if (this.active) this.avatarProgress = 100
+      await api.post('/uploads/' + str(upload, 'id') + '/bind', { ownerType: 'user', ownerId: str(api.user, 'id') })
+      await api.patch('/auth/me', { avatarAttachmentId: str(upload, 'id') })
+      if (this.active) vToast.success('头像已更新')
+    } finally {
+      if (this.active) this.avatarProgress = -1
+    }
   }
 
   private async allowLeave(): Promise<boolean> {
-    if (this.busy) return false
+    if (this.savingName || this.loggingOut) return false
     if (this.name.trim() === this.originalName) return true
     return new Promise<boolean>((resolve) => {
       this.getUIContext().showAlertDialog({
@@ -125,17 +156,17 @@ export struct Account {
     await api.patch('/auth/me', { displayName: this.name.trim() })
     this.name = str(api.user, 'displayName')
     this.originalName = this.name
-    this.message = '昵称已保存'
+    vToast.success('昵称已保存')
   }
 
   private async changeCalendar(enabled: boolean, recover: boolean = false): Promise<void> {
-    if (this.busy || !this.supportsCalendarSync) return
+    if (this.togglingCalendar || !this.supportsCalendarSync) return
     const owner = str(api.user, 'id')
     this.calendarCheck++
     this.calendarAttempted = enabled
     this.calendarInfo = ''
     if (!recover) this.calendar = new CalendarStatus(enabled, true)
-    await this.run(async () => {
+    await this.runTask(() => this.togglingCalendar, (v: boolean) => { this.togglingCalendar = v }, async () => {
       if (recover && !(await device.requestCalendarSettings())) return
       if (!this.active || owner !== str(api.user, 'id')) return
       await device.useCalendar(enabled)
@@ -148,21 +179,54 @@ export struct Account {
     const allowed = await device.notificationsAllowed().catch(() => false)
     if (!this.active || serial !== this.checkedNotices) return
     const preferred = device.enabled('notifications')
-    if (!this.busy) this.notices = preferred
+    if (!this.togglingPush) this.notices = preferred
     this.blocked = !allowed && (preferred || this.triedNotices)
   }
 
   private async changeNotifications(enabled: boolean): Promise<void> {
-    if (this.busy) return
+    if (this.togglingPush) return
     this.triedNotices = enabled
     this.notices = enabled
-    await this.run(() => device.notifications(enabled))
+    let failed = false
+    await this.runTask(() => this.togglingPush, (v: boolean) => { this.togglingPush = v }, async () => {
+      try {
+        await device.notifications(enabled)
+      } catch (err) {
+        failed = true
+        throw err as Error
+      }
+    })
     this.notices = device.enabled('notifications')
     await this.readNotifications()
+    if (!failed && this.active) {
+      if (this.blocked && enabled) {
+        vToast.error('系统通知权限已关闭，请前往系统设置开启')
+      } else {
+        vToast.success(this.notices ? '已开启本机推送' : '已关闭本机推送')
+      }
+    }
   }
 
   private async checkUpdate(): Promise<void> {
-    this.message = await checkUpdates(this.getUIContext().getHostContext() as common.UIAbilityContext, true)
+    const result = await checkUpdates(this.getUIContext().getHostContext() as common.UIAbilityContext, true)
+    if (this.active && result) vToast.success(result)
+  }
+
+  private resolveScanSheet(confirmed: boolean): void {
+    const resolver = this.scanResolve
+    this.scanResolve = null
+    if (!confirmed) {
+      this.scanSheetOpen = false
+      this.scanSubmitting = false
+    }
+    if (resolver) resolver(confirmed)
+  }
+
+  private closeScanSheet(): void {
+    this.scanResolve = null
+    this.scanSheetOpen = false
+    this.scanSubmitting = false
+    this.scanStep = ''
   }
 
   private async scan(): Promise<void> {
@@ -177,35 +241,43 @@ export struct Account {
     if (str(api.user, 'id') !== owner) return
     const ticket = qrTicket(result.originalValue)
     if (!ticket) throw new Error('这不是 Vital 登录二维码')
-    this.message = await confirmWebLogin(
-      async (path: string) => str(await api.post(path, ticket), 'status'),
-      (step: string) => this.askLogin(step),
-      () => this.active && str(api.user, 'id') === owner)
+    try {
+      const outcome = await confirmWebLogin(
+        async (path: string) => {
+          if (this.active && this.scanSheetOpen) this.scanSubmitting = true
+          try {
+            return str(await api.post(path, ticket), 'status')
+          } finally {
+            if (this.active) this.scanSubmitting = false
+          }
+        },
+        (step: string) => this.askLogin(step),
+        () => this.active && str(api.user, 'id') === owner)
+      if (this.active && outcome) {
+        vToast.success(outcome)
+      }
+    } finally {
+      if (this.active) this.closeScanSheet()
+    }
   }
 
   private askLogin(step: string): Promise<boolean> {
-    const scanning = step === 'scan'
-    const retry = step === 'confirm'
-    const detail = '确认后，这台电脑将使用 ' + str(this.profile, 'email') + ' 登录。请确保二维码来自自己的电脑。'
     return new Promise<boolean>((resolve) => {
-      this.getUIContext().showAlertDialog({
-        title: scanning ? '未能连接扫码服务' : retry ? '尚未收到登录结果' : '登录网页版？',
-        message: scanning ? '网络恢复后可以重试本次扫码。' :
-          (retry ? '请先查看网页，若尚未登录可重试确认。' : '') + detail,
-        primaryButton: { value: '取消', action: () => resolve(false) },
-        secondaryButton: { value: scanning ? '重试' : retry ? '重试确认' : '确认登录', action: () => resolve(true) },
-        cancel: () => resolve(false)
-      })
+      this.scanStep = step
+      this.scanSubmitting = false
+      this.scanResolve = resolve
+      this.scanSheetOpen = true
     })
   }
 
   private logout(): void {
+    if (this.loggingOut) return
     const owner = str(api.user, 'id')
     this.getUIContext().showAlertDialog({
       title: '退出 Vital？', message: '本机登录信息将被清除。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '退出', action: () => {
-        this.run(async () => {
+        this.runTask(() => this.loggingOut, (v: boolean) => { this.loggingOut = v }, async () => {
           if (!this.active || owner !== str(api.user, 'id')) return
           await device.detachNotifications()
           if (owner === str(api.user, 'id')) await api.logout()
@@ -220,21 +292,88 @@ export struct Account {
   }
 
   @Builder
+  scanConfirmSheet() {
+    Column({ space: VSpace.md }) {
+      Row({ space: VSpace.sm }) {
+        SymbolGlyph($r('sys.symbol.qrcode')).fontSize(VSize.icon).fontColor([$r('app.color.accent')])
+        Text(this.scanStep === 'scan' ? '未能连接扫码服务' :
+          this.scanStep === 'confirm' ? '尚未收到登录结果' : '确认登录网页版')
+          .fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+      }.width('100%')
+      Text(this.scanStep === 'scan' ? '网络恢复后可以重试本次扫码。' :
+        (this.scanStep === 'confirm' ? '请先查看网页，若尚未登录可重试确认。' : '') +
+        '确认后，这台电脑将使用以下账号登录 Vital 网页版。请确保二维码来自自己的电脑。')
+        .fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.muted')).width('100%')
+      Row({ space: VSpace.md }) {
+        VAvatar({ name: str(this.profile, 'displayName'), url: str(this.profile, 'avatarUrl') })
+        Column({ space: 3 }) {
+          Text(str(this.profile, 'displayName')).fontSize(VType.body).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(str(this.profile, 'email')).fontSize(VType.control).fontColor($r('app.color.muted'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(VSpace.md).borderRadius(VRadius.field)
+        .backgroundColor($r('app.color.secondarySurface'))
+      if (this.scanSubmitting) {
+        Row({ space: VSpace.sm }) {
+          LoadingProgress().width(18).height(18).color($r('app.color.accent'))
+          Text('正在与网页端同步登录状态…').fontSize(VType.control).fontColor($r('app.color.muted'))
+        }.width('100%').justifyContent(FlexAlign.Center)
+      }
+      Column({ space: VSpace.sm }) {
+        VAction({
+          label: this.scanSubmitting ? '确认中…' :
+            (this.scanStep === 'scan' ? '重试' : this.scanStep === 'confirm' ? '重试确认' : '确认登录'),
+          mode: 'primary',
+          fill: true,
+          disabled: this.scanSubmitting,
+          tap: () => this.resolveScanSheet(true)
+        })
+        VAction({
+          label: '取消',
+          mode: 'secondary',
+          fill: true,
+          disabled: this.scanSubmitting,
+          tap: () => this.resolveScanSheet(false)
+        })
+      }.width('100%').padding({ top: VSpace.xs })
+    }.width('100%').padding({ left: VSpace.xl, right: VSpace.xl, top: VSpace.md, bottom: VSpace.xxl })
+      .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   profileRow() {
     Row({ space: VSpace.md }) {
       VAvatar({ name: str(this.profile, 'displayName'), url: str(this.profile, 'avatarUrl') })
       Column({ space: 5 }) {
         Text(str(this.profile, 'displayName')).fontSize(VType.section).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.route === 'me' ? '账号、外观与设备' : str(this.profile, 'email')).fontSize(VType.control)
-          .fontColor($r('app.color.muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.route === 'me' ? '账号、外观与设备' :
+          (this.uploadingAvatar ? ('正在上传头像 ' + Math.max(0, this.avatarProgress) + '%') : str(this.profile, 'email')))
+          .fontSize(VType.control)
+          .fontColor(this.route !== 'me' && this.uploadingAvatar ? $r('app.color.deep') : $r('app.color.muted'))
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.route !== 'me' && this.uploadingAvatar && this.avatarProgress >= 0) {
+          Stack({ alignContent: Alignment.Start }) {
+            Row().height(3).width('100%').borderRadius(2).backgroundColor($r('app.color.mutedSurface'))
+            Row().height(3).width(Math.min(100, Math.max(4, this.avatarProgress)) + '%')
+              .borderRadius(2).backgroundColor($r('app.color.accent'))
+          }.width('100%').margin({ top: 2 })
+        }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      SymbolGlyph(this.route === 'me' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.square_and_pencil'))
-        .fontColor([$r('app.color.subtle')]).fontSize(this.route === 'me' ? VType.caption : VSize.icon)
+      if (this.route !== 'me' && this.uploadingAvatar) {
+        LoadingProgress().width(VSize.icon).height(VSize.icon).color($r('app.color.accent'))
+      } else {
+        SymbolGlyph(this.route === 'me' ? $r('sys.symbol.chevron_right') : $r('sys.symbol.square_and_pencil'))
+          .fontColor([$r('app.color.subtle')]).fontSize(this.route === 'me' ? VType.caption : VSize.icon)
+      }
     }.padding(VSpace.lg).width('100%')
       .accessibilityGroup(true).accessibilityText(str(this.profile, 'displayName') +
         (this.route === 'me' ? '，账号与设备' : '，更换头像')).focusable(true)
-      .onClick(() => { if (this.route === 'me') this.go('account', ''); else this.run(() => this.avatar()) })
+      .onClick(() => {
+        if (this.route === 'me') this.go('account', '')
+        else this.runTask(() => this.uploadingAvatar, (v: boolean) => { this.uploadingAvatar = v }, () => this.avatar())
+      })
   }
 
   @Builder
@@ -249,23 +388,35 @@ export struct Account {
         Row() {
           Text('开始使用').fontColor($r('app.color.ink')).fontSize(VType.body).fontWeight(FontWeight.Medium)
           Blank()
-          VAction({ label: '完成引导', mode: 'plain',
-            tap: () => { this.run(async () => { await api.patch('/auth/onboarding', { dismissed: true }) }) } })
+          VAction({ label: '完成引导', mode: 'plain', disabled: this.dismissingOnboarding,
+            tap: () => {
+              this.runTask(() => this.dismissingOnboarding, (v: boolean) => { this.dismissingOnboarding = v },
+                async () => { await api.patch('/auth/onboarding', { dismissed: true }) })
+            } })
         }.width('100%')
         ForEach(checklist, (key: string, i: number) => {
           Row({ space: 12 }) {
             SymbolGlyph(flag(obj(this.profile, 'onboarding'), key) ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
-              .fontSize(VSize.icon).fontColor([$r('app.color.accent')])
-            Text(labels[i]).fontSize(VType.body).fontColor($r('app.color.ink'))
+              .fontSize(VSize.icon)
+              .fontColor([flag(obj(this.profile, 'onboarding'), key) ? $r('app.color.accent') : $r('app.color.subtle')])
+            Text(labels[i]).fontSize(VType.body)
+              .fontColor(flag(obj(this.profile, 'onboarding'), key) ? $r('app.color.muted') : $r('app.color.ink'))
+              .decoration({ type: flag(obj(this.profile, 'onboarding'), key) ? TextDecorationType.LineThrough : TextDecorationType.None })
           }.constraintSize({ minHeight: VSize.hit }).width('100%').focusable(true).accessibilityGroup(true)
-            .onClick(() => this.go(['today', 'today', 'inbox', 'reports', 'reports'][i], key === 'openedWeekly' ? 'weekly' : ''))
-        })
+            .accessibilityText(labels[i] + (flag(obj(this.profile, 'onboarding'), key) ? '，已完成' : '，未完成'))
+            .onClick(() => {
+              if (key === 'openedWeekly' && !flag(obj(this.profile, 'onboarding'), 'openedWeekly')) {
+                api.patch('/auth/onboarding', { openedWeekly: true }).catch(() => {})
+              }
+              this.go(['today', 'today', 'inbox', 'reports', 'reports'][i], key === 'openedWeekly' ? 'weekly' : '')
+            })
+        }, (key: string) => key + ':' + String(flag(obj(this.profile, 'onboarding'), key)))
       }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel).padding(VSpace.lg)
     }
     Column() {
       ForEach(destinations.slice(0, 6), (dest: string, i: number) => {
         this.destination(icons[i], titles[dest], dest)
-      })
+      }, (dest: string) => dest)
     }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
     Column() {
       this.destination(icons[6], '偏好与服务', 'settings')
@@ -290,6 +441,7 @@ export struct Account {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Toggle({ type: ToggleType.Switch, isOn: calendar ? this.calendar.active : this.notices })
         .selectedColor($r('app.color.accent')).accessibilityText(label)
+        .enabled(calendar ? !this.togglingCalendar : !this.togglingPush)
         .onChange((value: boolean) => {
           if (calendar) this.changeCalendar(value)
           else this.changeNotifications(value)
@@ -306,9 +458,11 @@ export struct Account {
         Column({ space: 8 }) {
           Text(this.calendar.paused ? '日历权限已关闭，同步已暂停。恢复权限后将继续同步。' : '需要日历读取权限才能开始同步。')
             .fontSize(VType.label).lineHeight('21fp').fontColor($r('app.color.muted')).width('100%')
-          VAction({ label: '授权并同步日历', mode: 'primary', tap: () => this.changeCalendar(true, true) })
+          VAction({ label: '授权并同步日历', mode: 'primary', disabled: this.togglingCalendar,
+            tap: () => this.changeCalendar(true, true) })
           if (this.calendar.paused) {
-            VAction({ label: '停止日历同步', tap: () => this.changeCalendar(false) })
+            VAction({ label: '停止日历同步', disabled: this.togglingCalendar,
+              tap: () => this.changeCalendar(false) })
           }
         }.width('100%').padding({ left: 16, right: 16, bottom: 12 })
       } else if (this.calendarInfo) {
@@ -327,13 +481,19 @@ export struct Account {
       TextInput({ text: this.name, placeholder: '昵称' }).maxLength(50).onChange((v: string) => { this.name = v })
         .accessibilityText('昵称').height(VSize.field).backgroundColor($r('app.color.surface'))
         .fontSize(VType.body).fontColor($r('app.color.ink')).borderRadius(VRadius.field).layoutWeight(1)
-      VAction({ label: '保存', mode: 'primary',
-        disabled: !this.name.trim() || this.name.trim() === str(this.profile, 'displayName'),
-        tap: () => { this.run(() => this.saveName()) } })
+        .enabled(!this.savingName)
+      VAction({ label: this.savingName ? '保存中…' : '保存', mode: 'primary',
+        disabled: this.savingName || !this.name.trim() || this.name.trim() === str(this.profile, 'displayName'),
+        tap: () => { this.runTask(() => this.savingName, (v: boolean) => { this.savingName = v }, () => this.saveName()) } })
     }.width('100%')
     this.section('外观')
     VSegment({ labels: themeNames, selected: themes.indexOf(this.mode), select: (i: number) => {
-      this.run(async () => { device.setMode(themes[i]); this.mode = themes[i] })
+      try {
+        device.setMode(themes[i])
+        this.mode = themes[i]
+      } catch (e) {
+        vToast.error((e as Error).message || '外观切换失败，请重试')
+      }
     } })
     this.section('隐私与支持')
     PrivacyLinks({ placement: 'account' })
@@ -342,7 +502,11 @@ export struct Account {
       this.settingSwitch('本机推送', this.blocked ? '系统通知权限已关闭，暂时无法收到提醒。' :
         '允许接收任务与日子提醒。桌面角标显示今天的待办数量。', false)
       if (this.blocked) {
-        VAction({ label: '管理系统通知', mode: 'plain', tap: () => { this.run(() => device.openNotificationSettings()) } })
+        VAction({ label: '管理系统通知', mode: 'plain', disabled: this.togglingPush,
+          tap: () => {
+            this.runTask(() => this.togglingPush, (v: boolean) => { this.togglingPush = v },
+              () => device.openNotificationSettings())
+          } })
       }
       Divider().color($r('app.color.line')).width('90%')
       this.calendarSettings()
@@ -350,9 +514,13 @@ export struct Account {
     this.section('关于 Vital')
     Column() {
       VMenuRow({ glyph: $r('sys.symbol.arrow_clockwise'), label: '检查更新',
-        hint: this.version ? 'v' + this.version : '应用市场', tap: () => { this.run(() => this.checkUpdate()) } })
+        hint: this.checkingUpdate ? '检查中…' : (this.version ? 'v' + this.version : '应用市场'),
+        tap: () => {
+          this.runTask(() => this.checkingUpdate, (v: boolean) => { this.checkingUpdate = v }, () => this.checkUpdate())
+        } })
     }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
-    VAction({ label: '退出登录', fill: true, danger: true, tap: () => this.logout() })
+    VAction({ label: this.loggingOut ? '退出中…' : '退出登录', fill: true, danger: true,
+      disabled: this.loggingOut, tap: () => this.logout() })
   }
 
   build() {
@@ -367,13 +535,13 @@ export struct Account {
             this.profileRow()
             if (this.route === 'me') {
               Divider().width('90%').color($r('app.color.line')).strokeWidth(0.5)
-              VMenuRow({ glyph: $r('sys.symbol.qrcode'), label: '扫码登录网页版', chevron: false,
-                tap: () => { this.run(() => this.scan()) } })
+              VMenuRow({ glyph: $r('sys.symbol.qrcode'), label: '扫码登录网页版',
+                hint: this.scanning ? '扫码中…' : '', chevron: false,
+                tap: () => {
+                  this.runTask(() => this.scanning, (v: boolean) => { this.scanning = v }, () => this.scan())
+                } })
             }
           }.width('100%').backgroundColor($r('app.color.elevated')).borderRadius(VRadius.panel)
-          if (this.busy) {
-            LoadingProgress().width(22).height(22).color($r('app.color.accent'))
-          }
           if (this.route === 'me') {
             this.menu()
           } else {
@@ -382,9 +550,23 @@ export struct Account {
           Text('Vital  ·  HarmonyOS  ' + this.version).fontSize(VType.caption).fontColor($r('app.color.subtle')).width('100%').textAlign(TextAlign.Center)
         }.width('100%').constraintSize({ maxWidth: 680 })
           .padding({ top: VSpace.sm, bottom: VSpace.xxl, left: VSpace.lg, right: VSpace.lg })
-          .alignItems(HorizontalAlign.Start).enabled(!this.busy)
+          .alignItems(HorizontalAlign.Start)
       }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Auto)
         .edgeEffect(VScroll.edge, VScroll.page)
     }.height('100%').width('100%').backgroundColor($r('app.color.canvas'))
+      .bindSheet($$this.scanSheetOpen, this.scanConfirmSheet(), {
+        detents: [SheetSize.FIT_CONTENT],
+        dragBar: true,
+        showClose: false,
+        backgroundColor: $r('app.color.elevated'),
+        onWillDismiss: (action: DismissSheetAction) => {
+          if (this.scanSubmitting) return
+          this.resolveScanSheet(false)
+          action.dismiss()
+        },
+        onDisappear: () => {
+          if (this.scanResolve) this.resolveScanSheet(false)
+        }
+      })
   }
 }

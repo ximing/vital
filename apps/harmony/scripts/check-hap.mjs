@@ -25,7 +25,10 @@ assert.deepEqual(push.uris.filter(u => u.scheme === 'vital').map(u => u.host).so
 assert.ok(!ability.skills.find(s => s.actions.includes('ohos.want.action.home')).uris?.length)
 assert.ok(!ability.orientation || ability.orientation === 'unspecified')
 assert.deepEqual(module.requestPermissions.map(p => p.name).sort(), [
-  'ohos.permission.APPROXIMATELY_LOCATION', 'ohos.permission.INTERNET', 'ohos.permission.READ_WHOLE_CALENDAR'
+  'ohos.permission.APPROXIMATELY_LOCATION',
+  'ohos.permission.INTERNET',
+  'ohos.permission.KEEP_BACKGROUND_RUNNING',
+  'ohos.permission.READ_WHOLE_CALENDAR'
 ])
 assert.deepEqual(JSON.parse(read('resources/base/profile/main_pages.json')).src, ['pages/Index'])
 const abc = read('ets/modules.abc')

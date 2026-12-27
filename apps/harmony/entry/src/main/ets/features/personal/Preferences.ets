@@ -1,13 +1,14 @@
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
+import { vToast, VSkeletonRows } from '../../design/Feedback'
 import { api } from '../../core/Api'
 import { Obj, obj, str, num, flag, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
 import { allowLeave, Segment, stamp, Caption, Heading, SectionTitle, InputLine, TimeChoice, Feedback, RequestState, confirmChange } from './Controls'
 import { NOTIFICATIONS, TIMES, ZONES } from './Copy'
 import { notificationChanges, notificationDraft, withTime, preferredSection, executionCount } from './Models'
-import { changedFields, inwitSettings, mergeFields, preferencePayload, profileFields } from './Settings'
+import { changedFields, inwitSettings, mergeFields, preferencePayload, profileFields, validTimezone } from './Settings'
 import { Providers } from './Providers'
 
 @Component
@@ -133,20 +134,22 @@ export struct Preferences {
 
   aboutToDisappear(): void {
     this.usageRequest++
+    this.phase.dispose()
     guard.clear('settings', this.guardedId)
   }
 
   private loadUsage(): void {
     const ticket = ++this.usageRequest
     api.get('/agent/executions?days=1').then((result: Obj) => {
-      if (ticket === this.usageRequest) this.daily = executionCount(rows(result))
-    }).catch(() => { if (ticket === this.usageRequest) this.daily = -1 })
+      if (ticket === this.usageRequest && !this.phase.isDisposed()) this.daily = executionCount(rows(result))
+    }).catch(() => { if (ticket === this.usageRequest && !this.phase.isDisposed()) this.daily = -1 })
   }
 
   private chooseZone(): void {
-    const options = ZONES.includes(this.timezone) ? ZONES : [this.timezone].concat(ZONES)
+    const trimmed = this.timezone.trim()
+    const options = !trimmed || ZONES.includes(trimmed) || !validTimezone(trimmed) ? ZONES : [trimmed].concat(ZONES)
     this.getUIContext().showTextPickerDialog({
-      range: options, selected: options.indexOf(this.timezone),
+      range: options, selected: Math.max(0, options.indexOf(trimmed)),
       onAccept: (res: TextPickerResult) => {
         if (typeof res.index === 'number') {
           this.timezone = options[res.index]
@@ -216,12 +219,12 @@ export struct Preferences {
   private async refresh(): Promise<void> {
     try {
       await this.writes
-      if (this.phase.saving) return
+      if (this.phase.saving || this.phase.isDisposed()) return
       this.phase.resetLoading()
       await this.phase.load(() => Promise.all([api.get('/auth/me')]), (data: Obj[]) => this.applyUser(data[0]))
-      if (!this.phase.loadError) this.open(this.section)
+      if (!this.phase.loadError && !this.phase.isDisposed()) this.open(this.section)
     } finally {
-      this.refreshing = false
+      if (!this.phase.isDisposed()) this.refreshing = false
     }
   }
 
@@ -241,7 +244,14 @@ export struct Preferences {
           const result = await api.patch('/auth/me', preferencePayload(changes))
           this.applyUser(result, changes)
         }
-      })
+      }, '')
+      if (this.phase.isDisposed()) return
+      if (this.phase.error) {
+        vToast.error(this.phase.error)
+        this.phase.clear()
+      } else {
+        vToast.success(notifications ? '通知设置已保存' : '偏好已保存')
+      }
     })
   }
 
@@ -257,6 +267,14 @@ export struct Preferences {
         this.channel = str(created, 'id')
       }
       this.firstChannel = this.channelKey()
+    }, '').then(() => {
+      if (this.phase.isDisposed()) return
+      if (this.phase.error) {
+        vToast.error(this.phase.error)
+        this.phase.clear()
+      } else {
+        vToast.success('通知渠道已保存')
+      }
     })
   }
 
@@ -270,6 +288,14 @@ export struct Preferences {
         this.tested = false
       }
       this.applyInwit(result)
+    }, '').then(() => {
+      if (this.phase.isDisposed()) return
+      if (this.phase.error) {
+        vToast.error(this.phase.error)
+        this.phase.clear()
+      } else {
+        vToast.success('Inwit 连接已保存')
+      }
     })
   }
 
@@ -279,7 +305,21 @@ export struct Preferences {
       const result = await api.post('/integrations/inwit/test', {})
       this.topics = rows(result, 'topics')
       this.tested = true
-    }, '连接成功')
+    }, '').then(() => {
+      if (this.phase.isDisposed()) return
+      if (this.phase.error) {
+        vToast.error(this.phase.error)
+        this.phase.clear()
+      } else {
+        vToast.success('Inwit 连接成功')
+      }
+    })
+  }
+
+  private savedTopicLabel(): string {
+    if (!this.topic) return '不指定'
+    const found = this.topics.find((row: Obj) => str(row, 'id') === this.topic)
+    return found ? str(found, 'title') : this.topic
   }
 
   @Builder
@@ -295,6 +335,10 @@ export struct Preferences {
       write: (v: string) => { this.timezone = v },
       limit: 64
     })
+    if (this.timezone.trim() && !validTimezone(this.timezone)) {
+      Text('无效的时区名称，请输入如 Asia/Shanghai 的 IANA 时区')
+        .fontSize(VType.caption).fontColor($r('app.color.danger'))
+    }
     Row({ space: VSpace.sm }) {
       Text('每周开始于').fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
       Column() {
@@ -330,7 +374,7 @@ export struct Preferences {
     Divider().color($r('app.color.line')).margin({ top: VSpace.sm })
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
       VAction({ mode: 'plain', label: '账号与设备', tap: () => this.go('account', '') })
-      VAction({ label: '保存偏好', tap: () => this.saveField(false), mode: 'primary' })
+      VAction({ label: '保存偏好', disabled: this.phase.saving, tap: () => this.saveField(false), mode: 'primary' })
     }.width('100%')
   }
 
@@ -349,7 +393,7 @@ export struct Preferences {
               }
             })
         }.width('100%').constraintSize({ minHeight: VSize.hit })
-      })
+      }, (key: string) => key)
     }.width('100%')
     Divider().color($r('app.color.line')).margin({ bottom: VSpace.sm })
     SectionTitle({ label: '通知与工作时间', icon: $r('sys.symbol.calendar') })
@@ -365,7 +409,7 @@ export struct Preferences {
             }
           })
         }.width('100%').enabled(this.timeEnabled(key)).opacity(this.timeEnabled(key) ? 1 : 0.5)
-      })
+      }, (key: string) => key)
     }.width('100%')
     Row({ space: VSpace.sm }) {
       Text('每日排程上限（分钟）').fontSize(VType.body).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -377,7 +421,7 @@ export struct Preferences {
     }.width('100%')
     Row() {
       Blank()
-      VAction({ label: '保存通知设置', tap: () => this.saveField(true), mode: 'primary' })
+      VAction({ label: '保存通知设置', disabled: this.phase.saving, tap: () => this.saveField(true), mode: 'primary' })
     }.width('100%')
     if (this.channelLoaded) {
       Divider().color($r('app.color.line'))
@@ -392,16 +436,24 @@ export struct Preferences {
       }
       InputLine({ label: '喵提醒昵称', value: this.nickname, write: (v: string) => { this.nickname = v }, limit: 64 })
       Row() {
-        VAction({ label: '保存渠道', tap: () => this.saveChannel() })
+        VAction({ label: '保存渠道', disabled: this.phase.saving, tap: () => this.saveChannel() })
         if (this.channel) {
           VAction({
-            label: '测试渠道', mode: 'plain',
+            label: '测试渠道', mode: 'plain', disabled: this.phase.saving,
             tap: () => {
               this.phase.save(async () => {
                 if (this.channelKey() !== this.firstChannel) throw new Error('请先保存渠道配置')
                 await api.post('/notification-channels/' + this.channel + '/test')
                 this.channelStatus = '最近发送成功  ' + stamp(new Date().toISOString())
-              }, '测试已发送')
+              }, '').then(() => {
+                if (this.phase.isDisposed()) return
+                if (this.phase.error) {
+                  vToast.error(this.phase.error)
+                  this.phase.clear()
+                } else {
+                  vToast.success('测试通知已发送')
+                }
+              })
             }
           })
         }
@@ -437,15 +489,23 @@ export struct Preferences {
             tap: () => { this.topic = str(row, 'id') },
             mode: 'choice', active: this.topic === str(row, 'id')
           })
-        })
+        }, (row: Obj) => str(row, 'id'))
       }
     } else {
-      Caption({ label: '保存后测试连接以选择默认主题。' })
+      if (this.connected && this.base.trim() === this.previousBase) {
+        Row({ space: VSpace.sm }) {
+          Text('当前默认主题').fontSize(VType.body).fontColor($r('app.color.ink'))
+          Text(this.savedTopicLabel()).fontSize(VType.control)
+            .fontColor(this.topic ? $r('app.color.deep') : $r('app.color.muted'))
+            .layoutWeight(1).textAlign(TextAlign.End).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.width('100%').constraintSize({ minHeight: VSize.denseHit })
+      }
+      Caption({ label: this.connected ? '点击测试连接可加载并切换默认主题。' : '保存后测试连接以选择默认主题。' })
     }
     Flex({ wrap: FlexWrap.Wrap }) {
-      VAction({ label: '保存连接', tap: () => this.saveInwit(), mode: 'primary' })
+      VAction({ label: '保存连接', disabled: this.phase.saving, tap: () => this.saveInwit(), mode: 'primary' })
       if (this.connected) {
-        VAction({ mode: 'plain', label: '测试连接', tap: () => this.testInwit() })
+        VAction({ mode: 'plain', label: '测试连接', disabled: this.phase.saving, tap: () => this.testInwit() })
       }
     }
   }
@@ -457,7 +517,6 @@ export struct Preferences {
           choose: (section: string) => this.open(section) })
       }.padding({ top: VSpace.sm, left: VSpace.lg, right: VSpace.lg, bottom: VSpace.xs }).width('100%')
         .constraintSize({ maxWidth: 660 })
-        .enabled(!this.phase.saving && !this.phase.loading)
       Feedback({ phase: this.phase, retry: () => this.refresh() })
       if (this.providersVisited) {
         Column() {
@@ -475,9 +534,11 @@ export struct Preferences {
                 this.Notifications()
               } else if (this.inwitLoaded) {
                 this.Inwit()
+              } else if (this.phase.loading) {
+                VSkeletonRows({ count: 3 })
               }
             }.width('100%').constraintSize({ maxWidth: 660 }).alignItems(HorizontalAlign.Start)
-              .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).enabled(!this.phase.saving && !this.refreshing)
+              .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg)
           }.height('100%').width('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
         }.layoutWeight(1).width('100%').pullToRefresh(!this.phase.saving && !this.phase.loading)
           .onRefreshing(() => this.refresh())

@@ -16,6 +16,11 @@
       "startWindowBackground": "$color:canvas",
       "exported": true,
       "launchType": "singleton",
+      "continuable": true,
+      "metadata": [{
+        "name": "ohos.ability.shortcuts",
+        "resource": "$profile:shortcuts_config"
+      }],
       "skills": [
         { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
         {
@@ -27,7 +32,16 @@
           "entities": ["entity.system.browsable"],
           "uris": [{ "scheme": "vital", "host": "task" }, { "scheme": "vital", "host": "day" }, { "scheme": "vital", "host": "today" }]
         },
-        { "actions": ["ohos.want.action.viewData", ""], "uris": [{ "scheme": "vital", "host": "auth", "path": "callback" }] }
+        { "actions": ["ohos.want.action.viewData", ""], "uris": [{ "scheme": "vital", "host": "auth", "path": "callback" }] },
+        {
+          "actions": ["ohos.want.action.sendData"],
+          "uris": [
+            { "scheme": "file", "utd": "general.plain-text", "maxFileSupported": 1 },
+            { "scheme": "file", "utd": "general.hyperlink", "maxFileSupported": 1 },
+            { "scheme": "file", "utd": "general.text", "maxFileSupported": 1 },
+            { "scheme": "file", "utd": "general.url", "maxFileSupported": 1 }
+          ]
+        }
       ]
     }],
     "extensionAbilities": [{
@@ -44,6 +58,7 @@
     }],
     "requestPermissions": [
       { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
       {
         "name": "ohos.permission.APPROXIMATELY_LOCATION",
         "reason": "$string:weather_location",

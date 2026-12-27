@@ -1,7 +1,8 @@
 import { VType, VSize, VSpace, VRadius, VShadow } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { api } from '../../core/Api'
-import { Obj, rows, str, flag, num } from '../../core/Json'
+import { Obj, obj, rows, str, flag, num } from '../../core/Json'
+import { formatClock } from './Model'
 import { notice, Issue } from './Controls'
 
 const sections: string[] = ['completed', 'carried', 'captured', 'habitProgress']
@@ -9,49 +10,109 @@ const headings: string[] = ['已完成', '结转', '收集', '习惯']
 
 @Component
 export struct Review {
-  @Prop reportId: string
+  @Prop @Watch('onReportChange') reportId: string
   @Prop @Watch('refresh') revision: number
   go: (route: string, id: string) => void = () => {}
   @State private review: Obj = {}
-  @State private sending: boolean = false
+  @State private pendingIds: string[] = []
   @State private open: string[] = []
   @State private error: string = ''
   private generation: number = 0
+  private stale: boolean = false
+  private alive: boolean = false
 
   aboutToAppear(): void {
+    this.alive = true
     this.refresh()
   }
 
   aboutToDisappear(): void {
+    this.alive = false
     this.generation++
   }
 
+  private onReportChange(): void {
+    this.generation++
+    this.stale = false
+    this.review = {}
+    this.pendingIds = []
+    this.error = ''
+    this.refresh()
+  }
+
   private async refresh(): Promise<void> {
+    if (this.pendingIds.length > 0) {
+      this.stale = true
+      return
+    }
     const serial = ++this.generation
     try {
       const next = await api.get('/reports/' + encodeURIComponent(this.reportId) + '/review')
-      if (serial !== this.generation) return
+      if (!this.alive || serial !== this.generation || this.pendingIds.length > 0) return
       this.review = next
       this.error = ''
     } catch (err) {
-      if (serial === this.generation) this.error = (err as Error).message
+      if (this.alive && serial === this.generation) this.error = (err as Error).message
     }
   }
 
+  private patchCarried(taskId: string, patch: Obj): Obj | null {
+    const carried = rows(this.review, 'carried')
+    let previous: Obj | null = null
+    const nextCarried: Obj[] = carried.map((entry: Obj) => {
+      if (str(entry, 'taskId') !== taskId) return entry
+      previous = entry
+      const updated: Obj = {}
+      for (const key of Object.keys(entry)) updated[key] = entry[key]
+      for (const key of Object.keys(patch)) updated[key] = patch[key]
+      return updated
+    })
+    if (!previous) return null
+    const nextReview: Obj = {}
+    for (const key of Object.keys(this.review)) nextReview[key] = this.review[key]
+    nextReview['carried'] = nextCarried
+    this.review = nextReview
+    return previous
+  }
+
   private async change(row: Obj): Promise<void> {
-    if (this.sending || flag(row, 'deleted')) return
+    if (flag(row, 'deleted')) return
     const id = str(row, 'taskId')
+    if (!id || this.pendingIds.includes(id)) return
     const path = '/tasks/' + encodeURIComponent(id)
     const completion = str(row, 'completionId')
-    this.sending = true
+    if (!completion && str(row, 'status') === 'done') {
+      this.go('task', id)
+      return
+    }
+    const targetReport = this.reportId
+    this.pendingIds = this.pendingIds.concat([id])
+    const previous = this.patchCarried(id, completion ?
+      { status: 'todo', completionId: null, completedAt: null } :
+      { status: 'done', completedAt: new Date().toISOString() })
     try {
-      if (completion) await api.post(path + '/uncomplete', { completionId: completion })
-      else if (str(row, 'status') !== 'done') await api.post(path + '/complete', {})
-      else this.go('task', id)
+      if (completion) {
+        await api.post(path + '/uncomplete', { completionId: completion })
+      } else {
+        const res = await api.post(path + '/complete', {})
+        const newCompletion = str(obj(res, 'undo'), 'completionId') || str(res, 'completionId') || str(obj(res, 'completion'), 'id')
+        if (this.alive && targetReport === this.reportId && newCompletion) {
+          this.patchCarried(id, { status: 'done', completionId: newCompletion })
+        }
+      }
     } catch (err) {
-      notice(this.getUIContext(), (err as Error).message)
+      if (this.alive && targetReport === this.reportId) {
+        if (previous) this.patchCarried(id, previous)
+        notice(this.getUIContext(), (err as Error).message)
+      }
     } finally {
-      this.sending = false
+      if (this.alive && targetReport === this.reportId) {
+        this.pendingIds = this.pendingIds.filter((current: string) => current !== id)
+        if (this.pendingIds.length === 0 && this.stale) {
+          this.stale = false
+          this.refresh()
+        }
+      }
     }
   }
 
@@ -62,9 +123,7 @@ export struct Review {
   private clock(iso: string): string {
     const date = new Date(iso)
     if (!Number.isFinite(date.getTime())) return ''
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: str(api.user, 'timezone', 'UTC'), hour: '2-digit', minute: '2-digit', hour12: false
-    }).format(date)
+    return formatClock(date, str(api.user, 'timezone', 'UTC'))
   }
 
   private openItem(item: Obj): void {
@@ -105,7 +164,7 @@ export struct Review {
                 SymbolGlyph($r('sys.symbol.checkmark_circle_fill')).fontColor([$r('app.color.accent')]).fontSize(16)
               } else if (key === 'carried' && !flag(item, 'deleted')) {
                 VAction({ label: str(item, 'completionId') ? '撤销' : str(item, 'status') === 'done' ? '已完成' : '完成',
-                  mode: 'plain', disabled: this.sending, tap: () => this.change(item) })
+                  mode: 'plain', disabled: this.pendingIds.includes(str(item, 'taskId')), tap: () => this.change(item) })
               }
               Text(str(item, 'title')).fontSize(VType.label).fontColor($r('app.color.ink')).lineHeight('21fp').layoutWeight(1)
                 .constraintSize({ minHeight: VSize.denseHit }).enabled(!flag(item, 'deleted'))

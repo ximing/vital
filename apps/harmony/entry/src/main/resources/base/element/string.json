@@ -8,6 +8,10 @@
     { "name": "widget_today_calendar_name", "value": "日历与日程" },
     { "name": "widget_today_calendar_desc", "value": "按日历或月历网格查看本月标记与今日日程安排。" },
     { "name": "widget_today_summary_name", "value": "今日进度与快捷入口" },
-    { "name": "widget_today_summary_desc", "value": "一眼掌握今日完成度与习惯进度，快速新建任务或收集。" }
+    { "name": "widget_today_summary_desc", "value": "一眼掌握今日完成度与习惯进度，快速新建任务或收集。" },
+    { "name": "shortcut_quick_task", "value": "新建待办" },
+    { "name": "shortcut_capture", "value": "收集内容" },
+    { "name": "shortcut_daily_report", "value": "今日复盘" },
+    { "name": "shortcut_energy", "value": "记录精力" }
   ]
 }

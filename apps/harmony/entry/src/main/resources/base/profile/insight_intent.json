@@ -1,0 +1,64 @@
+{
+  "insightIntents": [
+    {
+      "domain": "ProductivityDomain",
+      "intentName": "CreateTask",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/insightintents/VitalIntentExecutor.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      }
+    },
+    {
+      "domain": "ProductivityDomain",
+      "intentName": "ViewToday",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/insightintents/VitalIntentExecutor.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      }
+    },
+    {
+      "domain": "ProductivityDomain",
+      "intentName": "OpenReport",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/insightintents/VitalIntentExecutor.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      }
+    },
+    {
+      "domain": "ProductivityDomain",
+      "intentName": "LogEnergy",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/insightintents/VitalIntentExecutor.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      }
+    },
+    {
+      "domain": "ProductivityDomain",
+      "intentName": "CheckinHabit",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/insightintents/VitalIntentExecutor.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      }
+    }
+  ]
+}

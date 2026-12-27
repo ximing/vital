@@ -74,10 +74,45 @@ export function executionNotice(item: Obj): string {
   return ''
 }
 
+const dateFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function dateFormatter(zone: string): Intl.DateTimeFormat {
+  const key = zone || 'UTC'
+  let fmt = dateFormatters.get(key)
+  if (!fmt) {
+    try {
+      fmt = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: key, year: 'numeric', month: '2-digit', day: '2-digit'
+      })
+      dateFormatters.set(key, fmt)
+    } catch {
+      fmt = dateFormatters.get('UTC')
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat('sv-SE', {
+          timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit'
+        })
+        dateFormatters.set('UTC', fmt)
+      }
+    }
+  }
+  return fmt
+}
+
 export function dateAtZone(zone: string, date: Date = new Date()): string {
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit'
-  }).format(date)
+  return dateFormatter(zone).format(date)
+}
+
+export function formatDuration(value: Object | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return ''
+  if (value < 1000) return String(Math.round(value)) + 'ms'
+  if (value < 60000) {
+    const seconds = (value / 1000).toFixed(1).replace(/\.0$/, '')
+    return seconds + 's'
+  }
+  const minutes = Math.floor(value / 60000)
+  const rem = Math.round((value % 60000) / 1000)
+  if (rem === 60) return String(minutes + 1) + 'm'
+  return rem > 0 ? String(minutes) + 'm ' + String(rem) + 's' : String(minutes) + 'm'
 }
 
 export function monthStart(month: string, shift: number): string {
@@ -257,13 +292,26 @@ export function catalogMatches(models: Obj[], query: string): Obj[] {
 }
 
 const rateKeys: string[] = ['input', 'output', 'cacheRead', 'cacheWrite']
+let priceTierSeq = 0
+
+export function rateError(text: string): string {
+  const field = text.trim()
+  if (!field) return ''
+  const price = Number(field)
+  if (!Number.isFinite(price) || price < 0 || price > 1000000) {
+    return '单价应为 0 至 1000000 的数字'
+  }
+  return ''
+}
 
 export class PriceTier {
+  uid: string = ''
   start: string = ''
   end: string = ''
   rates: Record<string, string> = {}
 
-  constructor(row: Obj = {}, window: boolean = false) {
+  constructor(row: Obj = {}, window: boolean = false, uid: string = '') {
+    this.uid = uid || 'tier-' + String(++priceTierSeq)
     if (window) {
       this.start = String(row['start'] || '00:00')
       this.end = String(row['end'] || '08:00')
@@ -273,16 +321,34 @@ export class PriceTier {
     }
   }
 
+  withRate(key: string, value: string): PriceTier {
+    const next = new PriceTier({}, false, this.uid)
+    next.start = this.start
+    next.end = this.end
+    for (const k of rateKeys) {
+      next.rates[k] = k === key ? value : (this.rates[k] || '')
+    }
+    return next
+  }
+
+  withTime(field: 'start' | 'end', value: string): PriceTier {
+    const next = new PriceTier({}, false, this.uid)
+    next.start = field === 'start' ? value : this.start
+    next.end = field === 'end' ? value : this.end
+    for (const k of rateKeys) {
+      next.rates[k] = this.rates[k] || ''
+    }
+    return next
+  }
+
   payload(window: boolean): Obj {
     const rates: Obj = {}
     for (const key of rateKeys) {
       const field = this.rates[key].trim()
       if (!field) continue
-      const price = Number(field)
-      if (!Number.isFinite(price) || price < 0 || price > 1000000) {
-        throw new Error('单价应为 0 至 1000000 的数字')
-      }
-      rates[key] = price
+      const err = rateError(field)
+      if (err) throw new Error(err)
+      rates[key] = Number(field)
     }
     if (window) {
       if (!timeValid(this.start) || !timeValid(this.end) || this.start === this.end) {
@@ -505,6 +571,168 @@ export function habitActivity(items: Obj[], id: string, active: boolean): Obj[] 
     next['active'] = active
     return next
   })
+}
+
+export function habitTickDelta(items: Obj[], id: string, delta: number): Obj[] {
+  return items.map((row: Obj) => {
+    if (row['id'] !== id) return row
+    const next: Obj = {}
+    for (const key of Object.keys(row)) next[key] = row[key]
+    next['todayDone'] = Math.max(0, (Number(row['todayDone']) || 0) + delta)
+    return next
+  })
+}
+
+export class CatalogGroup {
+  kind: string = ''
+  title: string = ''
+  items: Obj[] = []
+}
+
+const catalogOrder: string[] = ['statutory', 'traditional', 'international']
+
+export function catalogGroups(entries: Obj[], query: string, labels: Record<string, string>): CatalogGroup[] {
+  const term = query.trim().toLowerCase()
+  const filtered = term ? entries.filter((item: Obj) => clean(item, 'name').toLowerCase().includes(term)) : entries
+  const buckets = new Map<string, Obj[]>()
+  for (const entry of filtered) {
+    const rawKind = clean(entry, 'kind')
+    const kind = catalogOrder.includes(rawKind) ? rawKind : 'other'
+    const list = buckets.get(kind)
+    if (list) list.push(entry)
+    else buckets.set(kind, [entry])
+  }
+  const order = catalogOrder.concat(['other'])
+  const groups: CatalogGroup[] = []
+  for (const kind of order) {
+    const items = buckets.get(kind)
+    if (!items || !items.length) continue
+    const group = new CatalogGroup()
+    group.kind = kind
+    group.title = labels[kind] || '其他节日'
+    group.items = items
+    groups.push(group)
+  }
+  return groups
+}
+
+export function heroDayIds(days: Obj[], max: number = 2): string[] {
+  const out: string[] = []
+  for (const row of days) {
+    const id = clean(row, 'id')
+    if (row['pinned'] === true && id) {
+      out.push(id)
+      if (out.length >= max) break
+    }
+  }
+  return out
+}
+
+function copyObj(source: Obj): Obj {
+  const next: Obj = {}
+  for (const key of Object.keys(source)) next[key] = source[key]
+  return next
+}
+
+function adjustOutcomeOpenCount(data: Obj, delta: number): Obj {
+  const rawOutcome = data['outcome']
+  if (!rawOutcome || typeof rawOutcome !== 'object' || delta === 0) return data
+  const next = copyObj(data)
+  const outcome = copyObj(rawOutcome as Obj)
+  outcome['openTaskCount'] = Math.max(0, (Number(outcome['openTaskCount']) || 0) + delta)
+  next['outcome'] = outcome
+  return next
+}
+
+function asObj(item: Obj, key: string): Obj {
+  const raw = item[key]
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Obj : {}
+}
+
+function isOpenTask(item: Obj): boolean {
+  const status = clean(item, 'status')
+  return !item['deletedAt'] && (status === 'todo' || status === 'doing')
+}
+
+export function patchThreadTask(data: Obj, id: string, nextStatus: string, nowIso: string = new Date().toISOString()): Obj {
+  const rawTasks = data['tasks']
+  if (!Array.isArray(rawTasks)) return data
+  let delta = 0
+  const tasks = (rawTasks as Obj[]).map((item: Obj) => {
+    if (clean(item, 'id') !== id) return item
+    const wasOpen = isOpenTask(item)
+    const willBeDone = nextStatus === 'done'
+    const willBeOpen = !item['deletedAt'] && (nextStatus === 'todo' || nextStatus === 'doing')
+    if (wasOpen !== willBeOpen) delta = willBeOpen ? 1 : -1
+    const copy = copyObj(item)
+    copy['status'] = nextStatus
+    copy['completedAt'] = willBeDone ? nowIso : null
+    if (!willBeDone) copy['completionId'] = ''
+    return copy
+  })
+  const next = copyObj(data)
+  next['tasks'] = tasks
+  return adjustOutcomeOpenCount(next, delta)
+}
+
+export function applyThreadTask(data: Obj, response: Obj): Obj {
+  const rawTasks = data['tasks']
+  if (!Array.isArray(rawTasks) || !response || typeof response !== 'object') return data
+  const nested = asObj(response, 'task')
+  const serverTask = clean(nested, 'id') ? nested : response
+  const id = clean(serverTask, 'id')
+  if (!id) return data
+  const completionId = clean(asObj(response, 'undo'), 'completionId') || clean(response, 'completionId')
+  let delta = 0
+  const tasks = (rawTasks as Obj[]).map((item: Obj) => {
+    if (clean(item, 'id') !== id) return item
+    const wasOpen = isOpenTask(item)
+    const merged = copyObj(item)
+    for (const key of Object.keys(serverTask)) merged[key] = serverTask[key]
+    const nowOpen = isOpenTask(merged)
+    if (nowOpen && !Object.hasOwnProperty.call(serverTask, 'completedAt')) merged['completedAt'] = null
+    if (completionId) merged['completionId'] = completionId
+    else if (nowOpen && !clean(serverTask, 'completionId')) merged['completionId'] = ''
+    if (wasOpen !== nowOpen) delta = nowOpen ? 1 : -1
+    return merged
+  })
+  const next = copyObj(data)
+  next['tasks'] = tasks
+  return adjustOutcomeOpenCount(next, delta)
+}
+
+export function removeThreadTask(data: Obj, id: string): Obj {
+  const rawTasks = data['tasks']
+  if (!Array.isArray(rawTasks) || !id) return data
+  let delta = 0
+  const tasks: Obj[] = []
+  for (const item of rawTasks as Obj[]) {
+    if (clean(item, 'id') === id) {
+      if (isOpenTask(item)) delta -= 1
+    } else {
+      tasks.push(item)
+    }
+  }
+  const next = copyObj(data)
+  next['tasks'] = tasks
+  return adjustOutcomeOpenCount(next, delta)
+}
+
+export function rollbackThreadTask(data: Obj, original: Obj): Obj {
+  const rawTasks = data['tasks']
+  const id = clean(original, 'id')
+  if (!Array.isArray(rawTasks) || !id) return data
+  let delta = 0
+  const tasks = (rawTasks as Obj[]).map((item: Obj) => {
+    if (clean(item, 'id') !== id) return item
+    const curOpen = isOpenTask(item)
+    const origOpen = isOpenTask(original)
+    if (curOpen !== origOpen) delta = origOpen ? 1 : -1
+    return original
+  })
+  const next = copyObj(data)
+  next['tasks'] = tasks
+  return adjustOutcomeOpenCount(next, delta)
 }
 
 export function habitCalendar(month: string, start: number, habit: Obj, checkins: Obj[], now: string,

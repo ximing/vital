@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { atZone } from '../entry/src/main/ets/features/tasks/Model.ts'
 import { CALENDAR_BYTES, importPayload, parseCalendar, unfoldCalendar } from '../entry/src/main/ets/features/personal/CalendarFile.ts'
@@ -134,4 +135,14 @@ test('calendar files above 1 MB or over 200 in-window entries never become a par
   const rows = Array.from({ length: 200 }, (_, i) => event(String(i), 'DTSTART:20260307T091500Z'))
   assert.equal(parse(calendar(...rows)).events.length, 200)
   assert.throws(() => parse(calendar(...rows, meeting)), /200/)
+})
+
+test('device calendar sync looks back 7 days for multi-day overlaps and deduplicates without aborting', () => {
+  const deviceSrc = readFileSync(new URL('../entry/src/main/ets/core/Device.ets', import.meta.url), 'utf8')
+  assert.match(deviceSrc, /shiftDay\(day,\s*-7\)/)
+  assert.match(deviceSrc, /queryEventInstances\(queryStartMs,\s*endMs\)/)
+  assert.match(deviceSrc, /eventEnd > startMs && event\.startTime < endMs/)
+  assert.match(deviceSrc, /if \(keys\.has\(key\)\) continue/)
+  assert.match(deviceSrc, /if \(items\.length >= 200\) break/)
+  assert.doesNotMatch(deviceSrc, /日历条目重复或超过 200 条/)
 })

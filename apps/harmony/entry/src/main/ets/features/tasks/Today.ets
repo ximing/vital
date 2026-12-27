@@ -1,13 +1,16 @@
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize, VShadow } from '../../design/Tokens'
-import { VAction, VSectionHeader } from '../../design/Controls'
+import { VAction, VIconButton, VSectionHeader } from '../../design/Controls'
+import { vToast, VSkeletonRows } from '../../design/Feedback'
 import { abilityAccessCtrl } from '@kit.AbilityKit'
 import { geoLocationManager } from '@kit.LocationKit'
 import { LengthMetrics } from '@kit.ArkUI'
 import { preferences } from '@kit.ArkData'
 import { http } from '@kit.NetworkKit'
 import { api } from '../../core/Api'
+import { CoalescedRunner, createCoalescedRunner } from '../../core/Coalesce'
 import { device } from '../../core/Device'
+import { readerSpeech } from '../../core/ReaderSpeech'
 import { AiNotice } from '../AiNotice'
 import { proposalBody, proposalNotice } from '../personal/Models'
 import { Obj, obj, rows, flag, num, str } from '../../core/Json'
@@ -16,7 +19,7 @@ import {
   PLAN_LABELS, PlanItem, rotatingPicks, targetFor, upcomingAgenda
 } from './Briefing'
 import { EnergyPad, ThreadCard } from './TodayCards'
-import { listPath, localStamp, parseReady, todayIn, WEEK } from './Model'
+import { listPath, localStamp, parseReady, sortThreads, todayIn, upcomingDayLabel, WEEK } from './Model'
 
 // Public weather requests use an isolated transport with no Vital authorization header.
 async function weatherData(url: string): Promise<Obj> {
@@ -41,6 +44,7 @@ export struct Today {
   @Prop paneWidth: number
   @Prop @Watch('load') revision: number
   @Prop zone: string
+  @StorageProp('vital_foreground') @Watch('onForegroundChange') appForeground: boolean = true
   go: (route: string, id: string) => void = () => {}
   check: (task: Obj) => Promise<boolean> = () => Promise.resolve(false)
   energyChange: (dirty: boolean, saving: boolean) => void = () => {}
@@ -55,45 +59,133 @@ export struct Today {
   @State private reopen: Obj = {}
   @State private executions: Obj[] = []
   @State private busy: boolean = false
+  @State private pendingHabitIds: string[] = []
   @State private error: string = ''
   @State private expanded: boolean = false
+  @State private loaded: boolean = false
   @State private place: string = ''
   @State private weather: string = ''
+  @State private weatherStatus: string = 'idle'
   @State private locating: boolean = false
   @State private editing: boolean = false
+  @State private calendarEnabled: boolean = false
+  @State private calendarBannerDismissed: boolean = false
+  @State private enablingCalendar: boolean = false
+  @State private newThreadOpen: boolean = false
+  @State private newThreadName: string = ''
+  @State private newThreadError: string = ''
+  @State private creatingThread: boolean = false
+  @State private localThreads: Obj[] = []
+  @State private speaking: boolean = false
   private sample: Obj | null = null
   private lastContext: string = ''
   private publishing: boolean = false
   private publishPending: boolean = false
+  private autoWeatherTried: boolean = false
+  private loadRunner: CoalescedRunner = createCoalescedRunner()
   private store?: preferences.Preferences
   private owner: string = ''
   private seq: number = 0
   private closed: boolean = false
+  private execTimer: number = -1
+  private pollingExec: boolean = false
+  private visible: boolean = true
 
   @Builder
   emptySlot() {}
 
   aboutToAppear(): void {
     this.closed = false
+    this.visible = true
     this.owner = str(api.user, 'id')
+    this.calendarEnabled = device.enabled('calendar')
     this.updatePlan()
     this.load()
+    this.startExecPoll()
+    let savedLat = ''
+    let savedLon = ''
     const context = this.getUIContext().getHostContext()
     if (context) {
       try {
         this.store = preferences.getPreferencesSync(context, { name: 'vital_weather' })
         this.place = this.store.getSync('city.' + this.owner, '') as string
         this.expanded = this.store.getSync('open.' + this.owner, false) as boolean
+        savedLat = this.store.getSync('weather.lat.' + this.owner, '') as string
+        savedLon = this.store.getSync('weather.lon.' + this.owner, '') as string
+        this.autoWeatherTried = this.store.getSync('weather.autoTried.' + this.owner, false) as boolean
+        this.calendarBannerDismissed = this.store.getSync('calendar.bannerDismissed.' + this.owner, false) as boolean
       } catch {
         this.store = undefined
       }
     }
-    if (this.place) this.forecast()
+    if (this.place) {
+      this.forecast()
+    } else if (savedLat && savedLon) {
+      const lat = Number(savedLat)
+      const lon = Number(savedLon)
+      if (Number.isFinite(lat) && Number.isFinite(lon)) this.forecast(false, lat, lon)
+    } else if (!this.autoWeatherTried) {
+      this.tryAutoWeather()
+    }
   }
 
   aboutToDisappear(): void {
     this.closed = true
+    this.visible = false
+    this.stopExecPoll()
     this.seq++
+  }
+
+  private onForegroundChange(): void {
+    if (this.closed) return
+    if (this.speaking && !readerSpeech.isPlaying(this.briefSpeechId())) {
+      this.speaking = false
+    }
+    if (this.appForeground && this.visible) {
+      this.startExecPoll()
+      this.pollExecutions()
+    } else {
+      this.stopExecPoll()
+    }
+  }
+
+  private startExecPoll(): void {
+    if (this.closed || !this.visible || !this.appForeground || this.execTimer >= 0) return
+    this.execTimer = setInterval(() => { this.pollExecutions() }, 15000)
+  }
+
+  private stopExecPoll(): void {
+    if (this.execTimer >= 0) {
+      clearInterval(this.execTimer)
+      this.execTimer = -1
+    }
+  }
+
+  private executionsEqual(a: Obj[], b: Obj[]): boolean {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (str(a[i], 'id') !== str(b[i], 'id') ||
+        str(a[i], 'status') !== str(b[i], 'status') ||
+        str(a[i], 'updatedAt') !== str(b[i], 'updatedAt')) return false
+    }
+    return true
+  }
+
+  private async pollExecutions(): Promise<void> {
+    if (this.closed || !this.visible || !this.appForeground || this.pollingExec || this.owner !== str(api.user, 'id')) return
+    this.pollingExec = true
+    try {
+      const res = await api.get('/agent/executions?days=1')
+      if (this.closed || this.owner !== str(api.user, 'id')) return
+      const next = rows(res)
+      if (!this.executionsEqual(this.executions, next)) {
+        this.executions = next
+      }
+    } catch {
+      // Background status poll stays silent on transient errors.
+    } finally {
+      this.pollingExec = false
+    }
   }
 
   private persist(key: string, value: string | boolean): void {
@@ -142,15 +234,53 @@ export struct Today {
     }
   }
 
-  private async forecast(here: boolean = false): Promise<void> {
+  private tryAutoWeather(): void {
+    if (this.autoWeatherTried || this.place || this.locating || this.closed) return
+    this.autoWeatherTried = true
+    this.persist('weather.autoTried', true)
+    this.forecast(true)
+  }
+
+  private showCalendarBanner(): boolean {
+    return device.calendarAvailable() && !this.calendarEnabled && !this.calendarBannerDismissed
+  }
+
+  private dismissCalendarBanner(): void {
+    this.calendarBannerDismissed = true
+    this.persist('calendar.bannerDismissed', true)
+  }
+
+  private async enableCalendarSync(): Promise<void> {
+    if (this.enablingCalendar || this.closed) return
+    this.enablingCalendar = true
+    try {
+      await device.useCalendar(true)
+      if (this.closed) return
+      this.calendarEnabled = device.enabled('calendar')
+      if (this.calendarEnabled) vToast.success('已开启手机日历同步')
+    } catch (err) {
+      if (!this.closed) {
+        vToast.error((err as Error).message, '', '去设置', () => this.go('settings', 'calendar'))
+      }
+    } finally {
+      this.enablingCalendar = false
+    }
+  }
+
+  private async forecast(here: boolean = false, savedLat?: number, savedLon?: number): Promise<void> {
+    const hasCoords = savedLat !== undefined && savedLon !== undefined
     const city = this.place.trim()
-    if ((!here && !city) || this.locating) return
+    if ((!here && !hasCoords && !city) || this.locating) return
     this.locating = true
+    this.weatherStatus = 'loading'
     try {
       let place = '当前位置'
       let lat = 0
       let lon = 0
-      if (here) {
+      if (savedLat !== undefined && savedLon !== undefined) {
+        lat = savedLat
+        lon = savedLon
+      } else if (here) {
         const context = this.getUIContext().getHostContext()
         if (!context) throw new Error('无法访问系统定位')
         const consent = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(
@@ -182,14 +312,25 @@ export struct Today {
       const clothing = sky === '雨' ? '出门带伞' : sky === '雪' ? '注意保暖防滑' :
         temperature >= 28 ? '轻装出行' : temperature <= 10 ? '记得穿外套' : '适合薄外套'
       this.weather = place + '  ' + sky + '  ' + temperature + '°C  ·  ' + clothing
-      this.place = here ? '' : city
-      this.persist('city', this.place)
+      this.weatherStatus = 'ready'
+      if (here || hasCoords) {
+        this.place = ''
+        this.persist('city', '')
+        this.persist('weather.lat', String(lat))
+        this.persist('weather.lon', String(lon))
+      } else {
+        this.place = city
+        this.persist('city', this.place)
+        this.persist('weather.lat', '')
+        this.persist('weather.lon', '')
+      }
       this.editing = false
       this.sample = { status: 'ready', place: place.slice(0, 80), condition: sky, temperatureC: temperature, clothing: clothing }
       this.publishContext()
     } catch {
       if (this.closed || this.owner !== str(api.user, 'id')) return
       this.weather = here ? '定位或天气暂不可用，请输入城市' : '天气暂不可用，点按重试'
+      this.weatherStatus = 'unavailable'
       this.sample = { status: 'unavailable' }
       this.publishContext()
     } finally {
@@ -197,15 +338,21 @@ export struct Today {
     }
   }
 
-  private async load(): Promise<void> {
+  private load(): Promise<void> {
+    return this.loadRunner(() => this.doLoad())
+  }
+
+  private async doLoad(): Promise<void> {
+    if (this.closed) return
     const seq = ++this.seq
+    this.calendarEnabled = device.enabled('calendar')
     this.publishContext()
     try {
-      const results = await Promise.all([api.get('/habits'),
+      const results = await Promise.all([api.getShared('/habits'),
         api.get('/agent/actions?feedback=pending&days=7').catch((): Obj => ({})),
         api.get(listPath('smart:upcoming')).catch((): Obj => ({})),
         api.get('/agent/executions?days=1').catch((): Obj => ({}))])
-      if (seq !== this.seq) return
+      if (this.closed || seq !== this.seq) return
       this.habits = rows(results[0]).filter((row: Obj) => flag(row, 'active'))
       this.proposals = rows(results[1]).slice(0, 3)
       this.upcoming = upcomingAgenda(rows(results[2]), todayIn(this.zone),
@@ -213,7 +360,9 @@ export struct Today {
       this.executions = rows(results[3])
       this.error = ''
     } catch (err) {
-      if (seq === this.seq) this.error = (err as Error).message
+      if (!this.closed && seq === this.seq) this.error = (err as Error).message
+    } finally {
+      if (!this.closed && seq === this.seq) this.loaded = true
     }
   }
 
@@ -232,29 +381,147 @@ export struct Today {
     }
   }
 
+  private adjustHabitCount(id: string, delta: number): void {
+    this.habits = this.habits.map((row: Obj) => {
+      if (str(row, 'id') !== id) return row
+      const copy: Obj = {}
+      for (const key of Object.keys(row)) copy[key] = row[key]
+      copy.todayDone = Math.max(0, num(row, 'todayDone') + delta)
+      return copy
+    })
+  }
+
+  private isHabitPending(id: string): boolean {
+    return this.pendingHabitIds.includes(id)
+  }
+
   private async tick(habit: Obj): Promise<void> {
-    if (this.busy || num(habit, 'todayDone') >= targetFor(habit)) return
     const id = str(habit, 'id')
+    if (!id || this.isHabitPending(id) || num(habit, 'todayDone') >= targetFor(habit)) return
     const active = habitInstance(rows(this.dashboard, 'tasks'), id)
-    this.busy = true
+    this.pendingHabitIds = this.pendingHabitIds.concat([id])
     this.error = ''
+    this.adjustHabitCount(id, 1)
     try {
       if (active) {
-        if (!await this.check(active)) return
+        if (!await this.check(active)) {
+          if (!this.closed) this.adjustHabitCount(id, -1)
+          return
+        }
       } else {
         await api.post('/habits/' + id + '/tick')
       }
-      if (!this.closed) await this.load()
     } catch (err) {
-      if (!this.closed) this.error = (err as Error).message
+      if (!this.closed) {
+        this.adjustHabitCount(id, -1)
+        this.error = (err as Error).message
+      }
     } finally {
-      this.busy = false
+      this.pendingHabitIds = this.pendingHabitIds.filter((item: string) => item !== id)
     }
   }
 
   private toggle(): void {
     this.expanded = !this.expanded
     this.persist('open', this.expanded)
+    if (this.expanded && !this.place && this.weatherStatus === 'idle' && !this.autoWeatherTried) {
+      this.tryAutoWeather()
+    }
+  }
+
+  private briefSpeechId(): string {
+    return 'vital-today-' + todayIn(this.zone)
+  }
+
+  private buildBriefScript(): string {
+    const today = todayIn(this.zone)
+    const parts: string[] = []
+    const month = Number(today.slice(5, 7))
+    const day = Number(today.slice(8))
+    const weekday = WEEK[new Date(today + 'T00:00Z').getUTCDay()]
+    parts.push('今天是 ' + month + ' 月 ' + day + ' 日，星期' + weekday + '。')
+
+    if (this.weatherStatus === 'ready' && this.weather) {
+      parts.push('天气方面，' + this.weather.replace(/\s*·\s*/g, '，').replace(/\s+/g, ' ') + '。')
+    }
+
+    const now = obj(this.dashboard, 'now')
+    if (flag(now, 'quiet')) {
+      parts.push('当前处于安静时段。')
+    } else if (num(now, 'continuousMinutes') > 0) {
+      parts.push('当前约有 ' + num(now, 'continuousMinutes') + ' 分钟连续可用时间。')
+    }
+
+    const overdueCount = this.plan.counts[0]
+    if (overdueCount > 0) {
+      parts.push('目前有 ' + overdueCount + ' 项逾期任务需要优先处理。')
+    }
+
+    if (this.plan.picks.length > 0) {
+      const topPick = str(this.plan.picks[0], 'title')
+      if (topPick) {
+        parts.push('优先建议从「' + topPick + '」开始。')
+      }
+    }
+
+    const cal = calendarBrief(rows(this.dashboard, 'tasks'), today,
+      (iso: string) => localStamp(iso, this.zone), true)
+    const calEvents = cal ? rows(cal, 'events') : []
+    if (calEvents.length > 0) {
+      const agendaParts: string[] = []
+      for (const item of calEvents.slice(0, 3)) {
+        const title = str(item, 'title')
+        if (!title) continue
+        agendaParts.push(flag(item, 'allDay') ? '全天 ' + title : str(item, 'start') + ' ' + title)
+      }
+      if (agendaParts.length > 0) {
+        parts.push('当日重点日程有：' + agendaParts.join('、') + '。')
+      }
+    }
+
+    if (this.plan.entries.length > 0) {
+      const highlights: string[] = []
+      for (const entry of this.plan.entries.slice(0, 3)) {
+        const title = str(entry.task, 'title')
+        if (!title) continue
+        highlights.push(entry.when ? entry.when + ' ' + title : title)
+      }
+      if (highlights.length > 0) {
+        parts.push('今日重点待办包括：' + highlights.join('、') + '。')
+      }
+    } else if (this.plan.titles.length === 0) {
+      parts.push('今天的待办任务已经清空。')
+    } else {
+      parts.push('今天共有 ' + this.plan.titles.length + ' 项待办任务。')
+    }
+
+    const pendingHabits = this.habits.filter((habit: Obj) => !this.habitDone(habit))
+    if (pendingHabits.length > 0) {
+      const names = pendingHabits.slice(0, 3)
+        .map((habit: Obj) => str(habit, 'name'))
+        .filter((name: string) => Boolean(name))
+      parts.push('待完成习惯还有 ' + pendingHabits.length + ' 项' +
+        (names.length > 0 ? '，包括' + names.join('、') : '') + '。')
+    } else if (this.habits.length > 0) {
+      parts.push('今天的习惯已全部完成。')
+    }
+
+    return parts.join('')
+  }
+
+  private async toggleBriefSpeech(): Promise<void> {
+    const id = this.briefSpeechId()
+    if (this.speaking || readerSpeech.isPlaying(id)) {
+      await readerSpeech.stop()
+      if (!this.closed) this.speaking = false
+      return
+    }
+    const script = this.buildBriefScript()
+    const ok = await readerSpeech.speak(this.getUIContext().getHostContext(), id, '今日速览', 'Vital', script)
+    if (!this.closed) {
+      this.speaking = ok
+      if (!ok) vToast.error('语音播报暂不可用')
+    }
   }
 
   private agentCount(state: string): number {
@@ -315,6 +582,9 @@ export struct Today {
         if (num(data(), 'reportStreak') > 0) {
           this.pulseChip($r('sys.symbol.flame'), $r('app.color.amber'),
             '', '复盘连续 ' + num(data(), 'reportStreak') + ' 天', '', () => this.go('reports', ''))
+        } else {
+          this.pulseChip($r('sys.symbol.flame'), $r('app.color.subtle'),
+            '', '开始连续复盘', '', () => this.go('reports', ''))
         }
         if (str(data(), 'todayReportId')) {
           this.pulseChip($r('sys.symbol.checkmark_circle_fill'), $r('app.color.accent'),
@@ -325,7 +595,7 @@ export struct Today {
         }
         if (str(obj(data(), 'upcomingDay'), 'name')) {
           this.pulseChip($r('sys.symbol.calendar'), $r('app.color.blue'),
-            '', str(obj(data(), 'upcomingDay'), 'name') + ' · ' + num(obj(data(), 'upcomingDay'), 'daysUntil') + ' 天',
+            '', upcomingDayLabel(str(obj(data(), 'upcomingDay'), 'name'), num(obj(data(), 'upcomingDay'), 'daysUntil')),
             '', () => this.go('days', str(obj(data(), 'upcomingDay'), 'id')))
         }
         if (this.agentCount('running') + this.agentCount('failed') > 0) {
@@ -343,8 +613,21 @@ export struct Today {
 
   @Builder
   weatherLine() {
-    Text(this.locating ? '查询天气中…' : (this.weather || '＋ 设置天气城市')).fontColor($r('app.color.deep')).fontSize(VType.label)
-      .constraintSize({ minHeight: VSize.hit }).onClick(() => this.editing = !this.editing)
+    Row({ space: VSpace.xs }) {
+      if (this.weatherStatus === 'loading' || this.locating) {
+        LoadingProgress().width(14).height(14).color($r('app.color.accent'))
+        Text('正在获取天气…').fontColor($r('app.color.muted')).fontSize(VType.label)
+      } else if (this.weatherStatus === 'ready' && this.weather) {
+        Text(this.weather).fontColor($r('app.color.deep')).fontSize(VType.label).layoutWeight(1)
+      } else if (this.weatherStatus === 'unavailable') {
+        SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize(14).fontColor([$r('app.color.amber')])
+        Text(this.weather || '定位或天气暂不可用，点按设置城市').fontColor($r('app.color.muted')).fontSize(VType.label)
+          .layoutWeight(1)
+      } else {
+        Text('＋ 设置天气城市').fontColor($r('app.color.deep')).fontSize(VType.label)
+      }
+    }.width('100%').constraintSize({ minHeight: VSize.hit }).alignItems(VerticalAlign.Center)
+      .onClick(() => this.editing = !this.editing)
     if (this.editing) {
       Row({ space: VSpace.xs }) {
         TextInput({ text: this.place, placeholder: '城市名' }).fontSize(VType.label).height(VSize.field).borderRadius(VRadius.field).maxLength(60)
@@ -359,20 +642,42 @@ export struct Today {
 
   private updatePlan(): void {
     this.publishContext()
+    if (this.localThreads.length) {
+      const serverIds = new Set(rows(this.dashboard, 'outcomes').map((row: Obj) => str(row, 'id')))
+      const remaining = this.localThreads.filter((row: Obj) => !serverIds.has(str(row, 'id')))
+      if (remaining.length !== this.localThreads.length) this.localThreads = remaining
+    }
     this.plan = dayPlan(rows(this.dashboard, 'tasks'), rows(obj(this.dashboard, 'now'), 'recommendations'),
       todayIn(this.zone), (iso: string) => localStamp(iso, this.zone))
   }
 
-  private labels(pick: Obj): string {
+  private pickBaseMeta(pick: Obj): string {
     const meta: string[] = []
     const thread = rows(this.dashboard, 'outcomes').find((row: Obj) => row.id === pick.outcomeId)
     if (thread) meta.push(str(thread, 'name'))
     meta.push(pick.estimateMinutes === null || pick.estimateMinutes === undefined ?
       '未估时' : num(pick, 'estimateMinutes') + ' 分钟')
-    const due = localStamp(str(pick, 'dueAt'), this.zone)
-    if (due) meta.push(due.slice(0, 10) === todayIn(this.zone) ?
-      '今天' + (due.endsWith('T00:00') ? '' : ' ' + due.slice(11)) : due.slice(5, 10))
     return meta.join(' · ')
+  }
+
+  private pickDueText(pick: Obj): string {
+    const due = localStamp(str(pick, 'dueAt'), this.zone)
+    if (!due) return ''
+    const today = todayIn(this.zone)
+    const day = due.slice(0, 10)
+    if (day < today) return '逾期 ' + due.slice(5, 10)
+    if (day === today) return '今天' + (due.endsWith('T00:00') ? '' : ' ' + due.slice(11))
+    return due.slice(5, 10)
+  }
+
+  private pickDueColor(pick: Obj): Resource {
+    const due = localStamp(str(pick, 'dueAt'), this.zone)
+    if (!due) return $r('app.color.subtle')
+    const today = todayIn(this.zone)
+    const day = due.slice(0, 10)
+    if (day < today) return $r('app.color.danger')
+    if (day === today) return $r('app.color.accent')
+    return $r('app.color.subtle')
   }
 
   @Builder
@@ -380,7 +685,13 @@ export struct Today {
     Column({ space: 6 }) {
       Text(str(pick, 'title')).fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
         .lineHeight('20fp').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(this.labels(pick)).fontSize(VType.caption).lineHeight('17fp').fontColor($r('app.color.subtle'))
+      Text() {
+        Span(this.pickBaseMeta(pick)).fontColor($r('app.color.subtle'))
+        if (this.pickDueText(pick)) {
+          Span(' · ').fontColor($r('app.color.subtle'))
+          Span(this.pickDueText(pick)).fontColor(this.pickDueColor(pick)).fontWeight(FontWeight.Medium)
+        }
+      }.fontSize(VType.caption).lineHeight('17fp')
     }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md).borderRadius(VRadius.field)
       .backgroundColor($r('app.color.field')).border({ width: 0.5, color: $r('app.color.line') })
       .onClick(() => this.go('task', str(pick, 'taskId')))
@@ -402,13 +713,13 @@ export struct Today {
             Column() {
               this.recommendation(pick)
             }.layoutWeight(1)
-          })
+          }, (pick: Obj) => str(pick, 'taskId') + ':' + str(pick, 'title') + ':' + str(pick, 'dueAt'))
         }.width('100%').alignItems(VerticalAlign.Top)
       } else {
         Column({ space: VSpace.sm }) {
           ForEach(rotatingPicks(this.plan.picks, this.pickOffset), (pick: Obj) => {
             this.recommendation(pick)
-          })
+          }, (pick: Obj) => str(pick, 'taskId') + ':' + str(pick, 'title') + ':' + str(pick, 'dueAt'))
         }.width('100%')
       }
     }
@@ -436,10 +747,10 @@ export struct Today {
             Text(slot.title + (slot.count > 1 ? ' × ' + slot.count : '')).fontSize(VType.label)
               .fontColor($r('app.color.ink')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.width('100%').constraintSize({ minHeight: VSize.denseHit }).onClick(() => this.go('task', slot.id))
-        })
+        }, (slot: AgendaSlot) => slot.id + ':' + slot.clock + ':' + slot.count)
       }.alignItems(HorizontalAlign.Start).width('100%').padding(VSpace.sm).borderRadius(VRadius.field)
         .backgroundColor($r('app.color.surface')).border({ width: 0.5, color: $r('app.color.line') })
-    })
+    }, (entry: AgendaDay) => entry.day + ':' + entry.slots.length + ':' + (this.expandedDay === entry.day ? '1' : '0'))
   }
 
   // A label and its count move to the next line together on small windows.
@@ -476,7 +787,7 @@ export struct Today {
             Text(entry.when).fontSize(VType.caption).fontColor($r('app.color.subtle'))
           }
         }.width('100%').constraintSize({ minHeight: VSize.denseHit }).onClick(() => this.go('task', str(entry.task, 'id')))
-      })
+      }, (entry: PlanItem) => str(entry.task, 'id') + ':' + entry.rank + ':' + entry.when + ':' + str(entry.task, 'title'))
       if (!this.plan.titles.length) {
         Text('今天的待办已清空').fontSize(VType.label).fontColor($r('app.color.muted'))
       } else if (this.plan.titles.length > this.plan.entries.length) {
@@ -500,17 +811,25 @@ export struct Today {
     Row() {
       Row().width(4).backgroundColor($r('app.color.accent')).alignSelf(ItemAlign.Stretch)
       Column({ space: VSpace.xs + 2 }) {
-        Row({ space: VSpace.sm }) {
-          Text(flag(now(), 'quiet') ? '安静时段' : '今日速览')
-            .fontSize(VType.micro).fontWeight(FontWeight.Bold).fontColor($r('app.color.deep'))
-            .letterSpacing(0.8)
-          if (!this.expanded && !flag(now(), 'quiet')) {
-            Text('· 可用 ' + num(now(), 'continuousMinutes') + ' 分钟')
-              .fontSize(VType.caption).fontColor($r('app.color.muted')).layoutWeight(1)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          } else {
-            Blank()
-          }
+        Row({ space: VSpace.xs }) {
+          Row({ space: VSpace.sm }) {
+            Text(flag(now(), 'quiet') ? '安静时段' : '今日速览')
+              .fontSize(VType.micro).fontWeight(FontWeight.Bold).fontColor($r('app.color.deep'))
+              .letterSpacing(0.8)
+            if (!this.expanded && !flag(now(), 'quiet')) {
+              Text('· 可用 ' + num(now(), 'continuousMinutes') + ' 分钟')
+                .fontSize(VType.caption).fontColor($r('app.color.muted')).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            } else {
+              Blank()
+            }
+          }.layoutWeight(1).constraintSize({ minHeight: 32 }).onClick(() => this.toggle())
+          VAction({
+            mode: 'choice',
+            active: this.speaking,
+            label: this.speaking ? '停止' : '听简报',
+            tap: () => { this.toggleBriefSpeech() }
+          })
           Row({ space: 3 }) {
             Text(this.expanded ? '收起' : '展开')
               .fontSize(VType.caption).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
@@ -518,7 +837,8 @@ export struct Today {
               .fontSize(VType.micro).fontColor([$r('app.color.deep')])
           }.padding({ left: VSpace.sm, right: VSpace.sm, top: 3, bottom: 3 })
             .borderRadius(VRadius.pill).backgroundColor($r('app.color.accentSoft'))
-        }.width('100%').constraintSize({ minHeight: 32 }).onClick(() => this.toggle())
+            .onClick(() => this.toggle())
+        }.width('100%').constraintSize({ minHeight: 32 }).alignItems(VerticalAlign.Center)
 
         if (this.expanded) {
           if (!flag(now(), 'quiet')) {
@@ -541,17 +861,29 @@ export struct Today {
                   .padding(VSpace.sm).borderRadius(VRadius.field)
                   .backgroundColor($r('app.color.secondarySurface'))
                   .border({ width: 0.5, color: $r('app.color.line') })
-              })
+              }, (part: Obj) => str(part, 'id') + ':' + str(part, 'text'))
             }.width('100%').alignItems(VerticalAlign.Top)
-          })
+          }, (pair: Obj[]) => pair.map((part: Obj) => str(part, 'id') + ':' + str(part, 'text').length).join('+'))
         } else {
           // Collapsed glance bar aligned with RN NowCard: concise chips + optional single recommended task.
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
             space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(VSpace.xs) } }) {
-            if (this.weather) {
+            if (this.weatherStatus === 'loading' || this.locating) {
+              Text('获取天气中…').fontSize(VType.caption).fontColor($r('app.color.muted'))
+                .backgroundColor($r('app.color.field')).padding({ left: VSpace.sm, right: VSpace.sm, top: 2, bottom: 2 })
+                .borderRadius(VRadius.pill)
+            } else if (this.weatherStatus === 'ready' && this.weather) {
               Text(this.weather).fontSize(VType.caption).fontColor($r('app.color.deep'))
                 .backgroundColor($r('app.color.field')).padding({ left: VSpace.sm, right: VSpace.sm, top: 2, bottom: 2 })
                 .borderRadius(VRadius.pill)
+            } else if (this.weatherStatus === 'unavailable') {
+              Text('天气暂不可用 · 点此设置').fontSize(VType.caption).fontColor($r('app.color.amber'))
+                .backgroundColor($r('app.color.amberSoft')).padding({ left: VSpace.sm, right: VSpace.sm, top: 2, bottom: 2 })
+                .borderRadius(VRadius.pill).onClick(() => {
+                  this.expanded = true
+                  this.editing = true
+                  this.persist('open', true)
+                })
             }
             Text(nearestHoliday(todayIn(this.zone))).fontSize(VType.caption).lineHeight('21fp').fontColor($r('app.color.muted'))
               .backgroundColor($r('app.color.field')).padding({ left: VSpace.sm, right: VSpace.sm, top: 1, bottom: 1 })
@@ -586,30 +918,37 @@ export struct Today {
   @Builder
   habitCard(habit: Obj, fillWidth: boolean) {
     Button({ type: ButtonType.Normal }) {
-      Column({ space: 6 }) {
-        Row({ space: VSpace.sm }) {
-          Stack() {
-            if (this.habitDone(habit)) {
-              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(13).fontWeight(FontWeight.Bold)
+      Row({ space: VSpace.sm }) {
+        Stack() {
+          Progress({
+            value: Math.min(num(habit, 'todayDone'), targetFor(habit)),
+            total: Math.max(1, targetFor(habit)),
+            type: ProgressType.Ring
+          }).width(28).height(28)
+            .color($r('app.color.accent'))
+            .backgroundColor($r('app.color.accentSoft'))
+            .style({ strokeWidth: 3, enableSmoothEffect: true })
+          if (this.isHabitPending(str(habit, 'id'))) {
+            LoadingProgress().width(14).height(14).color($r('app.color.accent'))
+          } else if (this.habitDone(habit)) {
+            Stack() {
+              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(11).fontWeight(FontWeight.Bold)
                 .fontColor([$r('app.color.onAccent')])
-            }
-          }.width(26).height(26).borderRadius(13)
-            .backgroundColor(this.habitDone(habit) ? $r('app.color.accent') : Color.Transparent)
-            .border({ width: this.habitDone(habit) ? 0 : 1.75, color: $r('app.color.accent') })
-          Column({ space: 1 }) {
-            Text(str(habit, 'name')).fontSize(VType.label).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.habitDone(habit) ? '已完成' : Math.min(num(habit, 'todayDone'), targetFor(habit)) + ' / ' + targetFor(habit))
-              .fontSize(VType.micro).fontColor(this.habitDone(habit) ? $r('app.color.deep') : $r('app.color.subtle'))
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        }.width('100%').alignItems(VerticalAlign.Center)
-        Stack({ alignContent: Alignment.Start }) {
-          Row().width('100%').height(2.5).borderRadius(2).backgroundColor($r('app.color.mutedSurface'))
-          Row().width(Math.round(this.habitRatio(habit) * 100) + '%').height(2.5).borderRadius(2)
-            .backgroundColor($r('app.color.accent'))
-        }.width('100%')
-      }.width(fillWidth ? '100%' : 126)
-        .padding({ left: VSpace.sm + 2, right: VSpace.sm + 2, top: VSpace.sm, bottom: VSpace.sm })
+            }.width(20).height(20).borderRadius(10).backgroundColor($r('app.color.accent'))
+          } else if (targetFor(habit) > 1) {
+            Text(String(Math.min(num(habit, 'todayDone'), targetFor(habit))))
+              .fontSize(VType.micro).fontWeight(FontWeight.Bold).fontColor($r('app.color.deep'))
+          }
+        }.width(28).height(28)
+        Column({ space: 1 }) {
+          Text(str(habit, 'name')).fontSize(VType.label).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.isHabitPending(str(habit, 'id')) ? '打卡中…' :
+            (this.habitDone(habit) ? '已完成' : Math.min(num(habit, 'todayDone'), targetFor(habit)) + ' / ' + targetFor(habit)))
+            .fontSize(VType.micro).fontColor(this.habitDone(habit) ? $r('app.color.deep') : $r('app.color.subtle'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width(fillWidth ? '100%' : 132).alignItems(VerticalAlign.Center)
+        .padding({ left: VSpace.sm + 2, right: VSpace.sm + 2, top: VSpace.sm + 1, bottom: VSpace.sm + 1 })
         .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
         .border({ width: 0.5, color: this.habitDone(habit) ? $r('app.color.accentSoft') : $r('app.color.line') })
         .shadow(VShadow.subtle)
@@ -623,40 +962,131 @@ export struct Today {
     Column({ space: VSpace.xs }) {
       VSectionHeader({ title: '习惯', count: this.habits.length ? String(this.habits.length) : '',
         actionLabel: '管理', actionTap: () => this.go('habits', '') })
-      if (this.habits.length) {
+      if (!this.loaded && !this.habits.length && !this.error) {
+        VSkeletonRows({ count: 4, compact: true })
+      } else if (this.habits.length) {
         if (this.habits.length <= 3 && this.paneWidth >= 320) {
           Row({ space: VSpace.sm }) {
             ForEach(this.habits, (habit: Obj) => {
               Column() {
                 this.habitCard(habit, true)
               }.layoutWeight(1)
-            })
+            }, (habit: Obj) => str(habit, 'id') + ':' + num(habit, 'todayDone') + ':' + targetFor(habit) + ':' + str(habit, 'name'))
           }.width('100%')
         } else if (this.paneWidth < 320) {
           Column({ space: VSpace.xs }) {
             ForEach(this.habits, (habit: Obj) => {
               this.habitCard(habit, true)
-            })
+            }, (habit: Obj) => str(habit, 'id') + ':' + num(habit, 'todayDone') + ':' + targetFor(habit) + ':' + str(habit, 'name'))
           }.width('100%')
         } else {
           Scroll() {
             Row({ space: VSpace.sm }) {
               ForEach(this.habits, (habit: Obj) => {
                 this.habitCard(habit, false)
-              })
+              }, (habit: Obj) => str(habit, 'id') + ':' + num(habit, 'todayDone') + ':' + targetFor(habit) + ':' + str(habit, 'name'))
             }.padding({ top: 1, bottom: 2 })
           }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
             .edgeEffect(VScroll.edge, VScroll.nested)
         }
       } else if (!this.error) {
-        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(VSpace.xs) } }) {
-          VAction({ mode: 'secondary', label: '＋ 喝水', tap: () => this.act('/habits', { name: '喝水', kind: 'count',
-            targetCount: 8, windowStart: '08:00', windowEnd: '22:00' }) })
-          VAction({ mode: 'secondary', label: '＋ 运动', tap: () => this.act('/habits', { name: '运动', kind: 'daily' }) })
-          VAction({ mode: 'secondary', label: '＋ 阅读', tap: () => this.act('/habits', { name: '阅读', kind: 'daily' }) })
-        }.width('100%')
+        Column({ space: VSpace.sm }) {
+          Row({ space: VSpace.sm }) {
+            Stack() {
+              SymbolGlyph($r('sys.symbol.checkmark_circle')).fontSize(16).fontColor([$r('app.color.accent')])
+            }.width(32).height(32).borderRadius(VRadius.control).backgroundColor($r('app.color.accentSoft'))
+            Column({ space: 2 }) {
+              Text('建立你的每日小习惯').fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              Text('选一个轻量模板开始，每天一键打卡并追踪完成进度。')
+                .fontSize(VType.caption).lineHeight('18fp').fontColor($r('app.color.muted'))
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').alignItems(VerticalAlign.Top)
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(VSpace.xs), cross: LengthMetrics.vp(VSpace.xs) } }) {
+            VAction({ mode: 'secondary', label: '＋ 喝水 8 杯', tap: () => this.act('/habits', { name: '喝水', kind: 'count',
+              targetCount: 8, windowStart: '08:00', windowEnd: '22:00' }) })
+            VAction({ mode: 'secondary', label: '＋ 运动', tap: () => this.act('/habits', { name: '运动', kind: 'daily' }) })
+            VAction({ mode: 'secondary', label: '＋ 阅读', tap: () => this.act('/habits', { name: '阅读', kind: 'daily' }) })
+            VAction({ mode: 'plain', label: '自定义', tap: () => this.go('habits', '') })
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md)
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+          .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.subtle)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  private orderedThreads(): Obj[] {
+    const remote = rows(this.dashboard, 'outcomes')
+    if (!this.localThreads.length) return sortThreads(remote)
+    const ids = new Set(remote.map((item: Obj) => str(item, 'id')))
+    const merged = remote.concat(this.localThreads.filter((item: Obj) => !ids.has(str(item, 'id'))))
+    return sortThreads(merged)
+  }
+
+  private openNewThread(): void {
+    this.newThreadError = ''
+    this.newThreadName = ''
+    this.newThreadOpen = true
+  }
+
+  private async createThread(): Promise<void> {
+    const name = this.newThreadName.trim()
+    if (!name || this.creatingThread) return
+    this.creatingThread = true
+    this.newThreadError = ''
+    try {
+      const created = await api.post('/outcomes', { name: name })
+      if (this.closed) return
+      let row: Obj = created
+      if (!str(created, 'id')) {
+        const local: Obj = {}
+        local['id'] = 'local-' + Date.now()
+        local['name'] = name
+        local['status'] = 'open'
+        local['openTaskCount'] = 0
+        local['materialCount'] = 0
+        local['updatedAt'] = new Date().toISOString()
+        row = local
+      }
+      this.localThreads = [row].concat(this.localThreads.filter((item: Obj) => str(item, 'id') !== str(row, 'id')))
+      this.newThreadName = ''
+      this.newThreadOpen = false
+    } catch (err) {
+      if (!this.closed) this.newThreadError = (err as Error).message
+    } finally {
+      this.creatingThread = false
+    }
+  }
+
+  @Builder
+  newThreadSheet() {
+    Column({ space: VSpace.md }) {
+      Column({ space: 2 }) {
+        Text('新建线程').fontSize(VType.section).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text('把相关待办、资料和进展收拢在一条持续推进的脉络中。')
+          .fontSize(VType.caption).fontColor($r('app.color.muted'))
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      TextInput({ text: this.newThreadName, placeholder: '输入线程名称，例如：Q2 产品发布' })
+        .height(VSize.field).maxLength(120).fontSize(VType.body)
+        .fontColor($r('app.color.ink')).placeholderColor($r('app.color.subtle'))
+        .backgroundColor($r('app.color.field')).borderRadius(VRadius.field)
+        .enabled(!this.creatingThread)
+        .onChange((s: string) => { this.newThreadName = s; this.newThreadError = '' })
+        .onSubmit(() => this.createThread())
+      if (this.newThreadError) {
+        Text(this.newThreadError).fontSize(VType.caption).fontColor($r('app.color.danger'))
+      }
+      Row({ space: VSpace.sm }) {
+        VAction({ mode: 'secondary', label: '取消', disabled: this.creatingThread, tap: () => {
+          this.newThreadOpen = false
+          this.newThreadError = ''
+        } })
+        Blank()
+        VAction({ mode: 'primary', label: this.creatingThread ? '创建中…' : '创建线程',
+          disabled: this.creatingThread || !this.newThreadName.trim(), tap: () => this.createThread() })
+      }.width('100%')
+    }.width('100%').padding({ left: VSpace.lg, right: VSpace.lg, top: VSpace.md, bottom: VSpace.xl })
+      .alignItems(HorizontalAlign.Start)
   }
 
   private async threadAction(thread: Obj, command: string): Promise<void> {
@@ -682,11 +1112,11 @@ export struct Today {
     Column({ space: VSpace.xs }) {
       Row({ space: VSpace.sm }) {
         Text('线程').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
-        if (rows(this.dashboard, 'outcomes').length) {
-          Text(String(rows(this.dashboard, 'outcomes').length)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
+        if (this.orderedThreads().length) {
+          Text(String(this.orderedThreads().length)).fontSize(VType.caption).fontColor($r('app.color.subtle'))
         }
         Row().layoutWeight(1).height(0.75).backgroundColor($r('app.color.line'))
-        VAction({ mode: 'plain', label: '新建线程', tap: () => this.go('threads', 'new') })
+        VAction({ mode: 'plain', label: '新建线程', tap: () => this.openNewThread() })
         VAction({ mode: 'plain', label: '全部', tap: () => this.go('threads', '') })
       }.width('100%').alignItems(VerticalAlign.Center)
       if (str(this.reopen, 'id')) {
@@ -697,27 +1127,72 @@ export struct Today {
           .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
           .border({ width: 0.5, color: $r('app.color.line') }).enabled(!this.busy)
       }
-      if (rows(this.dashboard, 'outcomes').length) {
+      if (this.orderedThreads().length) {
         Scroll() {
           Row({ space: VSpace.sm }) {
-            ForEach(rows(this.dashboard, 'outcomes'), (thread: Obj) => {
-              ThreadCard({ thread: thread, cardWidth: rows(this.dashboard, 'outcomes').length === 1 ?
+            ForEach(this.orderedThreads(), (thread: Obj) => {
+              ThreadCard({ thread: thread, cardWidth: this.orderedThreads().length === 1 ?
                 this.paneWidth - VSpace.lg * 2 : Math.max(208, Math.min(296, this.paneWidth - 74)),
                 act: (item: Obj, command: string) => this.threadAction(item, command) })
-            })
+            }, (thread: Obj) => str(thread, 'id') + ':' + str(thread, 'status') + ':' + str(thread, 'agentState') + ':' +
+              str(thread, 'agentHeadline') + ':' + num(thread, 'openTaskCount') + ':' + num(thread, 'materialCount'))
           }.alignItems(VerticalAlign.Top).padding({ top: 2, bottom: 4 })
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
           .edgeEffect(VScroll.edge, VScroll.nested)
+      } else {
+        Column({ space: VSpace.sm }) {
+          Row({ space: VSpace.sm }) {
+            Stack() {
+              SymbolGlyph($r('sys.symbol.flag')).fontSize(16).fontColor([$r('app.color.deep')])
+            }.width(32).height(32).borderRadius(VRadius.control).backgroundColor($r('app.color.accentSoft'))
+            Column({ space: 2 }) {
+              Text('用线程串联持续推进的目标').fontSize(VType.label).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              Text('把相关待办与资料归集到同一条脉络，随时掌握推进节奏。')
+                .fontSize(VType.caption).lineHeight('18fp').fontColor($r('app.color.muted'))
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').alignItems(VerticalAlign.Top)
+          Row({ space: VSpace.xs }) {
+            VAction({ mode: 'soft', label: '＋ 新建线程', tap: () => this.openNewThread() })
+            VAction({ mode: 'plain', label: '查看全部', tap: () => this.go('threads', '') })
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md)
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
+          .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.subtle)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   build() {
     Column({ space: VSpace.sm + 2 }) {
-      // RN TodayWorkspace hierarchy: compact Energy -> Pulse -> compact NowCard -> compact HabitLane -> Tasks -> Threads -> Proposals
+      // RN TodayWorkspace hierarchy: compact Energy -> Pulse -> compact NowCard -> ModelBanner -> compact HabitLane -> Tasks -> Threads -> Proposals
       EnergyPad({ revision: this.revision, zone: this.zone, changed: this.energyChange })
       this.pulse(() => obj(this.dashboard, 'pulse'))
       this.brief(() => obj(this.dashboard, 'now'))
+      if (!parseReady(api.user, 'agent.headline')) {
+        Row({ space: VSpace.sm }) {
+          SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(15).fontColor([$r('app.color.deep')])
+          Text('设置模型，开启智能建议').fontSize(VType.control).fontColor($r('app.color.muted')).layoutWeight(1)
+          Text('去设置').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
+        }.width('100%').constraintSize({ minHeight: VSize.denseHit })
+          .padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSpace.xs })
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
+          .border({ width: 0.5, color: $r('app.color.line') })
+          .onClick(() => this.go('settings', 'llm'))
+      }
+      if (this.showCalendarBanner()) {
+        Row({ space: VSpace.xs }) {
+          SymbolGlyph($r('sys.symbol.calendar')).fontSize(15).fontColor([$r('app.color.deep')])
+          Text('同步手机日历，自动汇聚今日日程').fontSize(VType.control).fontColor($r('app.color.muted'))
+            .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          VAction({ mode: 'soft', label: this.enablingCalendar ? '开启中…' : '去开启',
+            disabled: this.enablingCalendar, tap: () => this.enableCalendarSync() })
+          VIconButton({ glyph: $r('sys.symbol.xmark'), label: '关闭日历同步引导',
+            tap: () => this.dismissCalendarBanner() })
+        }.width('100%').constraintSize({ minHeight: VSize.hit })
+          .padding({ left: VSpace.md, right: VSpace.xs, top: VSpace.xs, bottom: VSpace.xs })
+          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
+          .border({ width: 0.5, color: $r('app.color.line') })
+      }
       if (this.error) {
         Text(this.error + ' · 点按重试').fontSize(VType.label).fontColor($r('app.color.danger')).onClick(() => this.load())
       }
@@ -756,18 +1231,19 @@ export struct Today {
         }.width('100%').alignItems(HorizontalAlign.Start).padding(VSpace.md).borderRadius(VRadius.panel)
           .backgroundColor($r('app.color.surface')).border({ width: 0.5, color: $r('app.color.line') })
           .shadow(VShadow.card)
-      })
-      if (!parseReady(api.user, 'agent.headline')) {
-        Row({ space: VSpace.sm }) {
-          SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(15).fontColor([$r('app.color.deep')])
-          Text('设置模型，开启智能建议').fontSize(VType.control).fontColor($r('app.color.muted')).layoutWeight(1)
-          Text('去设置').fontSize(VType.control).fontWeight(FontWeight.Medium).fontColor($r('app.color.deep'))
-        }.width('100%').constraintSize({ minHeight: VSize.denseHit })
-          .padding({ left: VSpace.md, right: VSpace.md, top: VSpace.xs, bottom: VSpace.xs })
-          .backgroundColor($r('app.color.surface')).borderRadius(VRadius.field)
-          .border({ width: 0.5, color: $r('app.color.line') })
-          .onClick(() => this.go('settings', 'llm'))
-      }
+      }, (proposal: Obj) => str(proposal, 'id') + ':' + str(proposal, 'updatedAt'))
     }.width('100%').alignItems(HorizontalAlign.Start)
+      .bindSheet($$this.newThreadOpen, this.newThreadSheet(), {
+        detents: [SheetSize.FIT_CONTENT], showClose: false, dragBar: true,
+        preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.elevated'),
+        keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
+        onWillDismiss: (action: DismissSheetAction) => { if (!this.creatingThread) action.dismiss() },
+        onDisappear: () => { this.newThreadOpen = false }
+      })
+      .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, currentRatio: number) => {
+        this.visible = isVisible && currentRatio > 0
+        if (this.visible && this.appForeground) this.startExecPoll()
+        else this.stopExecPoll()
+      })
   }
 }

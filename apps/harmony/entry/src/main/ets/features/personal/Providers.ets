@@ -1,12 +1,80 @@
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
+import { vToast } from '../../design/Feedback'
 import { api } from '../../core/Api'
 import { Obj, obj, str, rows, flag } from '../../core/Json'
 import { Caption, Heading, SectionTitle, InputLine, TimeChoice, Feedback, RequestState, strings, confirmChange } from './Controls'
-import { ProviderDraft, PriceTier, parseSettings, catalogMatches } from './Models'
+import { ProviderDraft, PriceTier, parseSettings, catalogMatches, rateError } from './Models'
 import { configuredModels, invalidRoutes, providerChanges, routeUpdate } from './Settings'
 import { ROUTES, ROUTE_HINTS, RATES } from './Copy'
+
+@Component
+struct PeriodCard {
+  @Link periods: PriceTier[]
+  @Prop periodId: string
+  hintFor: (key: string) => string = () => '未设置'
+
+  private currentIndex(): number {
+    return this.periods.findIndex((item: PriceTier) => item.uid === this.periodId)
+  }
+
+  private current(): PriceTier {
+    const index = this.currentIndex()
+    return index >= 0 ? this.periods[index] : new PriceTier({}, true, this.periodId)
+  }
+
+  private setTime(field: 'start' | 'end', value: string): void {
+    this.periods = this.periods.map((item: PriceTier) =>
+      item.uid === this.periodId ? item.withTime(field, value) : item)
+  }
+
+  private setRate(key: string, value: string): void {
+    this.periods = this.periods.map((item: PriceTier) =>
+      item.uid === this.periodId ? item.withRate(key, value) : item)
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      Row() {
+        Heading({ label: '时段 ' + (this.currentIndex() + 1) })
+        Blank()
+        VAction({
+          label: '移除时段', danger: true,
+          tap: () => { this.periods = this.periods.filter((v: PriceTier) => v.uid !== this.periodId) }
+        })
+      }.width('100%')
+      TimeChoice({
+        label: '开始', value: this.current().start, optional: false,
+        write: (v: string) => { this.setTime('start', v) }
+      })
+      TimeChoice({
+        label: '结束', value: this.current().end, optional: false,
+        write: (v: string) => { this.setTime('end', v) }
+      })
+      if (this.current().start && this.current().start === this.current().end) {
+        Text('开始与结束时间不能相同').fontSize(VType.caption).fontColor($r('app.color.danger'))
+      }
+      ForEach(Object.keys(RATES), (key: string) => {
+        Column({ space: 2 }) {
+          Row({ space: VSpace.sm }) {
+            Text(RATES[key]).fontSize(VType.body).fontColor($r('app.color.ink')).width(70)
+            Column() {
+              InputLine({
+                label: this.hintFor(key), value: this.current().rates[key] || '', decimal: true,
+                write: (v: string) => { this.setRate(key, v) }, limit: 24
+              })
+            }.layoutWeight(1)
+          }.width('100%')
+          if (rateError(this.current().rates[key] || '')) {
+            Text(rateError(this.current().rates[key] || '')).fontSize(VType.caption).fontColor($r('app.color.danger'))
+              .padding({ left: 70 + VSpace.sm })
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }, (key: string) => key)
+    }.width('100%').padding(VSpace.md).backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.panel)
+  }
+}
 
 @Component
 export struct Providers {
@@ -27,6 +95,8 @@ export struct Providers {
   @State prices: PriceTier = new PriceTier()
   @State periods: PriceTier[] = []
   @State filter: string = ''
+  @State private testingModelIds: string[] = []
+  @State private cachedVisibleModels: Obj[] = []
   private previous: Obj = {}
   private scroll: Scroller = new Scroller()
 
@@ -37,6 +107,10 @@ export struct Providers {
     this.load()
   }
 
+  aboutToDisappear(): void {
+    this.phase.dispose()
+  }
+
   private syncSettings(): void {
     if (!this.phase.saving) this.settings = configuredModels(obj(api.user, 'llm'), this.settings)
   }
@@ -44,18 +118,19 @@ export struct Providers {
   private load(): void {
     this.phase.load(() => Promise.all([api.get('/llm/catalog')]), (responses: Obj[]) => {
       this.catalog = rows(responses[0], 'providers')
+      this.rebuildVisibleModels()
     })
   }
 
   private async refresh(): Promise<void> {
     try {
-      if (this.phase.saving || this.editing) return
+      if (this.phase.saving || this.editing || this.phase.isDisposed()) return
       await this.phase.load(() => Promise.all([api.get('/auth/me')]), (result: Obj[]) => {
         this.settings = configuredModels(obj(result[0], 'llm'), this.settings)
       })
-      if (!this.phase.loadError) this.load()
+      if (!this.phase.loadError && !this.phase.isDisposed()) this.load()
     } finally {
-      this.refreshing = false
+      if (!this.phase.isDisposed()) this.refreshing = false
     }
   }
 
@@ -74,6 +149,7 @@ export struct Providers {
     this.selectedModel = ''
     this.filter = ''
     this.limit = 20
+    this.rebuildVisibleModels()
     this.editing = true
     this.phase.clear()
     this.scroll.scrollEdge(Edge.Top)
@@ -115,19 +191,19 @@ export struct Providers {
     this.draft.parameters = ''
     this.draft.pricing = ''
     this.filter = ''
+    this.rebuildVisibleModels()
   }
 
-  private visibleModels(): Obj[] {
+  private rebuildVisibleModels(): void {
     const provider = this.catalog.find((p: Obj) => str(p, 'id') === this.draft.kind)
-    if (!provider) return []
-    return catalogMatches(rows(provider, 'models'), this.filter)
+    this.cachedVisibleModels = provider ? catalogMatches(rows(provider, 'models'), this.filter) : []
   }
 
   private toggle(model: string): void {
     const ids = this.draft.modelIds()
     this.phase.clear()
     if (!ids.includes(model) && ids.length >= 50) {
-      this.phase.error = '每个服务商最多启用 50 个模型'
+      vToast.error('每个服务商最多启用 50 个模型')
       return
     }
     this.draft.models = (ids.includes(model) ? ids.filter((id: string) => id !== model) : ids.concat(model)).join(', ')
@@ -146,6 +222,7 @@ export struct Providers {
   }
 
   private save(): void {
+    const isEdit = !!this.draft.id
     this.phase.save(async () => {
       const body = this.draft.payload()
       if (this.draft.id && this.draft.kind === 'custom' && this.draft.base.trim() !== str(this.previous, 'baseUrl') && !this.draft.key.trim()) {
@@ -160,14 +237,46 @@ export struct Providers {
       this.previous = {}
       this.draft = new ProviderDraft()
       this.editing = false
+    }, '').then(() => {
+      if (this.phase.isDisposed()) return
+      if (this.phase.error) {
+        vToast.error(this.phase.error)
+        this.phase.clear()
+      } else {
+        vToast.success(isEdit ? '服务商配置已保存' : '已添加模型服务商')
+      }
     })
   }
 
-  private test(provider: Obj, model: string): void {
-    this.phase.save(async () => {
-      const key = str(provider, 'id')
+  private testKey(provider: Obj, model: string): string {
+    return str(provider, 'id') + ':' + model
+  }
+
+  private async test(provider: Obj, model: string): Promise<void> {
+    const key = str(provider, 'id')
+    const token = this.testKey(provider, model)
+    if (this.testingModelIds.includes(token)) return
+    this.testingModelIds = this.testingModelIds.concat(token)
+    this.phase.clear()
+    const toastId = vToast.pending('正在测试 ' + model + ' 连接…')
+    try {
       await api.post('/llm/providers/' + key + '/test', { providerId: key, model: model })
-    }, model + ' 连接成功')
+      if (!this.phase.isDisposed()) {
+        vToast.replace(toastId, { tone: 'success', message: model + ' 连接成功' })
+      } else {
+        vToast.dismiss(toastId)
+      }
+    } catch (err) {
+      if (!this.phase.isDisposed()) {
+        vToast.replace(toastId, { tone: 'error', message: (err as Error).message || '测试失败，请重试' })
+      } else {
+        vToast.dismiss(toastId)
+      }
+    } finally {
+      if (!this.phase.isDisposed()) {
+        this.testingModelIds = this.testingModelIds.filter((item: string) => item !== token)
+      }
+    }
   }
 
   private routeTitle(capability: string): string {
@@ -202,6 +311,14 @@ export struct Providers {
         const routing = routeUpdate(obj(this.settings, 'routing'), current, key, provider, model)
         this.settings = await api.put('/llm/routing', { routing: routing })
         this.routingKey = ''
+      }, '').then(() => {
+        if (this.phase.isDisposed()) return
+        if (this.phase.error) {
+          vToast.error(this.phase.error)
+          this.phase.clear()
+        } else {
+          vToast.success(cleanup ? '已清除失效的模型分配' : '模型路由已更新')
+        }
       })
     }
     if (invalid.length) {
@@ -228,8 +345,9 @@ export struct Providers {
       this.selectedModel = ''
       this.phase.clear()
       this.scroll.scrollEdge(Edge.Top)
+      vToast.success('已应用模型参数与单价')
     } catch (err) {
-      this.phase.error = (err as Error).message
+      vToast.error((err as Error).message || '模型参数无效')
     }
   }
 
@@ -243,18 +361,24 @@ export struct Providers {
   }
 
   @Builder
-  RateFields(tier: PriceTier) {
+  BaseRateFields() {
     ForEach(Object.keys(RATES), (key: string) => {
-      Row({ space: VSpace.sm }) {
-        Text(RATES[key]).fontSize(VType.body).fontColor($r('app.color.ink')).width(70)
-        Column() {
-          InputLine({
-            label: this.hint(key), value: tier.rates[key],
-            write: (v: string) => { tier.rates[key] = v }, limit: 24
-          })
-        }.layoutWeight(1)
-      }.width('100%')
-    })
+      Column({ space: 2 }) {
+        Row({ space: VSpace.sm }) {
+          Text(RATES[key]).fontSize(VType.body).fontColor($r('app.color.ink')).width(70)
+          Column() {
+            InputLine({
+              label: this.hint(key), value: this.prices.rates[key] || '', decimal: true,
+              write: (v: string) => { this.prices = this.prices.withRate(key, v) }, limit: 24
+            })
+          }.layoutWeight(1)
+        }.width('100%')
+        if (rateError(this.prices.rates[key] || '')) {
+          Text(rateError(this.prices.rates[key] || '')).fontSize(VType.caption).fontColor($r('app.color.danger'))
+            .padding({ left: 70 + VSpace.sm })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }, (key: string) => key)
   }
 
   @Builder
@@ -265,28 +389,14 @@ export struct Providers {
       .backgroundColor($r('app.color.field')).borderRadius(VRadius.field).height(130).onChange((v: string) => { this.tuning = v })
     Heading({ label: '模型单价' })
     Caption({ label: '单位为美元 / 百万 token。留空沿用模型目录价格。' })
-    this.RateFields(this.prices)
-    ForEach(this.periods, (tier: PriceTier, index: number) => {
-      Column({ space: 10 }) {
-        Row() {
-          Heading({ label: '时段 ' + (index + 1) })
-          Blank()
-          VAction({
-            label: '移除时段', danger: true,
-            tap: () => { this.periods = this.periods.filter((v: PriceTier) => v !== tier) }
-          })
-        }.width('100%')
-        TimeChoice({
-          label: '开始', value: tier.start, optional: false,
-          write: (v: string) => { tier.start = v; this.periods = this.periods.slice() }
-        })
-        TimeChoice({
-          label: '结束', value: tier.end, optional: false,
-          write: (v: string) => { tier.end = v; this.periods = this.periods.slice() }
-        })
-        this.RateFields(tier)
-      }.width('100%').padding(VSpace.md).backgroundColor($r('app.color.secondarySurface')).borderRadius(VRadius.panel)
-    })
+    this.BaseRateFields()
+    ForEach(this.periods, (tier: PriceTier) => {
+      PeriodCard({
+        periods: this.periods,
+        periodId: tier.uid,
+        hintFor: (key: string) => this.hint(key)
+      })
+    }, (tier: PriceTier) => tier.uid)
     if (this.periods.length < 24) {
       VAction({ label: '添加计费时段', tap: () => { this.periods = this.periods.concat(new PriceTier({}, true)) } })
     }
@@ -325,9 +435,13 @@ export struct Providers {
       .onChange((v: string) => { this.draft.models = v })
     if (this.draft.kind !== 'custom') {
       Search({ value: this.filter, placeholder: '按名称或 ID 搜索模型' }).height(VSize.field)
-        .onChange((v: string) => { this.filter = v; this.limit = 20 })
-      Caption({ label: '可选 ' + this.visibleModels().length + ' 项 · 单价为每百万 token 的美元费用' })
-      ForEach(this.visibleModels().slice(0, this.limit), (model: Obj) => {
+        .onChange((v: string) => {
+          this.filter = v
+          this.limit = 20
+          this.rebuildVisibleModels()
+        })
+      Caption({ label: '可选 ' + this.cachedVisibleModels.length + ' 项 · 单价为每百万 token 的美元费用' })
+      ForEach(this.cachedVisibleModels.slice(0, this.limit), (model: Obj) => {
         Row({ space: 10 }) {
           Column({ space: 3 }) {
             Text(str(model, 'name') || str(model, 'id')).fontColor($r('app.color.ink')).fontSize(VType.body)
@@ -340,8 +454,8 @@ export struct Providers {
             mode: 'choice', active: this.draft.modelIds().includes(str(model, 'id')) })
         }.width('100%').padding({ left: 12, right: 4, top: 9, bottom: 3 })
           .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
-      })
-      if (this.limit < this.visibleModels().length) {
+      }, (model: Obj) => str(model, 'id') + ':' + String(this.draft.modelIds().includes(str(model, 'id'))))
+      if (this.limit < this.cachedVisibleModels.length) {
         VAction({ label: '显示更多模型', tap: () => { this.limit += 20 } })
       }
     }
@@ -350,16 +464,16 @@ export struct Providers {
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(this.draft.modelIds(), (id: string) => {
           VAction({ label: id, tap: () => this.configure(id) })
-        })
+        }, (id: string) => id)
       }
     }
     Row() {
       Blank()
       VAction({
-        label: '取消', mode: 'plain',
+        label: '取消', mode: 'plain', disabled: this.phase.saving,
         tap: () => { this.editing = false; this.draft = new ProviderDraft(); this.phase.clear() }
       })
-      VAction({ label: '保存', tap: () => this.save(), mode: 'primary' })
+      VAction({ label: '保存', disabled: this.phase.saving, tap: () => this.save(), mode: 'primary' })
     }.width('100%')
   }
 
@@ -374,20 +488,34 @@ export struct Providers {
         Row({ space: VSpace.sm }) {
           Text(model).fontColor($r('app.color.ink')).fontSize(VType.body).wordBreak(WordBreak.BREAK_WORD).layoutWeight(1)
           if (flag(provider, 'apiKeySet')) {
-            VAction({ mode: 'plain', label: '测试', tap: () => this.test(provider, model) })
+            VAction({
+              mode: 'plain',
+              label: this.testingModelIds.includes(this.testKey(provider, model)) ? '测试中…' : '测试',
+              disabled: this.testingModelIds.includes(this.testKey(provider, model)),
+              tap: () => { this.test(provider, model) }
+            })
           }
         }.width('100%')
-      })
+      }, (model: string) => str(provider, 'id') + ':' + model + ':' + String(this.testingModelIds.includes(this.testKey(provider, model))))
       Row() {
         Blank()
-        VAction({ mode: 'plain', label: '编辑', tap: () => this.edit(provider) })
+        VAction({ mode: 'plain', label: '编辑', disabled: this.phase.saving, tap: () => this.edit(provider) })
         VAction({
           label: '移除',
+          disabled: this.phase.saving,
           tap: () => {
             confirmChange(this.getUIContext(), '移除服务商后，对应的模型路由也会失效。确定移除？', '移除', () => {
               this.phase.save(async () => {
                 this.settings = await api.del('/llm/providers/' + str(provider, 'id'))
-              }, '服务商已移除')
+              }, '').then(() => {
+                if (this.phase.isDisposed()) return
+                if (this.phase.error) {
+                  vToast.error(this.phase.error)
+                  this.phase.clear()
+                } else {
+                  vToast.success('服务商已移除')
+                }
+              })
             })
           },
           mode: 'plain',
@@ -404,7 +532,7 @@ export struct Providers {
     if (this.brokenRoutes().length) {
       Text('有 ' + this.brokenRoutes().length + ' 项功能的模型已移除。请重新选择模型，或清除失效的分配。')
         .fontSize(VType.label).lineHeight('22fp').fontColor($r('app.color.danger'))
-      VAction({ label: '清除失效分配', tap: () => this.setRoute('', '', true) })
+      VAction({ label: '清除失效分配', disabled: this.phase.saving, tap: () => this.setRoute('', '', true) })
     }
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(Object.keys(ROUTES), (key: string) => {
@@ -422,22 +550,23 @@ export struct Providers {
             .accessibilityText(ROUTES[key] + '，' + this.routeTitle(key) + (this.routingKey === key ? '，收起' : '，展开选择'))
             .onClick(() => { this.routingKey = this.routingKey === key ? '' : key })
           if (this.routingKey === key) {
-            VAction({ label: key === 'default' ? '清除默认模型' : '跟随默认模型', tap: () => this.setRoute('', ''),
-              mode: 'choice', active: this.isRoute(key, '', '') })
+            VAction({ label: key === 'default' ? '清除默认模型' : '跟随默认模型', disabled: this.phase.saving,
+              tap: () => this.setRoute('', ''), mode: 'choice', active: this.isRoute(key, '', '') })
             ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
               Caption({ label: str(provider, 'label') })
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(strings(provider, 'models'), (model: string) => {
-                  VAction({ label: model, tap: () => this.setRoute(str(provider, 'id'), model),
+                  VAction({ label: model, disabled: this.phase.saving,
+                    tap: () => this.setRoute(str(provider, 'id'), model),
                     mode: 'choice', active: this.isRoute(key, str(provider, 'id'), model) })
-                })
+                }, (model: string) => key + ':' + str(provider, 'id') + ':' + model)
               }
-            })
+            }, (provider: Obj) => key + ':' + str(provider, 'id') + ':' + strings(provider, 'models').join(','))
           }
           Divider().color($r('app.color.line')).margin({ top: VSpace.xs })
         }.width(this.paneWidth >= 600 ? '50%' : '100%').alignItems(HorizontalAlign.Start)
           .padding({ top: VSpace.sm, bottom: VSpace.xs, right: this.paneWidth >= 600 ? VSpace.md : 0 })
-      })
+      }, (key: string) => key)
     }.width('100%')
   }
 
@@ -466,11 +595,13 @@ export struct Providers {
               Row() {
                 Heading({ label: '服务商' })
                 Blank()
-                VAction({ label: '新增服务商', tap: () => this.edit({}) })
+                VAction({ label: '新增服务商', disabled: this.phase.saving, tap: () => this.edit({}) })
               }.width('100%')
               ForEach(rows(this.settings, 'providers'), (provider: Obj) => {
                 this.ProviderCard(provider)
-              })
+              }, (provider: Obj) => str(provider, 'id') + ':' + str(provider, 'label') + ':' +
+                strings(provider, 'models').join(',') + ':' + String(flag(provider, 'apiKeySet')) + ':' +
+                this.testingModelIds.filter((item: string) => item.startsWith(str(provider, 'id') + ':')).join('|'))
               if (rows(this.settings, 'providers').length) {
                 this.Routes()
               } else {
@@ -478,7 +609,7 @@ export struct Providers {
               }
             }
           }.width('100%').constraintSize({ maxWidth: this.editing ? 660 : 900 }).alignItems(HorizontalAlign.Start)
-            .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg).enabled(!this.phase.saving && !this.refreshing)
+            .padding(this.paneWidth >= 620 ? VSpace.xxl : VSpace.lg)
         }.width('100%').height('100%').align(Alignment.Top).edgeEffect(VScroll.edge, VScroll.page)
       }.layoutWeight(1).width('100%').pullToRefresh(!this.phase.saving && !this.editing)
         .onRefreshing(() => this.refresh())
