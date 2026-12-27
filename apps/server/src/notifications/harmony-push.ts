@@ -93,8 +93,10 @@ export async function sendHarmonyPush(input: Message): Promise<HuaweiSendResult>
   if (!files.length) return { ok: false, permanent: false, invalidToken: false, error: '请检查鸿蒙推送凭据与网络' };
   let result: HuaweiSendResult = { ok: false, permanent: false, invalidToken: false, error: '请检查鸿蒙推送凭据与网络' };
   for (let index = 0; index < files.length; index += 1) {
+    const file = files[index];
+    if (!file) continue;
     try {
-      result = await postHarmony(files[index], input, index === 0 ? config.HARMONY_PUSH_PROJECT_ID : undefined);
+      result = await postHarmony(file, input, index === 0 ? config.HARMONY_PUSH_PROJECT_ID : undefined);
     } catch {
       return { ok: false, permanent: false, invalidToken: false, error: '请检查鸿蒙推送凭据与网络' };
     }
