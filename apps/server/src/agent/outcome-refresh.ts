@@ -20,7 +20,7 @@ import { isOverdue } from '../outcomes/rule-engine.js';
 import { recordAgentAction, retireOlderPending } from './action-ledger.js';
 import { executionResult, skipExecution } from './executions.service.js';
 import { loadAgentMemory, runWithCritic } from './harness.js';
-import { claimFreshMaterial, materialFingerprint, modelConfigured } from './material-fingerprint.js';
+import { hasMaterial, materialFingerprint, modelConfigured, recordMaterial } from './material-fingerprint.js';
 import { withAgentJobEffects } from './job-runtime.js';
 import { iso } from './processor-shared.js';
 import type { AgentJobResult } from './processors.js';
@@ -217,7 +217,9 @@ export async function processOutcomeRefresh(
     });
     return 'skipped:no-llm';
   }
-  if (!(await claimFreshMaterial(user.id, 'outcome.headline', materialFingerprint(headlineMaterial), now, outcomeId))) {
+  // A budget deferral or a failed attempt must not consume the retry for this outcome.
+  const fingerprint = materialFingerprint(headlineMaterial);
+  if (await hasMaterial(user.id, 'outcome.headline', fingerprint, outcomeId)) {
     await withAgentJobEffects(job, async (tx) => {
       await tx
         .update(outcomes)
@@ -288,6 +290,7 @@ export async function processOutcomeRefresh(
   await withAgentJobEffects(job, async (tx) => {
     const [current] = await tx.select().from(outcomes).where(and(eq(outcomes.userId, user.id), eq(outcomes.id, outcomeId), eq(outcomes.status, 'open'))).for('update');
     if (!current) { skipExecution('OUTCOME_CHANGED'); return; }
+    await recordMaterial(tx, user.id, 'outcome.headline', fingerprint, now, outcomeId);
     const plan = planWordingUpdate({
       threadName: current.name,
       currentHeadline: current.agentHeadline,

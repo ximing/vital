@@ -18,7 +18,8 @@ test('one short code per attempt, bound to the device and consumed once', () => 
   const url = mobileReturn(challenge, 'test-user');
   expect(url.startsWith('vital://auth/callback?code=')).toBe(true);
   const code = url.split('=')[1];
-  const page = mobilePage(url)!;
+  const page = mobilePage(url);
+  if (!page) throw new Error('Missing mobile hand-off page');
   expect(page.html).toContain(url);
   expect(page.headers['Cache-Control']).toBe('no-store');
   expect(page.html).not.toContain(verifier);

@@ -98,7 +98,14 @@ COPY apps/mobile/package.json apps/mobile/
 COPY apps/extension/package.json apps/extension/
 RUN pnpm install --frozen-lockfile --prod --filter=@vital/server...
 
+# The renderer and its worker must be siblings. Keep the archive out of the final image.
+FROM base AS renderer
+ADD --checksum=sha256:1534d1e6ddaf3d080ec4091eb41d0a4d8cc042a48b607d3c410fc13b482a9eec https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.3/obscura-x86_64-linux.tar.gz /tmp/obscura.tar.gz
+RUN mkdir /renderer && tar -xzf /tmp/obscura.tar.gz -C /renderer obscura obscura-worker && chmod 755 /renderer/*
+
 FROM base AS runtime
+COPY --from=renderer /renderer/ /usr/local/bin/
+RUN obscura --version && test -x /usr/local/bin/obscura-worker
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=prod-deps /app/package.json /app/pnpm-workspace.yaml ./

@@ -11,7 +11,7 @@ type Grant = { userId: string; expires: number; code: string; attempts: number }
 const grants = new Map<string, Grant>();
 
 export function mobileChallenge(query: unknown): string | undefined {
-  const q = query as { client?: unknown; challenge?: unknown };
+  const q = query as { client?: unknown; challenge?: unknown } | null | undefined;
   if (q?.client !== 'harmony') return undefined;
   if (typeof q.challenge !== 'string' || !challengePattern.test(q.challenge)) {
     throw new Error('INVALID_MOBILE_CHALLENGE');
@@ -34,7 +34,7 @@ export function mobileReturn(challenge: string, userId: string): string {
 }
 
 export function redeemMobile(input: unknown): string | undefined {
-  const body = input as { code?: unknown; verifier?: unknown };
+  const body = input as { code?: unknown; verifier?: unknown } | null | undefined;
   if (typeof body?.verifier !== 'string' || !challengePattern.test(body.verifier) ||
       typeof body.code !== 'string' || !codePattern.test(body.code)) return undefined;
   const key = digest(body.verifier);

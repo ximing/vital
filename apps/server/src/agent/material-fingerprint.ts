@@ -39,8 +39,15 @@ export async function claimFreshMaterial(
   now: Date,
   subject = '',
 ): Promise<boolean> {
-  const db = getDb();
-  const [existing] = await db
+  if (await hasMaterial(userId, kind, fingerprint, subject)) return false;
+  await recordMaterial(getDb(), userId, kind, fingerprint, now, subject);
+  return true;
+}
+
+export async function hasMaterial(
+  userId: string, kind: MaterialKind, fingerprint: string, subject = '',
+): Promise<boolean> {
+  const [existing] = await getDb()
     .select({ fingerprint: agentMaterialFingerprints.fingerprint })
     .from(agentMaterialFingerprints)
     .where(
@@ -51,7 +58,13 @@ export async function claimFreshMaterial(
       ),
     )
     .limit(1);
-  if (existing?.fingerprint === fingerprint) return false;
+  return existing?.fingerprint === fingerprint;
+}
+
+export async function recordMaterial(
+  db: Pick<ReturnType<typeof getDb>, 'insert'>,
+  userId: string, kind: MaterialKind, fingerprint: string, now: Date, subject = '',
+): Promise<void> {
   await db
     .insert(agentMaterialFingerprints)
     .values({ userId, kind, subject, fingerprint, updatedAt: now })
@@ -63,5 +76,4 @@ export async function claimFreshMaterial(
       ],
       set: { fingerprint, updatedAt: now },
     });
-  return true;
 }

@@ -190,6 +190,10 @@ Get Oidc Account
 
 - Auth: none
 
+#### `POST /api/v1/auth/oidc/mobile-exchange`
+
+- Auth: none
+
 #### `PATCH /api/v1/auth/onboarding`
 
 Update Onboarding

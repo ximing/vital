@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { enqueueAgentJob, enqueueOutcomeRefresh, processDueAgentJobs } from '../../src/agent/jobs.js';
 import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
-import { agentActions, agentJobs, agentMemory, agentUsage, habits, outcomes, tasks } from '../../src/db/schema.js';
+import { agentActions, agentJobs, agentMaterialFingerprints, agentMemory, agentUsage, habits, outcomes, tasks } from '../../src/db/schema.js';
 import { setModelResolveOverride } from '../../src/llm/models.js';
 import { refreshOutcomeRuleFields } from '../../src/outcomes/outcomes.service.js';
 import { resetDb } from '../helpers/db.js';
@@ -304,6 +304,12 @@ describe('agent harness: outcome.refresh', () => {
     expect(refreshJob.status).toBe('pending');
     expect(refreshJob.attemptCount).toBe(1);
     expect(refreshJob.lastError).toBe('LLM_UNAVAILABLE');
+    const receipts = () => getDb().select().from(agentMaterialFingerprints).where(and(
+      eq(agentMaterialFingerprints.userId, alice.id),
+      eq(agentMaterialFingerprints.kind, 'outcome.headline'),
+      eq(agentMaterialFingerprints.subject, outcomeId),
+    ));
+    expect(await receipts()).toHaveLength(0);
     expect(refreshJob.nextAttemptAt!.getTime()).toBeGreaterThanOrEqual(t0.getTime() + 30_000);
     expect(refreshJob.nextAttemptAt!.getTime()).toBeLessThan(t0.getTime() + 40_000);
 
@@ -319,6 +325,7 @@ describe('agent harness: outcome.refresh', () => {
     expect(refreshJob.status).toBe('done');
     const outcome = await outcomeRow(outcomeId);
     expect(outcome.agentHeadline).toBe('恢复了');
+    expect(await receipts()).toHaveLength(1);
     expect(outcome.agentSuggestion).toBeNull();
   });
 

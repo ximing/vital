@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as material from '../../src/agent/material-fingerprint.js';
 import { loadAgentMemory, MEMORY_INJECT_LIMIT } from '../../src/agent/harness.js';
 import {
   enqueueOutcomeRefresh,
@@ -374,7 +375,13 @@ describe('processors pass a query into memory retrieval', () => {
     vi.mocked(qdrant.queryPoints).mockClear();
 
     await enqueueOutcomeRefresh(getDb(), alice.id, outcomeId, new Date(), { delayMs: 0 });
-    await processDueAgentJobs(new Date());
+    // Exercise retrieval behind the configuration gate without contacting a real provider.
+    const configured = vi.spyOn(material, 'modelConfigured').mockResolvedValueOnce(true);
+    try {
+      await processDueAgentJobs(new Date());
+    } finally {
+      configured.mockRestore();
+    }
 
     expect(qdrant.queryPoints).toHaveBeenCalledWith(
       'agent_memory',

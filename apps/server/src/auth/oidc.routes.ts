@@ -44,7 +44,7 @@ export function registerOidcRoutes(app: FastifyInstance): void {
     try {
       const location = await completeOidc(req, reply);
       const page = mobilePage(location);
-      if (page) return reply.headers(page.headers).type('text/html; charset=utf-8').send(page.html);
+      if (page) return await reply.headers(page.headers).type('text/html; charset=utf-8').send(page.html);
       return await reply.redirect(location);
     } catch {
       clearOidcCookie(reply);
