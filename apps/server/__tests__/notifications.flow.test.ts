@@ -171,4 +171,56 @@ describe('notification channels and outbox', () => {
       allDayNotifyTime: '08:30',
     });
   });
+
+  it('cancels a due notification when no channel or device can receive it', async () => {
+    const alice = await registerUser(app);
+    const listId = await inboxId(app, alice.token);
+    const dueAt = new Date(Date.now() + 60_000).toISOString();
+    const created = await injectJson(app, {
+      method: 'POST',
+      url: '/api/v1/tasks',
+      token: alice.token,
+      payload: { title: '无人接收', listId, dueAt, isAllDay: false },
+    });
+    expect(created.statusCode).toBe(201);
+    const taskId = created.json().id as string;
+    await db
+      .update(notificationOutbox)
+      .set({ scheduledAt: new Date(Date.now() - 1000) })
+      .where(eq(notificationOutbox.entityId, taskId));
+
+    expect(await processDueNotifications(new Date())).toBe(1);
+    const [row] = await db.select().from(notificationOutbox).where(eq(notificationOutbox.entityId, taskId));
+    expect(row?.status).toBe('cancelled');
+    expect(row?.lastError).toBe('no destination');
+  });
+
+  it('cancels an unattempted notification that is already past the missed grace', async () => {
+    const alice = await registerUser(app);
+    const listId = await inboxId(app, alice.token);
+    await injectJson(app, {
+      method: 'POST',
+      url: '/api/v1/notification-channels',
+      token: alice.token,
+      payload: { type: 'meow', config: { nickname: 'Ada' } },
+    });
+    const dueAt = new Date(Date.now() + 60_000).toISOString();
+    const created = await injectJson(app, {
+      method: 'POST',
+      url: '/api/v1/tasks',
+      token: alice.token,
+      payload: { title: '过期提醒', listId, dueAt, isAllDay: false },
+    });
+    expect(created.statusCode).toBe(201);
+    const taskId = created.json().id as string;
+    await db
+      .update(notificationOutbox)
+      .set({ scheduledAt: new Date(Date.now() - 16 * 60_000), attemptCount: 0 })
+      .where(eq(notificationOutbox.entityId, taskId));
+
+    expect(await processDueNotifications(new Date())).toBe(1);
+    const [row] = await db.select().from(notificationOutbox).where(eq(notificationOutbox.entityId, taskId));
+    expect(row?.status).toBe('cancelled');
+    expect(row?.lastError).toBe('missed');
+  });
 });

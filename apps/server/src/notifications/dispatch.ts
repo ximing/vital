@@ -29,6 +29,7 @@ import { MEETING_PREP_PATH, MEETING_PREP_TITLE, prepareMeetingPrep } from './mee
 import { WEEKLY_OBSERVE_FALLBACK_PATH, WEEKLY_OBSERVE_TITLE } from './weekly-observe.js';
 import { prepareMorningBrief } from './morning-brief.js';
 import { DEFER_FOLLOWUP_TITLE, insightStillEligible } from './insights.js';
+import { MISSED_GRACE_MS } from './schedule.js';
 
 const BACKOFF_MS = [30_000, 120_000, 300_000, 900_000, 3_600_000, 14_400_000, 43_200_000];
 const MAX_ATTEMPTS = 8;
@@ -246,6 +247,14 @@ export async function dispatchOne(job: NotificationOutboxRow, now: Date): Promis
       .where(stillClaimed(job.id));
     return;
   }
+  // Retries keep the original scheduledAt. Only an unattempted row uses the grace window.
+  if (job.attemptCount === 0 && job.scheduledAt.getTime() < now.getTime() - MISSED_GRACE_MS) {
+    await getDb()
+      .update(notificationOutbox)
+      .set({ status: 'cancelled', updatedAt: now, lastError: 'missed' })
+      .where(stillClaimed(job.id));
+    return;
+  }
   if (job.eventType === 'agent.insight') {
     const kind = job.payload.insightKind;
     if (!kind || !(await insightStillEligible(user, job.entityId, kind, now))) {
@@ -300,10 +309,11 @@ export async function dispatchOne(job: NotificationOutboxRow, now: Date): Promis
       and(eq(notificationChannels.userId, job.userId), eq(notificationChannels.enabled, true)),
     );
   const huawei = await deliverHuaweiForJob(job, now, copy);
+  // Pending retries stay at the front of the global queue and crowd out later reminders.
   if (channels.length === 0 && huawei.skipped) {
     await getDb()
       .update(notificationOutbox)
-      .set({ status: 'pending', updatedAt: now, nextAttemptAt: new Date(now.getTime() + 60_000) })
+      .set({ status: 'cancelled', updatedAt: now, lastError: 'no destination' })
       .where(stillClaimed(job.id));
     return;
   }

@@ -280,7 +280,8 @@ describe('morning brief delivery', () => {
     expect(push.body).toContain('建议');
     expect(push.url).toBe('/today');
     const [row] = await getDb().select().from(notificationOutbox);
-    expect(row?.status).toBe('pending');
+    expect(row?.status).toBe('cancelled');
+    expect(row?.lastError).toBe('no destination');
   });
 
   it('keeps the template when the model is down, vague, or over budget', async () => {
@@ -454,7 +455,7 @@ describe('morning brief delivery', () => {
     expect(budget).toBeUndefined();
   });
 
-  it('does not call the model again while a composed brief waits for a channel', async () => {
+  it('composes a brief once and stops when nothing can receive it', async () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedGap(alice.id, listId);
@@ -464,22 +465,19 @@ describe('morning brief delivery', () => {
     expect(await processDueNotifications(briefAt)).toBe(1);
     expect(called).toHaveBeenCalledTimes(1);
     const [waiting] = await getDb().select().from(notificationOutbox);
-    expect(waiting?.status).toBe('pending');
+    expect(waiting?.status).toBe('cancelled');
+    expect(waiting?.lastError).toBe('no destination');
     expect(waiting?.payload.briefRule).toContain('空档');
     expect(waiting?.payload.message).toContain('建议把写报告挪到明天');
     const [spent] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
     expect(spent?.requests).toBe(1);
 
     const retryAt = new Date(briefAt.getTime() + 60_000);
-    await saveTodayLayoutContext(alice.id, { weather: null, meetings }, retryAt);
-    expect(await processDueNotifications(retryAt)).toBe(1);
+    expect(await processDueNotifications(retryAt)).toBe(0);
     expect(called).toHaveBeenCalledTimes(1);
-    const [still] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
-    expect(still?.requests).toBe(1);
     const [row] = await getDb().select().from(notificationOutbox);
-    expect(row?.status).toBe('pending');
+    expect(row?.status).toBe('cancelled');
     expect(row?.payload.message).toBe('三个会中间只有 1 小时空档，建议把写报告挪到明天');
-    expect(row?.lastError).toBeNull();
   });
 
   it('cancels a composed brief after the switch is turned off', async () => {

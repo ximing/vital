@@ -468,7 +468,8 @@ describe('evening digest', () => {
     expect(push.body).toContain('今天的都做完了');
     expect(push.url).toBe('/today');
     const [row] = await getDb().select().from(notificationOutbox);
-    expect(row?.status).toBe('pending');
+    expect(row?.status).toBe('cancelled');
+    expect(row?.lastError).toBe('no destination');
   });
 
   it('sends the rule copy when the model is down, vague, or over budget', async () => {
