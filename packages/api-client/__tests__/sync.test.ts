@@ -137,6 +137,17 @@ describe('mergeTasksIntoList', () => {
 });
 
 describe('mergeInboxItems + reports + latestUpdatedAt', () => {
+  it('prepends only new records and keeps the position of updates across a batch', () => {
+    const a = inbox({ id: 'a' });
+    const b = inbox({ id: 'b' });
+    const c = inbox({ id: 'c' });
+    const d = inbox({ id: 'd' });
+    const revised = { ...b, title: 'edited' };
+    const items = [a, b];
+    expect(mergeInboxItems(items, [c, revised, d, c])).toEqual([d, c, a, revised]);
+    expect(items).toEqual([a, b]);
+  });
+
   it('drops archived and deleted inbox rows', () => {
     const a = inbox({ id: 'a' });
     const b = inbox({ id: 'b' });

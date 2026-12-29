@@ -1,6 +1,6 @@
 {
   "name": "@vital/web",
-  "version": "0.34.5",
+  "version": "0.34.7",
   "private": true,
   "type": "module",
   "scripts": {

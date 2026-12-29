@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { History, PanelRightClose } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState, type FC } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { watchHead } from '@/features/sync/heads';
 import { client } from '@/api/client';
 import { t } from '@/copy';
 import { Icon } from '@/ui/icon';
@@ -20,7 +21,6 @@ import {
   decidePoll,
   formatPeriodRange,
   parseReportType,
-  POLL_MS,
   REPORT_TYPES,
   reportHref,
   SAVE_DEBOUNCE_MS,
@@ -147,9 +147,8 @@ function ReportsWorkspaceContent() {
     let cancelled = false;
     let prev: SyncHead | null = null;
 
-    async function tick(): Promise<void> {
+    async function tick(head: SyncHead): Promise<void> {
       try {
-        const head = await client.syncHead();
         if (cancelled) return;
         const action = decidePoll(prev, head, page.dirty);
         prev = head;
@@ -177,11 +176,10 @@ function ReportsWorkspaceContent() {
       }
     }
 
-    const timer = window.setInterval(() => void tick(), POLL_MS);
-    void tick();
+    const unwatch = watchHead((head) => void tick(head));
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      unwatch();
     };
   }, [id, online, page]);
 
@@ -216,6 +214,18 @@ function ReportsWorkspaceContent() {
     session?.blockSave,
     session?.filling,
   ]);
+
+  useEffect(() => {
+    if (!id) return;
+    page.setAttached(true);
+    const flush = () => { void page.flush(id).catch(() => undefined); };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      page.setAttached(false);
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, [page, id]);
 
   // ⌘S / Ctrl+S flushes the pending autosave immediately, from anywhere on the page.
   useEffect(() => {
@@ -293,6 +303,11 @@ function ReportsWorkspaceContent() {
           {session?.saveError ? (
             <div className="py-2">
               <Banner>{session.saveError}</Banner>
+              {dirty && !session.blockSave ? (
+                <Button variant="ghost" onClick={() => void page.flush(id).catch(() => undefined)}>
+                  {t.reports.retry}
+                </Button>
+              ) : null}
             </div>
           ) : null}
 
@@ -351,7 +366,7 @@ function ReportsWorkspaceContent() {
                     value={session.draftTitle}
                     disabled={!online || session.filling}
                     onChange={(event) =>
-                      page.patchLive((s) => ({ ...s, draftTitle: event.target.value }))
+                      page.edit((s) => ({ ...s, draftTitle: event.target.value }))
                     }
                     className="report-title w-full bg-transparent text-[length:var(--text-display)] font-bold leading-[var(--text-display-lh)] text-fg outline-none"
                   />
@@ -481,7 +496,7 @@ function ReportsWorkspaceContent() {
                     bodyMd={extractNotes(session.draftMd, liveType)}
                     editable={online && !session.filling}
                     onChange={(md) =>
-                      page.patchLive((s) => ({
+                      page.edit((s) => ({
                         ...s,
                         draftMd: replaceNotes(s.draftMd, liveType, md),
                       }))
@@ -536,4 +551,13 @@ function ReportsWorkspaceContent() {
   );
 }
 
-export const ReportsWorkspace: FC = bindServices(ReportsWorkspaceContent, [ReportsPageService]);
+const ReportEditorPage = bindServices(ReportsWorkspaceContent, [ReportsPageService]);
+
+// Keep the outgoing document's save queue alive when browser history opens a cached report.
+export const ReportsWorkspace: FC = () => {
+  const { id } = useParams();
+  // /reports resolves its canonical id asynchronously. Keep its calendar mounted during that redirect.
+  const [firstId, setFirstId] = useState(id);
+  if (!firstId && id) setFirstId(id);
+  return <ReportEditorPage key={!firstId || id === firstId ? 'initial' : id} />;
+};

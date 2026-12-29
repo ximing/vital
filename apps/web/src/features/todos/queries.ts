@@ -27,10 +27,7 @@ import { TodosUiService } from './todos-ui.service';
 
 export { todoKeys } from './query-keys';
 
-async function fetchAllTasks(listId: string): Promise<Task[]> {
-  return fetchAllPages((cursor) => client.listTasks({ listId, cursor, limit: 100 }));
-}
-
+type TaskScope = 'afterToday' | 'completedToday';
 export function useListsQuery() {
   return useQuery({
     queryKey: todoKeys.lists,
@@ -63,11 +60,17 @@ export function useCountsQuery() {
   });
 }
 
-export function useTasksQuery(listId: string, enabled = true) {
+export function useTasksQuery(listId: string, enabled = true, scope?: TaskScope) {
   const qc = useQueryClient();
   return useQuery({
-    queryKey: todoKeys.tasks(listId),
-    queryFn: async () => (await fetchAllTasks(listId)).map((task) => taskWrites(qc).current(task)),
+    queryKey: scope ? todoKeys.scoped(listId, scope) : todoKeys.tasks(listId),
+    queryFn: async ({ signal }) => {
+      const items = await fetchAllPages(
+        (cursor) => client.listTasks({ listId, cursor, limit: 100, scope }),
+        { signal },
+      );
+      return items.map((task) => taskWrites(qc).current(task));
+    },
     select: (tasks) =>
       tasks.filter(
         (task) => !task.deletedAt && (listId !== 'smart:done' || task.status === 'done'),

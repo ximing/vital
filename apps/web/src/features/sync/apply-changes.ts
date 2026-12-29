@@ -48,8 +48,11 @@ export function applySyncChanges(qc: QueryClient, changes: SyncChanges): void {
 
   if (changes.inbox.length > 0) {
     const list = qc.getQueryData<InboxItem[]>(inboxKeys.list);
+    // An older page chain must not replace a pushed update or resurrect an archived item.
+    const loading = qc.getQueryState(inboxKeys.list)?.fetchStatus === 'fetching';
+    if (loading) void qc.cancelQueries({ queryKey: inboxKeys.list, exact: true });
     if (list) qc.setQueryData(inboxKeys.list, mergeInboxItems(list, changes.inbox));
-    else void qc.invalidateQueries({ queryKey: inboxKeys.list });
+    if (!list || loading) void qc.invalidateQueries({ queryKey: inboxKeys.list, exact: true });
     for (const item of changes.inbox) {
       if (item.deletedAt) qc.removeQueries({ queryKey: inboxKeys.item(item.id) });
       else {

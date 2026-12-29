@@ -14,14 +14,32 @@ describe('fetchAllPages', () => {
     expect(loadPage).toHaveBeenNthCalledWith(2, 'c1');
   });
 
-  it('stops at maxPages even if the cursor continues', async () => {
-    const loadPage = vi.fn(async (cursor: string | undefined) => ({
-      items: [cursor ?? 'start'],
-      nextCursor: 'more',
-    }));
+  it('rejects repeated cursors without returning a partial result', async () => {
+    const page = vi.fn(async () => ({ items: [1], nextCursor: 'stuck' }));
+    await expect(fetchAllPages(page)).rejects.toThrow('cursor');
+    expect(page).toHaveBeenCalledTimes(2);
+  });
 
-    const items = await fetchAllPages(loadPage, 3);
-    expect(items).toEqual(['start', 'more', 'more']);
-    expect(loadPage).toHaveBeenCalledTimes(3);
+  it('includes page 21, previews the first one and keeps newer duplicate rows', async () => {
+    const first = vi.fn();
+    const result = await fetchAllPages(async (cursor) => {
+      const n = Number(cursor ?? '0');
+      const row = { id: String(n), updatedAt: '2026-12-02' };
+      return { items: n === 20 ? [row, { id: '0', updatedAt: '2026-12-01' }] : [row],
+        nextCursor: n < 20 ? String(n + 1) : null };
+    }, { onFirst: first });
+    expect(result).toHaveLength(21);
+    expect(result[0]?.updatedAt).toBe('2026-12-02');
+    expect(first).toHaveBeenCalledWith([result[0]]);
+  });
+
+  it('does not fetch the next page after cancellation', async () => {
+    const controller = new AbortController();
+    const load = vi.fn(async () => {
+      controller.abort();
+      return { items: [1], nextCursor: 'next' };
+    });
+    await expect(fetchAllPages(load, { signal: controller.signal })).rejects.toThrow();
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });

@@ -8,6 +8,8 @@ export const inbox = {
   saving: '保存中…',
   cancel: '取消',
   retry: '重试',
+  loadingAll: '正在加载收集列表…',
+  loadIncomplete: '收集列表未加载完整',
   failed: '抓取失败',
   preview: '抓取结果',
   unread: '未读',

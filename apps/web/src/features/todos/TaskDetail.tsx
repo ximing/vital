@@ -2,6 +2,7 @@ import type { AgentAction, List, Outcome, PatchTaskInput, Tag, Task } from '@vit
 import { observer, useService } from '@rabjs/react';
 import { ChevronLeft } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FC, type FormEvent } from 'react';
+import { draftKey, readDraft, settleDraft, writeDraft, type Draft } from '@/lib/edit-draft';
 import { t } from '@/copy';
 import { AuthService } from '@/services/auth.service';
 import { Icon } from '@/ui/icon';
@@ -76,7 +77,12 @@ export const TaskDetail: FC<{
   const weekStartsOn = auth.user?.weekStartsOn === 0 ? 0 : 1;
   const [title, setTitle] = useState(task.title);
   const titleRef = useRef<HTMLTextAreaElement>(null);
-  const [notes, setNotes] = useState(task.notes);
+  const storageKey = draftKey(auth.user?.id, 'notes', task.id);
+  const [recovered, setRecovered] = useState(() => readDraft(storageKey));
+  const [notes, setNotes] = useState(recovered?.body ?? task.notes);
+  const [storageError, setStorageError] = useState(false);
+  const pendingNotes = useRef<(() => void) | null>(null);
+  const latestDraft = useRef<Draft | null>(recovered);
   const [subTitle, setSubTitle] = useState('');
   const [tagDraft, setTagDraft] = useState('');
   const notesTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -90,12 +96,20 @@ export const TaskDetail: FC<{
   const lastFailedPatch = useRef<PatchTaskInput | null>(null);
 
   function runPatch(input: PatchTaskInput) {
+    const submitted = input.notes !== undefined ? latestDraft.current : null;
     pendingSaves.current += 1;
     setSaveState('saving');
     Promise.resolve(onPatch(input))
       .then(() => {
         pendingSaves.current -= 1;
-        if (pendingSaves.current === 0 && failedSaves.current === 0) {
+        if (submitted) {
+          settleDraft(storageKey, submitted);
+          if (latestDraft.current === submitted) {
+            latestDraft.current = null;
+            setStorageError(false);
+          }
+        }
+        if (!pendingNotes.current && pendingSaves.current === 0 && failedSaves.current === 0) {
           setSavedAt(new Date());
           setSaveState('saved');
         }
@@ -121,8 +135,14 @@ export const TaskDetail: FC<{
   }
 
   useEffect(() => {
-    return () => {
+    function flush() {
       if (notesTimer.current) clearTimeout(notesTimer.current);
+      pendingNotes.current?.();
+    }
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
     };
   }, []);
 
@@ -154,19 +174,35 @@ export const TaskDetail: FC<{
 
   function queueNotes(next: string) {
     setNotes(next);
-    if (next !== task.notes) setSaveState('editing');
+    setRecovered(null);
     if (notesTimer.current) clearTimeout(notesTimer.current);
-    notesTimer.current = setTimeout(() => {
-      if (next !== task.notes) runPatch({ notes: next });
-    }, 600);
+    if (next === task.notes && pendingSaves.current === 0) {
+      if (latestDraft.current) settleDraft(storageKey, latestDraft.current);
+      latestDraft.current = null;
+      pendingNotes.current = null;
+      setSaveState('idle');
+      setStorageError(false);
+      return;
+    }
+    setSaveState('editing');
+    const draft = { body: next, title: '', base: task.updatedAt };
+    latestDraft.current = draft;
+    setStorageError(Boolean(storageKey) && !writeDraft(storageKey, draft));
+    pendingNotes.current = () => {
+      pendingNotes.current = null;
+      notesTimer.current = null;
+      if (storageKey === draftKey(auth.user?.id, 'notes', task.id)) runPatch({ notes: next });
+    };
+    notesTimer.current = setTimeout(() => pendingNotes.current?.(), 600);
   }
 
   async function flushNotes() {
-    if (notesTimer.current) {
-      clearTimeout(notesTimer.current);
-      notesTimer.current = null;
-    }
+    if (notesTimer.current) clearTimeout(notesTimer.current);
+    notesTimer.current = null;
+    pendingNotes.current = null;
+    const draft = latestDraft.current;
     if (notes !== task.notes) await Promise.resolve(onPatch({ notes }));
+    if (draft) settleDraft(storageKey, draft);
   }
 
   function applyDraftToNotes(draft: string) {
@@ -283,6 +319,18 @@ export const TaskDetail: FC<{
           onNotesApplied={applyDraftToNotes}
         />
 
+        {storageError ? <p role="alert">{t.reports.draftUnavailable}</p> : null}
+        {recovered && recovered.body !== task.notes ? (
+          <div role="status" className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+            <span>{recovered.base === task.updatedAt ? t.todos.draftFound : t.todos.draftConflict}</span>
+            <button type="button" className="text-accent" onClick={() => queueNotes(notes)}>
+              {t.todos.saveDraft}
+            </button>
+            <button type="button" onClick={() => queueNotes(task.notes)}>
+              {t.todos.useRemote}
+            </button>
+          </div>
+        ) : null}
         <TaskDetailNotes notes={notes} onChange={queueNotes} />
 
         {task.parentId === null ? (

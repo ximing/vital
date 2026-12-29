@@ -13,6 +13,7 @@ export const reports = {
   saving: '保存中…',
   saved: '已保存',
   unsaved: '未保存',
+  draftUnavailable: '本机无法暂存草稿，请等保存成功后再离开',
   pinTask: '插入任务',
   pinInbox: '插入稍后读',
   slashHint: '插入任务或稍后读',

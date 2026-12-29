@@ -202,7 +202,7 @@ export const InboxListPanel: FC<{ selectedId?: string }> = observer(function Inb
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preview]);
 
-  const all = inboxQuery.data ?? [];
+  const all = useMemo(() => inboxQuery.data ?? [], [inboxQuery.data]);
   const items = filterSaves(all, filter, tagId);
   const unreadCount = filterSaves(all, 'unread', tagId).length;
   const totalCount = filterSaves(all, 'all', tagId).length;
@@ -262,7 +262,11 @@ export const InboxListPanel: FC<{ selectedId?: string }> = observer(function Inb
     virtualizer.scrollToIndex(index, { align: 'auto' });
   }, [focusId, rows.length, virtualizer]);
 
-  const summary = `${totalCount} ${t.inbox.unit} · ${unreadCount} ${t.inbox.unread}`;
+  const summary = inboxQuery.error
+    ? t.inbox.loadIncomplete
+    : inboxQuery.isFetching
+      ? t.inbox.loadingAll
+      : `${totalCount} ${t.inbox.unit} · ${unreadCount} ${t.inbox.unread}`;
   const empty =
     items.length === 0 &&
     pending.length === 0 &&

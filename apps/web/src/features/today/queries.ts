@@ -9,8 +9,11 @@ import type {
   OutcomeDetail,
   PatchOutcomeInput,
   TodayDashboard,
+  Task,
 } from '@vital/dto';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { fetchAllPages } from '@/lib/fetch-all-pages';
+import { todoKeys } from '@/features/todos/query-keys';
 import { taskWrites } from '@/features/todos/queries';
 import { client } from '@/api/client';
 import { TODAY_HOME_STALE_MS, todayKeys } from './query-keys';
@@ -30,6 +33,30 @@ export function useTodayQuery() {
     }),
     staleTime: TODAY_HOME_STALE_MS,
   });
+}
+
+// The dashboard is already page one. An older server without a cursor still needs a full list.
+export function useDashboardTasks(dashboard: TodayDashboard | undefined, failed: boolean) {
+  const qc = useQueryClient();
+  const cursor = dashboard?.nextCursor;
+  const more = useQuery({
+    queryKey: todoKeys.continuation(dashboard?.generatedAt, cursor),
+    enabled: (dashboard !== undefined || failed) && cursor !== null,
+    gcTime: 0,
+    queryFn: async ({ signal }) => fetchAllPages(
+      (next) => client.listTasks({ listId: 'smart:today', limit: 100, cursor: next }),
+      { signal, firstCursor: cursor ?? undefined },
+    ),
+  });
+  const first = dashboard?.tasks ?? [];
+  const tasks = new Map<string, Task>();
+  for (const row of cursor === undefined && more.data ? [] : first) tasks.set(row.id, row);
+  for (const row of more.data ?? []) {
+    const prev = tasks.get(row.id);
+    if (!prev || row.updatedAt > prev.updatedAt) tasks.set(row.id, taskWrites(qc).current(row));
+  }
+  return { data: [...tasks.values()].filter((row) => !row.deletedAt),
+    error: more.error, refetch: more.refetch, incomplete: cursor !== null && !more.data };
 }
 
 /** Aggregated drill-down for one thread (/today/threads/:id). */

@@ -9,7 +9,7 @@ import {
 } from '@vital/dto';
 import { ApiError } from '@vital/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -198,7 +198,7 @@ describe('reports workspace', () => {
   });
 
   beforeEach(() => {
-    localStorage.removeItem('vital:reports-calendar-collapsed');
+    localStorage.clear();
     resetReportUi();
     setAuthForTest(mockUser);
     vi.mocked(client.getCurrentReport).mockImplementation(async (type) =>
@@ -244,6 +244,38 @@ describe('reports workspace', () => {
     vi.useRealTimers();
     vi.clearAllMocks();
     resetReportUi();
+  });
+
+  it('flushes the last edit on exit, even if an older revision is still saving', async () => {
+    let finish!: (value: Report) => void;
+    vi.mocked(client.patchReport).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const view = renderAt('/reports/r-daily');
+    const title = await screen.findByDisplayValue(daily.title);
+    fireEvent.change(title, { target: { value: '第一版' } });
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(client.patchReport).toHaveBeenCalledTimes(1);
+    fireEvent.change(title, { target: { value: '离开前最后一版' } });
+    view.unmount();
+    finish({ ...daily, revision: 2, title: '第一版' });
+    await waitFor(() => expect(client.patchReport).toHaveBeenLastCalledWith(
+      daily.id, { title: '离开前最后一版', revision: 2 },
+    ));
+    expect(client.patchReport).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(localStorage.getItem('vital:edit:v1:u1:report:r-daily')).toBeNull());
+  });
+
+  it('recovers a draft after a failed save on exit without overwriting a newer server revision', async () => {
+    vi.mocked(client.patchReport).mockRejectedValueOnce(new Error('offline'));
+    const view = renderAt('/reports/r-daily');
+    fireEvent.change(await screen.findByDisplayValue(daily.title), { target: { value: '未提交内容' } });
+    view.unmount();
+    await waitFor(() => expect(client.patchReport).toHaveBeenCalledTimes(1));
+    vi.mocked(client.getReport).mockResolvedValue({ ...daily, revision: 3, title: '其他设备内容' });
+    const reopened = renderAt('/reports/r-daily');
+    expect(await screen.findByDisplayValue('未提交内容')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    reopened.unmount();
+    expect(client.patchReport).toHaveBeenCalledTimes(1);
   });
 
   it('redirects /reports to the current period editor with stats in the calendar pane', async () => {

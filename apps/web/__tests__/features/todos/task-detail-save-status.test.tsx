@@ -7,6 +7,11 @@ import { t } from '@/copy';
 import { TaskDetail } from '../../../src/features/todos/TaskDetail';
 import { RabRoot } from '../../helpers/rab-root';
 
+vi.mock('../../../src/features/todos/TaskDetailNotes', () => ({
+  TaskDetailNotes: ({ notes, onChange }: { notes: string; onChange: (value: string) => void }) =>
+    <textarea aria-label="notes-test" value={notes} onChange={(event) => onChange(event.target.value)} />,
+}));
+
 const task: Task = {
   id: 'task-1',
   listId: 'list-1',
@@ -44,7 +49,7 @@ function renderDetail(onPatch: (input: unknown) => Promise<unknown>) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  render(
+  return render(
     <RabRoot>
       <QueryClientProvider client={qc}>
         <TaskDetail
@@ -75,6 +80,16 @@ async function editTitleAndBlur(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('TaskDetail save status', () => {
+  it('submits notes when leaving before the debounce and does not duplicate pagehide', () => {
+    const onPatch = vi.fn().mockResolvedValue(undefined);
+    const view = renderDetail(onPatch);
+    fireEvent.change(screen.getByLabelText('notes-test'), { target: { value: '最后一句' } });
+    expect(onPatch).not.toHaveBeenCalled();
+    fireEvent(window, new Event('pagehide'));
+    view.unmount();
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith({ notes: '最后一句' });
+  });
+
   it('saves the title on Enter without inserting a hidden newline', async () => {
     const user = userEvent.setup();
     const onPatch = vi.fn().mockResolvedValue(undefined);

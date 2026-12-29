@@ -97,16 +97,15 @@ export function mergeTasksIntoList(
 }
 
 export function mergeInboxItems(items: InboxItem[], changes: InboxItem[]): InboxItem[] {
-  let next = items;
+  if (changes.length === 0) return items;
+  // Map keeps updated rows in place. Reverse once so new rows prepend in arrival order.
+  const rows = new Map<string, InboxItem>();
+  for (const item of items.slice().reverse()) rows.set(item.id, item);
   for (const item of changes) {
-    if (item.deletedAt || item.status === 'archived') {
-      next = next.filter((row) => row.id !== item.id);
-      continue;
-    }
-    const prev = next.find((row) => row.id === item.id);
-    next = upsertById(next, coalesceInboxBody(prev, item));
+    if (item.deletedAt || item.status === 'archived') rows.delete(item.id);
+    else rows.set(item.id, coalesceInboxBody(rows.get(item.id), item));
   }
-  return next;
+  return [...rows.values()].reverse();
 }
 
 export function mergeReportListItems(

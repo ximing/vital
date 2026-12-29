@@ -5,11 +5,14 @@ import { client, tokenStore } from '@/api/client';
 import { browserNotify } from '@/features/notify/browser-notify.service';
 import { applySyncChanges } from './apply-changes';
 
-const HEAD_POLL_MS = 5_000;
+import { checkHead, publishHead, setPushReady, watchHead } from './heads';
 const MAX_PAGES = 8;
 
 let running = false;
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let unwatch: (() => void) | undefined;
+let epoch = 0;
+let requested = false;
+let retry: ReturnType<typeof setTimeout> | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let socket: WebSocket | null = null;
 let since: string | null = null;
@@ -23,32 +26,61 @@ function eventsUrl(): string {
 }
 
 async function pullChanges(): Promise<void> {
-  if (inFlight) return inFlight;
-  inFlight = (async () => {
-    // Small lookback on first pull so an invalidate that raced boot is not dropped.
-    if (since === null) since = new Date(Date.now() - 30_000).toISOString();
-    for (let i = 0; i < MAX_PAGES; i += 1) {
-      const page: SyncChanges = await client.syncChanges({ since });
-      if (qc) applySyncChanges(qc, page);
-      since = nextSyncSince(page);
-      prevHead = page.head;
-      if (!page.truncated) break;
-    }
-    browserNotify().scan();
-  })().finally(() => {
-    inFlight = null;
-  });
-  return inFlight;
-}
-
-async function tick(): Promise<void> {
-  const head = await client.syncHead();
-  if (since === null || syncHeadMoved(prevHead, head)) {
-    await pullChanges();
-    return;
+  if (!running || !qc) return;
+  if (inFlight) {
+    requested = true;
+    return inFlight;
   }
-  prevHead = head;
-  browserNotify().scan();
+  const owner = epoch;
+  const target = qc;
+  clearTimeout(retry);
+  const pull = (async () => {
+    const seen = new Set<string>();
+    // Commit the head only after a complete page chain. Yield between batches.
+    let cursor = since ?? new Date(Date.now() - 30_000).toISOString();
+    while (running && epoch === owner) {
+      let page = await client.syncChanges({ since: cursor });
+      if (owner !== epoch) return;
+      const batch: SyncChanges = {
+        ...page, tasks: [...page.tasks], inbox: [...page.inbox], reports: [...page.reports],
+      };
+      for (let i = 1; ; i++) {
+        const next = nextSyncSince(page);
+        if (page.truncated && (!next || next === cursor || seen.has(next))) throw new Error('Invalid sync cursor');
+        cursor = next;
+        if (!page.truncated || i === MAX_PAGES) break;
+        seen.add(cursor);
+        page = await client.syncChanges({ since: cursor });
+        if (owner !== epoch) return;
+        batch.tasks.push(...page.tasks);
+        batch.inbox.push(...page.inbox);
+        batch.reports.push(...page.reports);
+      }
+      applySyncChanges(target, batch);
+      since = cursor;
+      if (!page.truncated) {
+        prevHead = page.head;
+        publishHead(page.head);
+        browserNotify().scan();
+        break;
+      }
+      seen.add(cursor);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  })().catch(() => {
+    if (epoch !== owner) return;
+    prevHead = null;
+    retry = setTimeout(() => void pullChanges(), 5000);
+  }).finally(() => {
+    if (epoch !== owner) return;
+    inFlight = null;
+    if (requested) {
+      requested = false;
+      void pullChanges();
+    }
+  });
+  inFlight = pull;
+  return pull;
 }
 
 function scheduleReconnect(): void {
@@ -62,7 +94,7 @@ function scheduleReconnect(): void {
 }
 
 function connectWs(): void {
-  if (!running || typeof WebSocket === 'undefined') return;
+  if (!running || socket || typeof WebSocket === 'undefined') return;
   let ws: WebSocket;
   try {
     ws = new WebSocket(eventsUrl());
@@ -72,8 +104,9 @@ function connectWs(): void {
   }
   socket = ws;
   ws.addEventListener('open', () => {
+    if (socket !== ws) return;
     void Promise.resolve(tokenStore.getAccessToken()).then((token) => {
-      if (ws.readyState !== WebSocket.OPEN) return;
+      if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
       if (!token) {
         ws.close();
         return;
@@ -82,6 +115,7 @@ function connectWs(): void {
     });
   });
   ws.addEventListener('message', (ev) => {
+    if (socket !== ws) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(String(ev.data)) as unknown;
@@ -91,6 +125,7 @@ function connectWs(): void {
     if (typeof parsed !== 'object' || parsed === null) return;
     const type = (parsed as { type?: unknown }).type;
     if (type === 'ready') {
+      setPushReady(true);
       backoff = 1_000;
       void pullChanges().catch(() => undefined);
       return;
@@ -102,7 +137,9 @@ function connectWs(): void {
     if (type === 'invalidate') void pullChanges().catch(() => undefined);
   });
   ws.addEventListener('close', () => {
-    if (socket === ws) socket = null;
+    if (socket !== ws) return;
+    socket = null;
+    setPushReady(false);
     if (running) scheduleReconnect();
   });
   ws.addEventListener('error', () => {
@@ -115,7 +152,7 @@ function onVisibility(): void {
 }
 
 function onOnline(): void {
-  void tick().catch(() => undefined);
+  void checkHead();
   if (!socket) connectWs();
 }
 
@@ -125,10 +162,9 @@ export function startSync(queryClient: QueryClient): void {
   qc = queryClient;
   backoff = 1_000;
   void pullChanges().catch(() => undefined);
-  pollTimer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    void tick().catch(() => undefined);
-  }, HEAD_POLL_MS);
+  unwatch = watchHead((head) => {
+    if (since === null || syncHeadMoved(prevHead, head)) void pullChanges();
+  }, false);
   connectWs();
   window.addEventListener('online', onOnline);
   document.addEventListener('visibilitychange', onVisibility);
@@ -141,8 +177,12 @@ export function stopSync(): void {
   prevHead = null;
   inFlight = null;
   backoff = 1_000;
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = null;
+  epoch++;
+  requested = false;
+  clearTimeout(retry);
+  unwatch?.();
+  unwatch = undefined;
+  setPushReady(false);
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
   if (socket) {

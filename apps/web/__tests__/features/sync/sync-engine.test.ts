@@ -59,6 +59,17 @@ describe('sync-engine cursor', () => {
     vi.clearAllMocks();
   });
 
+  it('continues after eight pages even without another notification', async () => {
+    let n = 0;
+    vi.mocked(client.syncChanges).mockImplementation(async () => {
+      n++;
+      return page({ truncated: n < 9, nextSince: String(n) });
+    });
+    startSync(new QueryClient());
+    await vi.waitFor(() => expect(n).toBe(9));
+    expect(client.syncChanges).toHaveBeenLastCalledWith({ since: '8' });
+  });
+
   it('bootstraps with an ISO since then continues with server nextSince', async () => {
     const firstCursor =
       's1|2026-09-01T00:00:00.000Z|11111111-1111-4111-8111-111111111111|2026-09-01T00:00:00.000Z||2026-09-01T00:00:00.000Z|';

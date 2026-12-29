@@ -15,6 +15,7 @@ export const today = {
   materials: '{n} 条资料',
   updating: '状态更新中…',
   retry: '重试',
+  loadingMore: '正在加载其余待办…',
   llmBanner: '看板还能更聪明：配置模型后，线程状态、起名和拆解建议由系统自动完成。',
   llmBannerGo: '去配置 →',
   pulseInboxSuffix: '条待处理收集',

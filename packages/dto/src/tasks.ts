@@ -202,6 +202,7 @@ export type PatchTaskInput = z.infer<typeof patchTaskInputSchema>;
 
 export const listTasksQuerySchema = z.object({
   listId: listIdSchema,
+  scope: z.enum(['afterToday', 'completedToday']).optional(),
   cursor: z.string().min(1).optional(),
   limit: z
     .string()

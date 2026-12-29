@@ -126,7 +126,7 @@ function TodosWorkspaceContent({ view }: { view: TodoView }) {
   const listsQuery = useListsQuery();
   const tasksQuery = useTasksQuery(listId);
   const showTodayDone = view === 'list' && listId === 'smart:today';
-  const doneQuery = useTasksQuery('smart:done', showTodayDone);
+  const doneQuery = useTasksQuery('smart:done', showTodayDone, 'completedToday');
   const tagsQuery = useTagsQuery();
   const outcomesQuery = useOutcomesQuery();
   const actions = useTodoActions();

@@ -35,7 +35,7 @@ import { TodaySectionHead } from './SectionHead';
 import { TodayTaskList } from './TodayTaskList';
 import { EnergyLogBar } from '@/features/energy/EnergyLogBar';
 import { TodayPageService } from './today-page.service';
-import { useHabitsQuery, usePendingDecomposeQuery, useTodayQuery } from './queries';
+import { useHabitsQuery, usePendingDecomposeQuery, useTodayQuery, useDashboardTasks } from './queries';
 
 const TODAY_LIST_ID = 'smart:today';
 const UPCOMING_LIST_ID = 'smart:upcoming';
@@ -71,8 +71,8 @@ function TodayWorkspaceContent() {
   const habitsQuery = useHabitsQuery();
   const listsQuery = useListsQuery();
   const tagsQuery = useTagsQuery();
-  const tasksQuery = useTasksQuery(TODAY_LIST_ID);
-  const upcomingQuery = useTasksQuery(UPCOMING_LIST_ID);
+  const tasksQuery = useDashboardTasks(todayQuery.data, todayQuery.isError);
+  const upcomingQuery = useTasksQuery(UPCOMING_LIST_ID, true, 'afterToday');
   const actions = useTodoActions();
   const weather = useTodayWeather();
   const meetings = useTodayMeetings(timeZone);
@@ -91,7 +91,7 @@ function TodayWorkspaceContent() {
   const inboxId = inbox?.id ?? '';
 
   const tasks = applyOptimisticComplete(
-    tasksQuery.data ?? dashboard?.tasks ?? [],
+    tasksQuery.data,
     new Set(completingIds),
     null,
   );
@@ -129,10 +129,17 @@ function TodayWorkspaceContent() {
     },
   });
 
-  const loading = todayQuery.isLoading || tasksQuery.isLoading || listsQuery.isLoading;
-  const error = todayQuery.error ?? tasksQuery.error ?? listsQuery.error;
-  const openCount = tasks.filter((task) => task.status !== 'done' && task.status !== 'canceled')
-    .length;
+  const loading = todayQuery.isLoading || listsQuery.isLoading;
+  const error = todayQuery.error ?? tasksQuery.error ?? listsQuery.error ?? upcomingQuery.error;
+  function retry() {
+    if (todayQuery.error) void todayQuery.refetch();
+    if (tasksQuery.error) void tasksQuery.refetch();
+    if (listsQuery.error) void listsQuery.refetch();
+    if (upcomingQuery.error) void upcomingQuery.refetch();
+  }
+  const openCount = tasksQuery.incomplete && dashboard?.taskTotal !== undefined
+    ? dashboard.taskTotal
+    : tasks.filter((task) => task.habitId === null && task.status !== 'done' && task.status !== 'canceled').length;
   const overdueTasks = tasks.filter((task) => isOverdue(task, timeZone));
   const todayYmd = new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
   const dateLabel = new Intl.DateTimeFormat('zh-CN', {
@@ -185,7 +192,7 @@ function TodayWorkspaceContent() {
           {error ? (
             <div className="flex items-center gap-3 py-2">
               <Banner>{humanError(error)}</Banner>
-              <Button variant="ghost" onClick={() => void todayQuery.refetch()}>
+              <Button variant="ghost" onClick={retry}>
                 {t.today.retry}
               </Button>
             </div>
@@ -202,8 +209,11 @@ function TodayWorkspaceContent() {
             <>
               <section aria-label={t.today.tasksSection} data-region="today-tasks">
                 <TodaySectionHead title={t.today.tasksSection} count={openCount} />
+                {tasksQuery.incomplete && !tasksQuery.error ? (
+                  <p role="status" className="text-sm text-tertiary">{t.today.loadingMore}</p>
+                ) : null}
 
-                {overdueTasks.length > 0 ? (
+                {!tasksQuery.incomplete && overdueTasks.length > 0 ? (
                   <div
                     data-region="overdue-banner"
                     className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-due bg-[var(--amber-100)] px-4 py-2.5"

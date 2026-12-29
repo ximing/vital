@@ -4,16 +4,18 @@ import type { Report, ReportEmbeds, ReportReview, ReportType } from '@vital/dto'
 import { extractNotes, replaceNotes } from '@vital/dto';
 import { Service } from '@rabjs/react';
 import { client } from '@/api/client';
+import { draftKey, readDraft, settleDraft, writeDraft, type Draft } from '@/lib/edit-draft';
 import { t } from '@/copy';
 import { markOnboarding } from '@/features/onboarding/mark';
 import { humanError } from '@/lib/errors';
-import { AuthService } from '@/services/auth.service';
-import { QueryService } from '@/services/query.service';
+import { authService } from '@/services/auth.service';
+import { queryService } from '@/services/query.service';
 import { isDirty, isRevisionConflict, remoteEditorAction } from './model';
 import { reportKeys } from './queries';
 import { ReportUiService } from './report-ui.service';
 
 export type ReportSession = {
+  storageKey: string;
   id: string;
   draftMd: string;
   serverMd: string;
@@ -31,6 +33,7 @@ export type ReportSession = {
 
 function sessionFrom(report: Report, prev?: ReportSession | null): ReportSession {
   return {
+    storageKey: prev?.storageKey ?? '',
     id: report.id,
     draftMd: report.bodyMd,
     serverMd: report.bodyMd,
@@ -51,6 +54,10 @@ export function sessionDirty(s: ReportSession): boolean {
   return isDirty(s.draftMd, s.serverMd) || s.draftTitle.trim() !== s.serverTitle.trim();
 }
 
+function reportDraft(s: ReportSession): Draft {
+  return { body: s.draftMd, title: s.draftTitle, base: String(s.revision) };
+}
+
 const GENERATE_WAIT_MS = 60_000;
 const GENERATE_POLL_MS = 3_000;
 
@@ -60,12 +67,19 @@ export class ReportsPageService extends Service {
   routeId = '';
   private saveInFlight: Promise<Report> | null = null;
 
-  get auth(): AuthService {
-    return this.resolve(AuthService);
+  // Saves may outlive the page container. Auth and the query cache live at application scope.
+  get auth() {
+    return authService();
   }
 
-  get query(): QueryService {
-    return this.resolve(QueryService);
+  get query() {
+    return queryService();
+  }
+
+  private attached = false;
+
+  setAttached(attached: boolean): void {
+    this.attached = attached;
   }
 
   get reportsUi(): ReportUiService {
@@ -91,7 +105,42 @@ export class ReportsPageService extends Service {
 
   adoptReport(report: Report): void {
     if (this.session?.id === report.id) return;
-    this.session = sessionFrom(report, this.session);
+    const storageKey = draftKey(this.auth.user?.id, 'report', report.id);
+    const next = { ...sessionFrom(report, this.session), storageKey };
+    const draft = readDraft(storageKey);
+    if (draft) {
+      const recovered = { ...next, draftMd: draft.body, draftTitle: draft.title };
+      if (sessionDirty(recovered)) {
+        const conflict = draft.base !== String(report.revision);
+        this.session = { ...recovered, revision: conflict ? Number(draft.base) : next.revision, conflict, blockSave: conflict };
+        return;
+      }
+      settleDraft(storageKey, draft);
+    }
+    this.session = next;
+  }
+
+  edit(fn: (s: ReportSession) => ReportSession): void {
+    const prev = this.session;
+    if (!prev) return;
+    const next = fn(prev);
+    if (sessionDirty(next) || this.saveInFlight) {
+      if (next.storageKey && !writeDraft(next.storageKey, reportDraft(next))) {
+        next.saveError = t.reports.draftUnavailable;
+      }
+    } else {
+      settleDraft(prev.storageKey, reportDraft(prev));
+    }
+    this.session = next;
+  }
+
+  // Navigation also runs while an older revision is in flight. Drain the latest text afterwards.
+  async flush(id: string): Promise<void> {
+    if (this.saveInFlight) await this.saveInFlight;
+    const s = this.session;
+    if (!s || s.id !== id || s.filling || s.blockSave || s.conflict || !sessionDirty(s)) return;
+    if (s.storageKey !== draftKey(this.auth.user?.id, 'report', id) || !navigator.onLine) return;
+    await this.runSaveTracked();
   }
 
   patchLive(fn: (s: ReportSession) => ReportSession): void {
@@ -112,7 +161,9 @@ export class ReportsPageService extends Service {
     id: string,
     input: { revision: number; bodyMd?: string; title?: string },
   ): Promise<Report> {
+    const owner = this.auth.user?.id;
     const report = await client.patchReport(id, input);
+    if (owner !== this.auth.user?.id) return report;
     this.cacheReport(report);
     void this.query.invalidate(reportKeys.list(report.type));
     void this.query.invalidate(['reports', 'overview']);
@@ -157,21 +208,24 @@ export class ReportsPageService extends Service {
         ...(titleChanged ? { title: live.draftTitle.trim() } : {}),
       });
       const current = this.session;
-      if (current && current.id === live.id) {
-        this.commitSession({
+      settleDraft(live.storageKey, reportDraft(live));
+      if (current && current.id === live.id && current.storageKey === live.storageKey) {
+        const next: ReportSession = {
           ...current,
           revision: saved.revision,
-          serverMd:
-            bodyChanged && !isDirty(current.draftMd, live.draftMd)
-              ? live.draftMd
-              : current.serverMd,
+          serverMd: bodyChanged ? live.draftMd : current.serverMd,
           serverTitle: titleChanged ? live.draftTitle.trim() : current.serverTitle,
           saveState: 'saved',
-        });
+        };
+        if (sessionDirty(next)) {
+          settleDraft(current.storageKey, reportDraft(current), reportDraft(next));
+        }
+        this.commitSession(next);
+        if (this.attached && this.routeId === live.id) this.reportsUi.mergeEmbeds(saved.embeds);
       }
-      this.reportsUi.mergeEmbeds(saved.embeds);
       return saved;
     } catch (err) {
+      if (this.session?.id !== live.id) throw err;
       if (isRevisionConflict(err)) {
         this.patchLive((s) => ({
           ...s,
@@ -246,10 +300,11 @@ export class ReportsPageService extends Service {
       }
       const started = Date.now();
       while (true) {
-        if (this.routeId !== reportId) {
+        if (!this.attached || this.routeId !== reportId) {
           return;
         }
         const remote = await this.loadReport(reportId);
+        if (!this.attached || this.routeId !== reportId) return;
         if (extractNotes(remote.bodyMd, 'daily') !== baseline) {
           this.commitSession({ ...sessionFrom(remote, this.session), filling: false });
           this.reportsUi.setEmbeds(remote.embeds);
@@ -271,7 +326,10 @@ export class ReportsPageService extends Service {
   async reloadRemote(): Promise<void> {
     if (this.routeId === '') return;
     try {
+      const previous = this.session;
       const remote = await this.loadReport(this.routeId);
+      if (this.session !== previous || remote.id !== this.routeId) return;
+      if (previous) settleDraft(previous.storageKey, reportDraft(previous));
       this.commitSession(sessionFrom(remote, this.session));
       this.reportsUi.setEmbeds(remote.embeds);
     } catch (err) {

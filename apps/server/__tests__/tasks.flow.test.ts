@@ -164,6 +164,11 @@ describe('tasks', () => {
     expect(upcomingIds).toContain(early.json().id);
     expect(upcomingIds).toContain(tomorrow.json().id);
     expect(upcomingIds).not.toContain(overdue.json().id);
+    const future = await injectJson(app, {
+      method: 'GET', url: '/api/v1/tasks?listId=smart:upcoming&scope=afterToday', token: alice.token,
+    });
+    expect(future.statusCode).toBe(200);
+    expect(future.json().items.map((item: { id: string }) => item.id)).toEqual([tomorrow.json().id]);
   });
 
   it('uncomplete undated non-recurring restores due_at null', async () => {
@@ -195,6 +200,11 @@ describe('tasks', () => {
       (item) => item.id === created.json().id,
     );
     expect(listedTask?.completionId).toBe(done.json().undo.completionId);
+    const completedToday = await injectJson(app, {
+      method: 'GET', url: '/api/v1/tasks?listId=smart:done&scope=completedToday', token: alice.token,
+    });
+    expect(completedToday.statusCode).toBe(200);
+    expect(completedToday.json().items[0]?.id).toBe(created.json().id);
     const undone = await injectJson(app, {
       method: 'POST',
       url: `/api/v1/tasks/${created.json().id}/uncomplete`,

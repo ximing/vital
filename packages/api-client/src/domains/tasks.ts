@@ -24,6 +24,7 @@ export function bindTasks(
   return {
     listTasks: (query) => {
       const q: Record<string, string | number | boolean | undefined> = { listId: query.listId };
+      if (query.scope !== undefined) q.scope = query.scope;
       if (query.cursor !== undefined) q.cursor = query.cursor;
       if (query.limit !== undefined) q.limit = query.limit;
       return http.request('/api/v1/tasks', { query: q });

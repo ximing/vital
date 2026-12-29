@@ -235,7 +235,7 @@ export interface VitalClient {
   reorderLists(input: ReorderListsInput): Promise<ListCollection>;
   patchList(id: string, input: PatchListInput): Promise<List>;
   deleteList(id: string): Promise<void>;
-  listTasks(query: { listId: string; cursor?: string; limit?: number }): Promise<TaskCollection>;
+  listTasks(query: { listId: string; cursor?: string; limit?: number; scope?: 'afterToday' | 'completedToday' }): Promise<TaskCollection>;
   taskCounts(): Promise<TaskCounts>;
   createTask(input: CreateTaskInput): Promise<Task>;
   createTaskFromText(input: CreateTaskFromTextInput): Promise<Task>;

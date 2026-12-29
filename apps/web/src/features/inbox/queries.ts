@@ -24,14 +24,19 @@ import { inboxKeys } from './query-keys';
 
 export { inboxKeys } from './query-keys';
 
-async function fetchAllInbox(): Promise<InboxItem[]> {
-  return fetchAllPages((cursor) => client.listInbox({ cursor, limit: 100 }));
-}
-
 export function useInboxListQuery() {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: inboxKeys.list,
-    queryFn: fetchAllInbox,
+    queryFn: async ({ signal }): Promise<InboxItem[]> => {
+      const initial = qc.getQueryData<InboxItem[]>(inboxKeys.list);
+      return fetchAllPages((cursor) => client.listInbox({ cursor, limit: 100 }), {
+        signal,
+        onFirst: (items) => {
+          if (!initial && !qc.getQueryData(inboxKeys.list)) qc.setQueryData(inboxKeys.list, items);
+        },
+      });
+    },
   });
 }
 
@@ -39,7 +44,10 @@ export function useInboxExtractJobsQuery(page: number) {
   return useQuery({
     queryKey: inboxKeys.extractJobs(page),
     queryFn: () => client.listInboxExtractJobs({ page, limit: EXTRACT_JOB_PAGE_SIZE }),
-    refetchInterval: () => (document.visibilityState === 'visible' ? 5_000 : false),
+    refetchInterval: (query) => {
+      if (document.visibilityState !== 'visible') return false;
+      return query.state.data?.activeCount === 0 ? 60_000 : 5_000;
+    },
     refetchIntervalInBackground: false,
   });
 }

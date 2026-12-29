@@ -134,6 +134,7 @@ List tasks in a list. `listId` may be a UUID or `smart:today` / `smart:inbox` / 
 Query (`listTasksQuerySchema`):
 
 - `listId`: uuid | "smart:inbox" | "smart:today" | "smart:upcoming" | "smart:someday" | "smart:done"
+- `scope`: "afterToday" | "completedToday" (optional)
 - `cursor`: string 1–… (optional)
 - `limit`: number int min 1 max 100
 

@@ -138,6 +138,22 @@ describe('applySyncChanges', () => {
     expect(invalidate).toHaveBeenCalled();
   });
 
+  it('does not let an older list load restore rows archived by a push', async () => {
+    const qc = new QueryClient();
+    const item = inbox({ id: 'i1' });
+    let finish!: (items: InboxItem[]) => void;
+    const pending = qc.fetchQuery({
+      queryKey: inboxKeys.list,
+      queryFn: () => new Promise<InboxItem[]>((resolve) => { finish = resolve; }),
+    }).catch(() => undefined);
+    qc.setQueryData(inboxKeys.list, [item]);
+    applySyncChanges(qc, changes({ inbox: [{ ...item, status: 'archived' }] }));
+    finish([item]);
+    await pending;
+    expect(qc.getQueryData(inboxKeys.list)).toEqual([]);
+    expect(qc.getQueryState(inboxKeys.list)?.isInvalidated).toBe(true);
+  });
+
   it('removes deleted inbox items from the list and item cache', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const item = inbox({ id: 'i1' });

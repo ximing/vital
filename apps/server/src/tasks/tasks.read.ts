@@ -150,7 +150,18 @@ export async function todayTaskCounts(userId: string, timezone: string, now: Dat
 
 export async function listTasks(userId: string, query: ListTasksQuery, now = new Date()): Promise<TaskCollection> {
   const user = await getUserEntity(userId);
-  const where = await smartFilter(userId, query.listId, user.timezone, now);
+  let where = await smartFilter(userId, query.listId, user.timezone, now);
+  if (query.scope === 'afterToday' && query.listId === 'smart:upcoming') {
+    // Match upcomingExcludingToday: due date wins over start date.
+    const { start, end } = localDayUtcRange(user.timezone, now, 1, 8);
+    where = and(openCond(userId), or(
+      and(gte(tasks.dueAt, start), lt(tasks.dueAt, end)),
+      and(isNull(tasks.dueAt), gte(tasks.startAt, start), lt(tasks.startAt, end)),
+    )) as SQL;
+  } else if (query.scope === 'completedToday' && query.listId === 'smart:done') {
+    const { start, end } = localDayUtcRange(user.timezone, now, 0, 1);
+    where = and(where, gte(tasks.completedAt, start), lt(tasks.completedAt, end)) as SQL;
+  }
   const limit = query.limit;
   const order =
     query.listId === 'smart:done'
