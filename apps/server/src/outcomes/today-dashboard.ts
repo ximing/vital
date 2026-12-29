@@ -8,7 +8,7 @@ import { habits, inboxItems, outcomes, reports } from '../db/schema.js';
 import { upcomingDay } from '../days/days.service.js';
 import { expireStaleHabitInstances } from '../habits/habits.service.js';
 import { linkedHabitFacts, loadHabitHeadlineFacts } from '../habits/progress.js';
-import { listTasks } from '../tasks/tasks.service.js';
+import { listTasks, todayTaskCounts } from '../tasks/tasks.read.js';
 import { showsOnTodayBoard } from './board.js';
 import { computeNow } from './now-engine.js';
 import { asSignal, loadMaterialCounts, toOutcomeDto } from './outcome-dto.js';
@@ -86,8 +86,9 @@ export async function getTodayDashboard(userId: string, timezone: string): Promi
   });
 
   await expireStaleHabitInstances(userId, timezone, now);
-  const [todayTasks, pulse, habitWindowRows, layout] = await Promise.all([
-    listTasks(userId, { listId: 'smart:today', limit: 100 }).then((r) => r.items),
+  const [page, totals, pulse, habitWindowRows, layout] = await Promise.all([
+    listTasks(userId, { listId: 'smart:today', limit: 100 }, now),
+    todayTaskCounts(userId, timezone, now),
     todayPulse(userId, timezone),
     getDb()
       .select({ start: habits.windowStart, end: habits.windowEnd })
@@ -101,7 +102,7 @@ export async function getTodayDashboard(userId: string, timezone: string): Promi
   const nowCard = computeNow({
     now,
     timezone,
-    tasks: todayTasks
+    tasks: page.items
       .filter((task) => task.habitId === null)
       .map((task) => ({
         id: task.id,
@@ -135,7 +136,9 @@ export async function getTodayDashboard(userId: string, timezone: string): Promi
       if (!showsOnTodayBoard({ createdBy: row.createdBy, realOpen, linkedHabits })) return [];
       return [toOutcomeDto(row, stats.get(row.id))];
     }),
-    tasks: todayTasks,
+    tasks: page.items,
+    nextCursor: page.nextCursor,
+    ...totals,
     pulse,
     now: nowCard,
     layout,

@@ -127,9 +127,30 @@ async function smartFilter(userId: string, listId: string, tz: string, now = new
   }
 }
 
-export async function listTasks(userId: string, query: ListTasksQuery): Promise<TaskCollection> {
+/** Use the same local-day bounds as the page, without transferring completed rows to cards. */
+export async function todayTaskCounts(userId: string, timezone: string, now: Date) {
+  const open = await smartFilter(userId, 'smart:today', timezone, now);
+  const { start, end } = localDayUtcRange(timezone, now, 0, 1);
+  const done = and(
+    eq(tasks.userId, userId),
+    isNull(tasks.deletedAt),
+    eq(tasks.status, 'done'),
+    gte(tasks.completedAt, start),
+    lt(tasks.completedAt, end),
+  );
+  const [totals] = await getDb()
+    .select({
+      taskTotal: sql<number>`count(*) filter (where ${tasks.status} <> 'done')::int`,
+      doneTodayCount: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
+    })
+    .from(tasks)
+    .where(and(isNull(tasks.habitId), or(open, done)));
+  return totals ?? { taskTotal: 0, doneTodayCount: 0 };
+}
+
+export async function listTasks(userId: string, query: ListTasksQuery, now = new Date()): Promise<TaskCollection> {
   const user = await getUserEntity(userId);
-  const where = await smartFilter(userId, query.listId, user.timezone);
+  const where = await smartFilter(userId, query.listId, user.timezone, now);
   const limit = query.limit;
   const order =
     query.listId === 'smart:done'

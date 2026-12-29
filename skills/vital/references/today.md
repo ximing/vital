@@ -46,6 +46,11 @@ export interface TodayNow {
 export interface TodayDashboard {
   outcomes: Outcome[];
   tasks: Task[];
+  /** Continue via /tasks?listId=smart:today. Older servers only send the first page. */
+  nextCursor?: string | null;
+  /** Non-habit counts across all pages, including device calendar tasks. */
+  taskTotal?: number;
+  doneTodayCount?: number;
   pulse: TodayPulse;
   now: TodayNow;
   /** Agent composition. Null until a layout run has stored modules. */

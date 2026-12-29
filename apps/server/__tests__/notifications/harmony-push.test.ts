@@ -37,8 +37,8 @@ describe('HarmonyOS reminders', () => {
   it('tries another Huawei project only after the store project rejects the token', () => {
     expect(harmonyAccountOrder('/store.json', '/test.json, /store.json')).toEqual(['/store.json', '/test.json']);
     expect(harmonyAccountOrder(undefined, '/test.json')).toEqual([]);
-    expect(harmonyResult(200, { code: '80300007' }).invalidToken).toBe(true);
-    expect(harmonyResult(503, { code: '500' }).invalidToken).toBe(false);
+    expect(harmonyResult(200, { code: '80300007' })).toMatchObject({ ok: false, invalidToken: true });
+    expect(harmonyResult(503, { code: '500' })).toMatchObject({ ok: false, invalidToken: false });
   });
 
   it('rejects mismatched credentials before attempting to sign or send', async () => {
