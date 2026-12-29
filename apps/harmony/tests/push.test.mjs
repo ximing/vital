@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PushBinding } from '../entry/src/main/ets/core/PushBinding.ts'
+import { notificationsPreferred, PushBinding } from '../entry/src/main/ets/core/PushBinding.ts'
+
+test('push stays on until this device explicitly turns it off', () => {
+  assert.equal(notificationsPreferred(false, ''), true)
+  assert.equal(notificationsPreferred(true, 'yes'), true)
+  assert.equal(notificationsPreferred(true, 'no'), false)
+  assert.equal(notificationsPreferred(true, ''), false)
+})
 
 function harness(changes = {}) {
   const state = { user: 'a', enabled: true, id: '', permission: true }

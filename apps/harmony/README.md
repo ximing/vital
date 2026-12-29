@@ -80,11 +80,20 @@ bash scripts/sign-release.sh --verify
 
 ## 后端与设备能力
 
-- [API 入口](entry/src/main/ets/core/Api.ets)默认连接 `https://vital.aimo.plus/api/v1`。前台同步通过 WebSocket 和增量请求刷新，退出时清理本机会话。图片用系统选择器和分片上传，预签名 URL 不带 Vital 授权头。
+- [API 入口](entry/src/main/ets/core/Api.ets)默认连接 `https://vital.aimo.plus/api/v1`。前台同步在 WebSocket 收到 `ready` 后每 120 秒兜底拉取，连接未就绪或增量请求失败时每 15 秒重试。前台恢复、重连、数据失效和账号时区跨日时补拉，退后台停止。连接保活交给 [Network Kit](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-websocket/)。图片用系统选择器和分片上传，预签名 URL 不带 Vital 授权头。
 - 既有任务编辑约 650 毫秒后自动保存。离开和切后台时会尝试提交剩余修改。新建任务须明确提交。新版 [PATCH 接口](../server/src/tasks/tasks.write.ts)接受可选的 `expectedUpdatedAt`，冲突返回 HTTP 409 和 `TASK_VERSION_CONFLICT`。先更新服务端才能获得多端冲突保护。旧客户端仍可以不传版本。
 - 「我的 → 账号与设备 → 导入日历文件」只处理本人选取并确认的 UTF-8 文件，最大 1 MB。预览未来八天内最多 200 条单次日程，跳过重复规则和例外。同一批次再次导入会更新或去重。安装和批次各自隔离，导入无需开通系统日历读取权限。
-- 日历同步默认关闭。开启后每 30 秒检查未来八天的标题和时间，镜像为待办。关闭后保留现有任务。新协议要求 `source=harmony` 携带 `installationId`，以设备安装为单位识别缺失事件。发布前核对 [READ_WHOLE_CALENDAR 的授权范围](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)。天气支持输入城市，用户主动选择定位后才申请大致位置权限，经纬度按 0.1 度取整后查询 Open-Meteo。
-- 鸿蒙与安卓推送独立注册。更新 DTO、执行数据库迁移 `0068_harmony_push.sql`，再更新 API 和 worker。按[部署说明](../../docs/deploy.md#鸿蒙原生推送)配置 `HARMONY_PUSH_ACCOUNT_FILE` 和 `HARMONY_PUSH_PROJECT_ID`。首次启用请求系统授权，回前台检查通知权限，令牌变更时换绑。关闭开关或主动退出时注销当前用户的登记。服务端未开通时会明确返回不可用。通知点击遵循[华为 Push Kit 的应用内跳转规则](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/push-send-alert/)，客户端只解析今天、任务和日子三种 Vital 链接。
+- 日历同步默认关闭。API 20 保留文件导入，API 21 起授权后在前台每 30 秒检查未来八天。重复日程按实例时间导入。鸿蒙跨午夜日程只要与窗口相交就能创建或更新，恰在窗口起点结束的日程除外。按缺失记录清理时只检查原开始时间在窗口内的任务。超过 200 项、标识冲突、读取失败或权限中断都会放弃本轮提交，防止服务端按缺失条目删除原有任务。关闭后保留现有任务。新协议要求 `source=harmony` 携带 `installationId`，以设备安装为单位识别缺失事件。发布前核对 [READ_WHOLE_CALENDAR 的授权范围](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/restricted-permissions/)。天气支持输入城市，用户主动选择定位后才申请大致位置权限，经纬度按 0.1 度取整后查询 Open-Meteo。
+- 鸿蒙与安卓推送独立注册。更新 DTO、执行数据库迁移 `0068_harmony_push.sql`，再更新 API 和 worker。按[部署说明](../../docs/deploy.md#鸿蒙原生推送)配置 `HARMONY_PUSH_ACCOUNT_FILE` 和 `HARMONY_PUSH_PROJECT_ID`。商店包和 `plus.aimo.vitalos.test` 分属两个华为项目，测试包用 `scripts/device-hap.mjs` 写入自己的 Client ID 并用带推送服务的调试 Profile 签名。源码包名保持 `plus.aimo.vitalos`。首次启用请求系统授权，回前台检查通知权限，令牌变更时换绑。关闭开关或主动退出时注销当前用户的登记。服务端未开通时会明确返回不可用。通知点击遵循[华为 Push Kit 的应用内跳转规则](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/push-send-alert/)，客户端只解析今天、任务和日子三种 Vital 链接。
+
+### 本地状态与性能回归
+
+- 任务编辑、复盘编辑和采集输入按账号、来源标签页与内容分别保存到应用沙箱。停止输入约 300 毫秒后异步写入，切后台和系统保存状态时立即保存尚未落盘的最新版本。复盘草稿按原始版本复用编码结果，全文输入停顿约 180 毫秒再核对来源，进入预览时才拆分正文。重新进入相应页面时可选择恢复或丢弃。远端版本变化时先确认冲突，新建任务和采集需手动提交。主动退出会清理该账号的草稿。跨设备接续不包含草稿正文。
+- 标签页与详情栈继续保留。不可见页面暂停处理列表变化，重新显示时读取最新版本。今天页和看板单列超过 8 条后使用有界懒加载列表，待办列表和收集箱滚动到底按需取下一页，仍可手动加载。翻页和同步按任务 ID 与更新时间合并。普通刷新保留尾页，跨日、游标失效或下拉刷新时重新分页。
+- `/today` 返回首批任务、`nextCursor`、`taskTotal` 和 `doneTodayCount`。后续页使用 `/tasks?listId=smart:today&limit=100` 加游标。两项汇总都按用户当地日期计算，排除习惯实例，计入日历镜像。旧服务端可通过任务列表补取游标，准确的跨页总数和跨午夜修复需要更新 DTO 和 API。
+- 桌面卡片按登录会话隔离快照。主应用和扩展在[独占文件锁](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-file-fs/)下核对共享请求版本，锁外请求网络。部分数据获取失败时可沿用同一会话、时区和日期的上次成功值。连续点击先提交不同任务，服务端确认后才显示完成，最后合并刷新。退出、切换账号和延迟返回的刷新都要核对归属。保留系统周期更新，主界面切后台时不再发起卡片请求。
+- 隐私同意后通过 [HiAppEvent](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-hiviewdfx-hiappevent/) 订阅崩溃、冻屏、启动、滑动丢帧和主线程卡顿。用 HiLog 过滤 `Vital` 和 `[Health]`，仅记录收到的事件名和条数，无新增外部上报。
+- [回归用例](tests/harmony-resilience.test.mjs) 使用模拟平台接口。发版前用真机验证跨进程退出与换号、跨日日历、断网恢复、草稿冲突、分屏切换、嵌套滚动、照片方向和重复朗读。用 Profiler 比较首屏、长帧、内存峰值、空请求和功耗。
 
 ## 验证
 
@@ -126,12 +135,13 @@ pnpm --filter '@vital/server^...' build
 bash apps/harmony/scripts/test-server.sh
 ```
 
-脚本在空白临时目录初始化仅监听 Unix 套接字的 PostgreSQL，执行迁移，再用鸿蒙会话及业务代码向真实 Fastify 应用发起 67 次进程内请求，退出时清理临时数据库。覆盖注册、刷新、任务局部更新与冲突、时间调整、完成与撤销、跨设备日历隔离、采集转待办、复盘引用与冲突、习惯打卡、日子、线程里程碑与资料、记忆、同步、推送注册、重复解绑、重新登记和退出。自动化测试不向真实用户投递。
+脚本在空白临时目录初始化仅监听 Unix 套接字的 PostgreSQL，执行迁移，再用鸿蒙会话及业务代码向真实 Fastify 应用发起 79 次进程内请求，退出时清理临时数据库。覆盖注册、刷新、任务局部更新与冲突、时间调整、完成与撤销、跨设备日历隔离、同键跨午夜改期、今天页 99/100/101 项总数与翻页、采集转待办、复盘引用与冲突、习惯打卡、日子、线程里程碑与资料、记忆、同步、推送注册、重复解绑、重新登记和退出。自动化测试不向真实用户投递。
 
 ### 本次验收记录
 
 - Debug 和 Release 构建、HAP 清单、字节码、主入口、权限、通知跳转与手机/平板声明均通过检查。
-- 本轮鸿蒙客户端 170 项测试通过，含 9 项设计规范校验和 4 项预览隔离测试。临时 PostgreSQL 和 Fastify 通过了 67 次进程内请求。此前基线中共享 DTO 120 项、安卓客户端 157 项、服务端 1,184 项测试通过。服务端已有 1 条假期建议用例标记为跳过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
+- 本次性能和稳定性修复后，鸿蒙客户端 266 项测试、共享 DTO 121 项测试、鸿蒙推送 5 项单元测试及临时 PostgreSQL 和 Fastify 的 79 次进程内请求通过。服务端与 DTO 类型检查通过。DevEco 360 和 840 vp 预览分别复核收集箱并发翻页、今天页第 101 项和十万字周报的编辑与预览切换。
+- 前次鸿蒙客户端 170 项测试通过，含 9 项设计规范校验和 4 项预览隔离测试。临时 PostgreSQL 和 Fastify 通过了 67 次进程内请求。此前基线中共享 DTO 120 项、安卓客户端 157 项、服务端 1,184 项测试通过。服务端已有 1 条假期建议用例标记为跳过。布局测试逐一覆盖 280 至 2048 vp。服务端和安卓端类型检查通过。
 - DevEco 原生预览检查了隐私与支持、登录、今天、任务、日程、阅读、复盘、习惯和账号页。连续调整宽度后保留了未保存标题和任务选择。延迟保存场景显示第二次输入和 v3，冲突场景保留本机输入并显示两个解决选项。
 - 改版前的 [MatePad 真机验收](PARITY.md#平板真机验证)覆盖登录、任务、精力、Markdown 收集转待办、合成日历文件导入、推送登记、单条实发收件与点击任务跳转。
 - 物理折叠和旋转、系统日历真实授权与读取、扫码、相册与上传、通知权限拒绝后恢复、角标和应用市场更新仍需分别验收。外部模型、天气和 Inwit 需要具备相应服务的账号。

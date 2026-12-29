@@ -6,20 +6,20 @@ class NavigationGuard {
 
   private flushers: Map<string, Flush> = new Map()
 
-  set(route: string, id: string, check: LeaveCheck, flush?: Flush): void {
-    const key = route + ':' + id
+  set(route: string, id: string, check: LeaveCheck, flush?: Flush, page: number = 0): void {
+    const key = page + ':' + route + ':' + id
     this.checks.set(key, check)
     if (flush) this.flushers.set(key, flush)
     else this.flushers.delete(key)
   }
 
-  clear(route: string, id: string): void {
-    this.checks.delete(route + ':' + id)
-    this.flushers.delete(route + ':' + id)
+  clear(route: string, id: string, page: number = 0): void {
+    this.checks.delete(page + ':' + route + ':' + id)
+    this.flushers.delete(page + ':' + route + ':' + id)
   }
 
-  async allow(route: string, id: string): Promise<boolean> {
-    const check = this.checks.get(route + ':' + id)
+  async allow(route: string, id: string, page: number = 0): Promise<boolean> {
+    const check = this.checks.get(page + ':' + route + ':' + id)
     return check ? check() : true
   }
 

@@ -1,3 +1,4 @@
+import { DraftFile } from '../../core/Drafts'
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius, VShadow } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment } from '../../design/Controls'
@@ -19,6 +20,9 @@ import { Review } from './Review'
 
 @Component
 export struct ReportEditor {
+  @Prop pageKey: number = 0
+  @Prop draftTab: string = ''
+  @Prop @Watch('onPaneActive') paneActive: boolean = true
   @Prop @Watch('onReportChange') reportId: string
   @Prop @Watch('refresh') revision: number
   @Prop paneWidth: number
@@ -36,6 +40,8 @@ export struct ReportEditor {
   @State private origin: string = ''
   @State private originError: boolean = false
   @State private checkingOrigin: boolean = false
+  @State private originPending: boolean = false
+  private originTimer: number = -1
   @State private previewParts: ReportPreviewPart[] = []
   @State private weeklyInsight: string = ''
   @State private weeklyGoals: string = ''
@@ -73,20 +79,64 @@ export struct ReportEditor {
   private mounted: boolean = false
   private writing: Promise<boolean> | null = null
 
+  private draft: DraftFile = new DraftFile()
+  private recoveredBase: Obj | null = null
+  private draftBase: Obj = {}
+
+  private stageDraft(): void {
+    if (!this.mounted || !str(this.report, 'id')) return
+    const base = this.recoveredBase ?? this.report
+    if (base.id !== this.draftBase.id || base.revision !== this.draftBase.revision) {
+      this.draftBase = {
+        id: str(base, 'id'), type: str(base, 'type'), revision: num(base, 'revision'),
+        title: str(base, 'title'), bodyMd: str(base, 'bodyMd')
+      }
+    }
+    this.draft.edit((): Obj | null => {
+      if (!this.dirty() && !this.saving && !this.conflict) return null
+      return { title: this.title, body: this.body }
+    }, this.draftBase)
+  }
+
+  private resumePoll: (() => void) | null = null
+
+  private onPaneActive(): void {
+    if (this.paneActive && this.resumePoll) this.resumePoll()
+    if (!this.paneActive || !this.mounted || !str(this.report, 'id')) return
+    this.draft.offer(this.getUIContext(), (data: Obj) => {
+      const base = obj(data, 'base')
+      if (str(base, 'id') !== this.reportId || typeof data.title !== 'string' || typeof data.body !== 'string') return
+      this.title = str(data, 'title')
+      this.body = str(data, 'body')
+      this.notesBase = this.body
+      this.notes = notesOf(this.body, str(this.report, 'type'))
+      this.updateOrigin()
+      if (this.dirty() && num(base, 'revision') !== num(this.report, 'revision')) {
+        this.recoveredBase = base
+        this.conflict = true
+      }
+      this.changed()
+    })
+  }
+
   aboutToAppear(): void {
     this.mounted = true
     this.activeReportId = this.reportId
-    guard.set('report', this.activeReportId, () => this.canLeave(), async () => { await this.flush() })
+    this.draft.open(this.draftTab, 'report', this.reportId)
+    this.recoveredBase = null
+    guard.set('report', this.activeReportId, () => this.canLeave(), async () => { await this.flush() }, this.pageKey)
     this.refresh()
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.originTimer)
+    this.draft.close()
     this.mounted = false
     if (this.uploading) this.cancelUpload()
     this.stopPolling()
     this.originRequest++
     this.sequence++
-    guard.clear('report', this.activeReportId || this.reportId)
+    guard.clear('report', this.activeReportId || this.reportId, this.pageKey)
     clearTimeout(this.autosave)
     clearTimeout(this.selectionTimer)
     this.selectionTimer = -1
@@ -94,13 +144,18 @@ export struct ReportEditor {
 
   private onReportChange(): void {
     if (this.reportId === this.activeReportId) return
+    clearTimeout(this.originTimer)
+    this.originPending = false
+    this.draftBase = {}
     if (this.uploading) this.cancelUpload()
     this.stopPolling()
     clearTimeout(this.autosave)
     clearTimeout(this.selectionTimer)
     this.selectionTimer = -1
-    if (this.activeReportId) guard.clear('report', this.activeReportId)
+    if (this.activeReportId) guard.clear('report', this.activeReportId, this.pageKey)
     this.activeReportId = this.reportId
+    this.draft.open(this.draftTab, 'report', this.reportId)
+    this.recoveredBase = null
     this.originRequest++
     this.sequence++
     this.pendingRefresh = false
@@ -128,12 +183,13 @@ export struct ReportEditor {
     this.action = ''
     this.ocrBusy = false
     if (this.mounted) {
-      guard.set('report', this.activeReportId, () => this.canLeave(), async () => { await this.flush() })
+      guard.set('report', this.activeReportId, () => this.canLeave(), async () => { await this.flush() }, this.pageKey)
       this.refresh()
     }
   }
 
   private stopPolling(): void {
+    this.resumePoll = null
     if (this.pollTimer !== -1) {
       clearTimeout(this.pollTimer)
       this.pollTimer = -1
@@ -151,8 +207,13 @@ export struct ReportEditor {
       this.pollCancel = () => resolve(false)
       this.pollTimer = setTimeout(() => {
         this.pollTimer = -1
-        this.pollCancel = null
-        resolve(true)
+        const resume = (): void => {
+          this.resumePoll = null
+          this.pollCancel = null
+          resolve(true)
+        }
+        if (this.paneActive) resume()
+        else this.resumePoll = resume
       }, ms)
     })
   }
@@ -203,15 +264,19 @@ export struct ReportEditor {
   }
 
   private updateOrigin(): void {
+    clearTimeout(this.originTimer)
+    if (this.originPending) this.notes = notesOf(this.body, str(this.report, 'type'))
+    this.originPending = false
     const weekly = str(this.report, 'type') === 'weekly'
     this.weeklyInsight = weekly ? weeklyExcerpt(this.body, '洞察') : ''
     this.weeklyGoals = weekly ? weeklyExcerpt(this.body, '按目标') : ''
     this.origin = this.daily() ? dailyOrigin(this.notes, this.generatedNotes) :
       weekly && this.weeklyInsight ? 'weekly' : ''
-    this.previewParts = this.body.trim() ? reportPreviewParts(this.body, this.origin) : []
+    if (this.mode === 2) this.previewParts = this.body.trim() ? reportPreviewParts(this.body, this.origin) : []
   }
 
   private async confirmGeneration(): Promise<boolean> {
+    if (this.originPending) this.updateOrigin()
     try {
       const answer = await this.getUIContext().getPromptAction().showDialog({
         title: '用 AI 生成记录？',
@@ -227,6 +292,8 @@ export struct ReportEditor {
 
   private adopt(report: Obj): void {
     const priorId = str(this.report, 'id')
+    if (priorId) this.draft.discard()
+    this.recoveredBase = null
     const priorNotes = this.notes
     const replaced = this.body !== str(report, 'bodyMd')
     if (replaced) this.cancelInsert()
@@ -245,6 +312,7 @@ export struct ReportEditor {
     this.conflict = false
     this.saveError = ''
     this.error = ''
+    if (!priorId) this.onPaneActive()
   }
 
   private async refresh(): Promise<void> {
@@ -283,6 +351,7 @@ export struct ReportEditor {
   }
 
   private changed(): void {
+    this.stageDraft()
     clearTimeout(this.autosave)
     this.savedAt = ''
     this.saveError = ''
@@ -327,6 +396,8 @@ export struct ReportEditor {
       return false
     } finally {
       this.saving = false
+      if (!this.dirty() && !this.conflict) this.draft.discard()
+      else this.stageDraft()
       if (this.pendingRefresh && this.mounted && !this.conflict && !this.action) {
         this.pendingRefresh = false
         this.head = null
@@ -336,6 +407,7 @@ export struct ReportEditor {
   }
 
   private async flush(): Promise<boolean> {
+    this.draft.flush()
     clearTimeout(this.autosave)
     if (this.writing) return this.writing
     if (!this.dirty()) return true
@@ -429,7 +501,9 @@ export struct ReportEditor {
       }
     }
     if (await this.flush()) return true
-    return this.confirmDiscard('当前复盘尚未保存。你可以返回编辑器，复制草稿后再离开。')
+    const discard = await this.confirmDiscard('当前复盘尚未保存。你可以返回编辑器，复制草稿后再离开。')
+    if (discard) this.draft.discard()
+    return discard
   }
 
   private async copyText(text: string): Promise<void> {
@@ -443,6 +517,7 @@ export struct ReportEditor {
   }
 
   private copyDraft(): void {
+    if (this.originPending) this.updateOrigin()
     this.copyText(this.title + '\n\n' + reportClipboard(this.body, this.origin))
   }
 
@@ -462,7 +537,7 @@ export struct ReportEditor {
     try {
       const remote = await api.get(this.path())
       if (!this.mounted) return
-      const choice = mergeReportDraft(this.report, remote, this.title, this.body)
+      const choice = mergeReportDraft(this.recoveredBase ?? this.report, remote, this.title, this.body)
       const patch = reportPatch(remote, choice.title, choice.body)
       if (patch) {
         const overlap = choice.overwrites.length > 0
@@ -618,6 +693,8 @@ export struct ReportEditor {
     if (next === 0 || next === 1) this.lastEditMode = next
     if (next === 2) this.getUIContext().getFocusController().clearFocus()
     this.mode = next
+    if (this.originPending || next === 2) this.updateOrigin()
+    if (next !== 2) this.previewParts = []
     this.notesBase = this.body
     this.selectionStart = this.selectionEnd = this.textValue().length
   }
@@ -644,11 +721,15 @@ export struct ReportEditor {
     if (this.mode === 0) {
       this.notes = value
       this.body = writeNotes(this.notesBase, str(this.report, 'type'), value)
+      if (this.daily()) this.updateOrigin()
     } else {
       this.body = value
-      this.notes = notesOf(value, str(this.report, 'type'))
+      // Do not split a large Markdown document on every keystroke. Block
+      // native copy until attribution is current, including the first edit.
+      this.originPending = true
+      clearTimeout(this.originTimer)
+      this.originTimer = setTimeout(() => this.updateOrigin(), 180)
     }
-    this.updateOrigin()
     this.changed()
   }
 
@@ -996,7 +1077,7 @@ export struct ReportEditor {
           .constraintSize({ minHeight: this.paneWidth > 600 ? 420 : 330 })
           .fontSize(VType.body).lineHeight('25fp').placeholderColor($r('app.color.subtle'))
           .padding({ top: VSpace.sm, bottom: VSpace.sm, left: 0, right: 0 }).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
-          .copyOption(this.origin || this.checkingOrigin ? CopyOptions.None : CopyOptions.LocalDevice)
+          .copyOption(this.originPending || this.origin || this.checkingOrigin ? CopyOptions.None : CopyOptions.LocalDevice)
           .maxLength(500000).onChange((v: string) => this.onText(v))
           .onTextSelectionChange((a: number, b: number) => this.onSelection(a, b))
       }

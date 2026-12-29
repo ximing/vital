@@ -1,3 +1,8 @@
+// A missing preference stays on. An explicit "no", or the legacy empty value, stays off.
+export function notificationsPreferred(hasValue: boolean, stored: string): boolean {
+  return !hasValue || stored === 'yes'
+}
+
 // The OS owns its token. Persist only the account preference and the API's opaque
 // registration ID. Serialize logout, foreground checks and provider rotations.
 export interface PushPort {

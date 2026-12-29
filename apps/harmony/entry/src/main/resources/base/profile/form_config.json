@@ -14,7 +14,6 @@
       "isDynamic": true,
       "isDefault": true,
       "updateEnabled": true,
-      "scheduledUpdateTime": "00:05",
       "updateDuration": 1,
       "defaultDimension": "2*4",
       "supportDimensions": [
@@ -37,7 +36,6 @@
       "isDynamic": true,
       "isDefault": false,
       "updateEnabled": true,
-      "scheduledUpdateTime": "00:05",
       "updateDuration": 1,
       "defaultDimension": "2*4",
       "supportDimensions": [
@@ -60,7 +58,6 @@
       "isDynamic": true,
       "isDefault": false,
       "updateEnabled": true,
-      "scheduledUpdateTime": "00:05",
       "updateDuration": 1,
       "defaultDimension": "2*2",
       "supportDimensions": [

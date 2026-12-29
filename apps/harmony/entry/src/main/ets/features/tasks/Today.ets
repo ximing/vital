@@ -40,6 +40,7 @@ async function weatherData(url: string): Promise<Obj> {
 
 @Component
 export struct Today {
+  @Prop @Watch('onForegroundChange') paneActive: boolean = true
   @Prop @Watch('updatePlan') dashboard: Obj
   @Prop paneWidth: number
   @Prop @Watch('load') revision: number
@@ -141,7 +142,7 @@ export struct Today {
     if (this.speaking && !readerSpeech.isPlaying(this.briefSpeechId())) {
       this.speaking = false
     }
-    if (this.appForeground && this.visible) {
+    if (this.paneActive && this.appForeground && this.visible) {
       this.startExecPoll()
       this.pollExecutions()
     } else {
@@ -150,13 +151,16 @@ export struct Today {
   }
 
   private startExecPoll(): void {
-    if (this.closed || !this.visible || !this.appForeground || this.execTimer >= 0) return
-    this.execTimer = setInterval(() => { this.pollExecutions() }, 15000)
+    if (!this.paneActive || this.closed || !this.visible || !this.appForeground || this.execTimer >= 0) return
+    this.execTimer = setTimeout(() => {
+      this.execTimer = -1
+      this.pollExecutions().finally(() => this.startExecPoll())
+    }, this.executions.some((item: Obj) => ['running', 'queued', 'pending'].includes(str(item, 'status'))) ? 15000 : 60000)
   }
 
   private stopExecPoll(): void {
     if (this.execTimer >= 0) {
-      clearInterval(this.execTimer)
+      clearTimeout(this.execTimer)
       this.execTimer = -1
     }
   }
@@ -172,10 +176,10 @@ export struct Today {
   }
 
   private async pollExecutions(): Promise<void> {
-    if (this.closed || !this.visible || !this.appForeground || this.pollingExec || this.owner !== str(api.user, 'id')) return
+    if (!this.paneActive || this.closed || !this.visible || !this.appForeground || this.pollingExec || this.owner !== str(api.user, 'id')) return
     this.pollingExec = true
     try {
-      const res = await api.get('/agent/executions?days=1')
+      const res = await api.getShared('/agent/executions?days=1')
       if (this.closed || this.owner !== str(api.user, 'id')) return
       const next = rows(res)
       if (!this.executionsEqual(this.executions, next)) {
@@ -343,7 +347,7 @@ export struct Today {
   }
 
   private async doLoad(): Promise<void> {
-    if (this.closed) return
+    if (this.closed || !this.paneActive) return
     const seq = ++this.seq
     this.calendarEnabled = device.enabled('calendar')
     this.publishContext()
@@ -351,13 +355,15 @@ export struct Today {
       const results = await Promise.all([api.getShared('/habits'),
         api.get('/agent/actions?feedback=pending&days=7').catch((): Obj => ({})),
         api.get(listPath('smart:upcoming')).catch((): Obj => ({})),
-        api.get('/agent/executions?days=1').catch((): Obj => ({}))])
+        api.getShared('/agent/executions?days=1').catch((): Obj => ({}))])
       if (this.closed || seq !== this.seq) return
       this.habits = rows(results[0]).filter((row: Obj) => flag(row, 'active'))
       this.proposals = rows(results[1]).slice(0, 3)
       this.upcoming = upcomingAgenda(rows(results[2]), todayIn(this.zone),
         (iso: string) => localStamp(iso, this.zone))
       this.executions = rows(results[3])
+      this.stopExecPoll()
+      this.startExecPoll()
       this.error = ''
     } catch (err) {
       if (!this.closed && seq === this.seq) this.error = (err as Error).message
@@ -489,10 +495,10 @@ export struct Today {
       if (highlights.length > 0) {
         parts.push('今日重点待办包括：' + highlights.join('、') + '。')
       }
-    } else if (this.plan.titles.length === 0) {
+    } else if (this.taskTotal() === 0) {
       parts.push('今天的待办任务已经清空。')
     } else {
-      parts.push('今天共有 ' + this.plan.titles.length + ' 项待办任务。')
+      parts.push('今天共有 ' + this.taskTotal() + ' 项待办任务。')
     }
 
     const pendingHabits = this.habits.filter((habit: Obj) => !this.habitDone(habit))
@@ -638,6 +644,10 @@ export struct Today {
       VAction({ label: '查询当前位置', tap: () => this.forecast(true) })
       Text('天气由 Open-Meteo 提供。按城市查询会发送城市名，按位置查询仅发送取整到 0.1 度的经纬度。').fontSize(VType.caption).fontColor($r('app.color.muted'))
     }
+  }
+
+  private taskTotal(): number {
+    return num(this.dashboard, 'taskTotal', this.plan.titles.length)
   }
 
   private updatePlan(): void {
@@ -788,10 +798,10 @@ export struct Today {
           }
         }.width('100%').constraintSize({ minHeight: VSize.denseHit }).onClick(() => this.go('task', str(entry.task, 'id')))
       }, (entry: PlanItem) => str(entry.task, 'id') + ':' + entry.rank + ':' + entry.when + ':' + str(entry.task, 'title'))
-      if (!this.plan.titles.length) {
+      if (!this.taskTotal()) {
         Text('今天的待办已清空').fontSize(VType.label).fontColor($r('app.color.muted'))
-      } else if (this.plan.titles.length > this.plan.entries.length) {
-        Text((this.plan.entries.length ? '另有 ' : '共有 ') + (this.plan.titles.length - this.plan.entries.length) + ' 项待办')
+      } else if (this.taskTotal() > this.plan.entries.length) {
+        Text((this.plan.entries.length ? '另有 ' : '共有 ') + (this.taskTotal() - this.plan.entries.length) + ' 项待办')
           .fontSize(VType.caption).fontColor($r('app.color.subtle'))
       }
     } else if (str(module, 'id') === 'weather') {
@@ -1242,7 +1252,7 @@ export struct Today {
       })
       .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, currentRatio: number) => {
         this.visible = isVisible && currentRatio > 0
-        if (this.visible && this.appForeground) this.startExecPoll()
+        if (this.paneActive && this.visible && this.appForeground) this.startExecPoll()
         else this.stopExecPoll()
       })
   }

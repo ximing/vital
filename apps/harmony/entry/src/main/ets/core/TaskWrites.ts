@@ -4,7 +4,7 @@ export class TaskWritesStore {
   private overlays: Map<string, Obj> = new Map()
   private queues: Map<string, Promise<void>> = new Map()
   private pendingCounts: Map<string, number> = new Map()
-  private listeners: Set<() => void> = new Set()
+  private listeners: Set<(id: string) => void> = new Set()
   private epoch: number = 0
 
   overlay(task: Obj): Obj {
@@ -27,13 +27,13 @@ export class TaskWritesStore {
     }
     for (const key of Object.keys(patch)) next[key] = patch[key]
     this.overlays.set(id, next)
-    this.notify()
+    this.notify(id)
   }
 
   clearLocal(id: string): void {
     if (!id) return
     this.overlays.delete(id)
-    this.notify()
+    this.notify(id)
   }
 
   hasPending(id: string): boolean {
@@ -70,7 +70,7 @@ export class TaskWritesStore {
     return run
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (id: string) => void): () => void {
     this.listeners.add(listener)
     return () => {
       this.listeners.delete(listener)
@@ -85,10 +85,10 @@ export class TaskWritesStore {
     this.notify()
   }
 
-  private notify(): void {
-    this.listeners.forEach((listener: () => void) => {
+  private notify(id: string = ''): void {
+    this.listeners.forEach((listener: (id: string) => void) => {
       try {
-        listener()
+        listener(id)
       } catch {}
     })
   }

@@ -1,3 +1,4 @@
+import { DraftFile } from '../../core/Drafts'
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSpace, VRadius, VSize, VSegmentMetrics } from '../../design/Tokens'
 import { VAction, VIconButton, VSegment, VSectionHeader } from '../../design/Controls'
@@ -24,6 +25,9 @@ const STATUS_LABEL = ['待办', '进行中', '放弃']
 
 @Component
 export struct TaskEditor {
+  @Prop pageKey: number = 0
+  @Prop draftTab: string = ''
+  @Prop @Watch('onPaneActive') paneActive: boolean = true
   @Prop entityId: string
   @Prop paneWidth: number
   @Prop initialTitle: string = ''
@@ -46,8 +50,8 @@ export struct TaskEditor {
   private childPages: number = 1
   @State private proposals: Obj[] = []
   @State private agentStatus: string = ''
-  @State private tagName: string = ''
-  @State private subTitle: string = ''
+  @State @Watch('stageDraft') private tagName: string = ''
+  @State @Watch('stageDraft') private subTitle: string = ''
   @State private error: string = ''
   @State private ready: boolean = false
   @State private busy: boolean = false
@@ -69,25 +73,74 @@ export struct TaskEditor {
   private generation: number = 0
   private closed: boolean = false
 
+  private draft: DraftFile = new DraftFile()
+  private baseVersion: string = ''
+  private missedRelated: boolean = false
+
+  private stageDraft(): void {
+    if (!this.ready || this.closed || this.accepting) return
+    this.draft.edit((): Obj | null => {
+      if (!this.changed() && !this.writing && !this.tagName && !this.subTitle) return null
+      return { form: this.form, baseline: this.baselineFields, version: this.baseVersion,
+        tagName: this.tagName, subTitle: this.subTitle }
+    })
+  }
+
+  private offerDraft(): void {
+    if (!this.paneActive || !this.ready || this.closed) return
+    this.draft.offer(this.getUIContext(), (saved: Obj) => {
+      const recovered = cloneTaskFields(saved.form as TaskFields)
+      const base = cloneTaskFields(saved.baseline as TaskFields)
+      const version = str(saved, 'version')
+      this.accepting = true
+      this.tagName = str(saved, 'tagName')
+      this.subTitle = str(saved, 'subTitle')
+      if (!taskFieldsEqual(recovered, this.form)) {
+        this.form = recovered
+        if (this.entityId && version !== str(this.task, 'updatedAt')) {
+          this.baselineFields = base
+          this.baseVersion = version
+          this.conflict = true
+          this.saveError = '任务版本已变化，请核对后选择应用或重新加载。'
+        }
+      }
+      this.accepting = false
+      this.edited()
+    })
+  }
+
+  private onPaneActive(): void {
+    if (!this.paneActive) {
+      clearTimeout(this.poll)
+      if (this.agentStatus === 'queued') this.missedRelated = true
+      return
+    }
+    this.offerDraft()
+    this.onExternalTaskWrite()
+    if (this.missedRelated) this.syncRelated(true)
+  }
+
   aboutToAppear(): void {
+    this.draft.open(this.draftTab, 'task', this.entityId)
     this.closed = false
-    guard.set('task', this.entityId, () => this.checkLeave(), () => this.flush())
+    guard.set('task', this.entityId, () => this.checkLeave(), () => this.flush(), this.pageKey)
     this.unsubWrites = taskWrites.subscribe(() => this.onExternalTaskWrite())
     this.load()
   }
 
   aboutToDisappear(): void {
+    this.draft.close()
     this.closed = true
     this.generation++
     clearTimeout(this.poll)
     this.queue.stop()
     this.unsubWrites()
     this.unsubWrites = () => {}
-    guard.clear('task', this.entityId)
+    guard.clear('task', this.entityId, this.pageKey)
   }
 
   private onExternalTaskWrite(): void {
-    if (this.closed || !this.ready) return
+    if (!this.paneActive || this.closed || !this.ready) return
     if (this.entityId && !this.writing && !this.conflict && !this.changed()) {
       const overlaid = taskWrites.overlay(this.task)
       if (!str(overlaid, 'deletedAt') && (
@@ -121,6 +174,7 @@ export struct TaskEditor {
   }
 
   private edited(): void {
+    this.stageDraft()
     if (this.accepting || !this.ready || !this.entityId || this.closed) return
     this.pending = this.changed() || this.writing
     if (this.conflict) return
@@ -154,6 +208,7 @@ export struct TaskEditor {
         this.task = saved
       }
       // The user may have continued typing. Never replace newer input with this response.
+      this.baseVersion = str(this.task, 'updatedAt')
       this.baselineFields = snapshot
       this.savedOnce = true
       this.savedAt = localStamp(new Date().toISOString(), this.form.zone).slice(11)
@@ -167,10 +222,13 @@ export struct TaskEditor {
       throw err as Error
     } finally {
       this.writing = false
+      this.stageDraft()
+      this.draft.flush()
     }
   }
 
   private async flush(): Promise<void> {
+    this.draft.flush()
     if (!this.closed && this.ready && this.entityId) await this.queue.flush()
   }
 
@@ -236,6 +294,7 @@ export struct TaskEditor {
       !this.conflict && !this.subTitle.trim() && !this.tagName.trim()) {
       this.accepting = true
       this.form.title = this.baselineFields.title
+      this.draft.discard()
       this.accepting = false
       this.saveError = ''
       this.pending = false
@@ -270,6 +329,7 @@ export struct TaskEditor {
           this.saveError = ''
           this.pending = false
           this.conflict = false
+          this.draft.discard()
           resolve(true)
         } },
         cancel: () => resolve(false)
@@ -280,6 +340,7 @@ export struct TaskEditor {
   private adopt(row: Obj): void {
     this.accepting = true
     this.task = row
+    this.baseVersion = str(row, 'updatedAt')
     this.form = new TaskFields(row, str(api.user, 'timezone', 'UTC'))
     this.baselineFields = cloneTaskFields(this.form)
     this.saveError = ''
@@ -300,7 +361,11 @@ export struct TaskEditor {
           if (this.closed) return
           const changes: Obj = reapply ? editorBody(this.form, this.task, this.baselineFields) : {}
           const next = Object.keys(changes).length ? await api.patch(path, versionedPatch(remote, changes)) : remote
-          if (!this.closed) this.adopt(next)
+          if (!this.closed) {
+            this.adopt(next)
+            this.stageDraft()
+            this.draft.flush()
+          }
         })
       } }
     })
@@ -326,7 +391,9 @@ export struct TaskEditor {
       this.saveError = ''
       this.conflict = false
       this.pending = false
+      this.baseVersion = str(this.task, 'updatedAt')
       this.ready = true
+      this.offerDraft()
       this.syncRelated()
     } catch (err) {
       this.error = (err as Error).message
@@ -339,6 +406,11 @@ export struct TaskEditor {
 
   private async syncRelated(reload: boolean = false): Promise<void> {
     if (!this.ready || this.closed) return
+    if (!this.paneActive) {
+      this.missedRelated = true
+      return
+    }
+    this.missedRelated = false
     clearTimeout(this.poll)
     const seq = ++this.generation
     if (reload && this.entityId && !this.busy && !this.writing && !this.conflict && !this.changed()) {
@@ -390,7 +462,7 @@ export struct TaskEditor {
     const proposal = obj(result[0], 'action')
     if (str(proposal, 'id') && canDraft(this.task)) proposals.unshift(proposal)
     this.proposals = proposals
-    if (this.agentStatus === 'queued') this.poll = setTimeout(() => this.syncRelated(), 4500)
+    if (this.paneActive && this.agentStatus === 'queued') this.poll = setTimeout(() => this.syncRelated(), 4500)
   }
 
   private async loadChildren(seq: number, more: boolean): Promise<void> {
@@ -497,6 +569,7 @@ export struct TaskEditor {
     if (newId && Object.keys(extra).length) {
       await api.patch('/tasks/' + newId, versionedPatch(created, extra))
     }
+    this.draft.discard()
     markTask('createdTask')
     this.baselineFields = cloneTaskFields(this.form)
   }

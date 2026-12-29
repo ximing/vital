@@ -30,6 +30,8 @@ function signal(row: Obj): string {
 
 @Component
 export struct Threads {
+  @Prop pageKey: number = 0
+  @Prop @Watch('onPaneActive') paneActive: boolean = true
   @Prop @Watch('onPaneChange') paneWidth: number
   @Prop @Watch('onRouteChange') detail: boolean
   @Prop @Watch('onRouteChange') entity: string
@@ -78,12 +80,21 @@ export struct Threads {
     return this.editing && this.title !== this.initialTitle
   }
 
+  private detailPending: boolean = false
+
+  private onPaneActive(): void {
+    if (this.paneActive && this.detailPending && !this.phase.isDisposed()) {
+      this.detailPending = false
+      this.rebuildDetailCaches()
+    }
+  }
+
   private installGuard(): void {
     this.guardedRoute = this.detail ? 'thread' : 'threads'
     this.guardedEntity = this.entity
     guard.set(this.guardedRoute, this.guardedEntity, () => {
       return allowLeave(this.getUIContext(), this.isEditorDirty() || !!this.taskTitle.trim(), this.phase.saving)
-    })
+    }, undefined, this.pageKey)
   }
 
   aboutToAppear(): void {
@@ -93,7 +104,8 @@ export struct Threads {
     }
     this.unsubscribeWrites = taskWrites.subscribe(() => {
       if (!this.phase.isDisposed() && this.detail && str(this.outcome, 'id')) {
-        this.rebuildDetailCaches()
+        if (this.paneActive) this.rebuildDetailCaches()
+        else this.detailPending = true
       }
     })
     this.installGuard()
@@ -104,7 +116,7 @@ export struct Threads {
     this.unsubscribeWrites()
     this.unsubscribeWrites = () => {}
     this.phase.dispose()
-    guard.clear(this.guardedRoute, this.guardedEntity)
+    guard.clear(this.guardedRoute, this.guardedEntity, this.pageKey)
   }
 
   private onPaneChange(): void {
@@ -112,7 +124,7 @@ export struct Threads {
   }
 
   private onRouteChange(): void {
-    guard.clear(this.guardedRoute, this.guardedEntity)
+    guard.clear(this.guardedRoute, this.guardedEntity, this.pageKey)
     this.installGuard()
     const openNew = !this.detail && this.entity === 'new'
     this.editing = openNew

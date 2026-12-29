@@ -1,3 +1,4 @@
+import { flushDrafts } from '../core/Drafts'
 import { callbackPrefix } from '../core/LoginAttempt'
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { display, window } from '@kit.ArkUI'
@@ -163,6 +164,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onSaveState(reason: AbilityConstant.StateType, wantParam: Record<string, Object>): AbilityConstant.OnSaveResult {
+    flushDrafts()
     try {
       const snapshot = AppStorage.get<Object>('vital.recoverySnapshot')
       if (snapshot !== undefined && snapshot !== null) {

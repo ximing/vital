@@ -3,6 +3,7 @@ import { VType, VSpace, VRadius, VSize } from '../../design/Tokens'
 import { VAction } from '../../design/Controls'
 import { vToast, VSkeletonRows } from '../../design/Feedback'
 import { api } from '../../core/Api'
+import { device } from '../../core/Device'
 import { Obj, obj, str, num, flag, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
 import { allowLeave, Segment, stamp, Caption, Heading, SectionTitle, InputLine, TimeChoice, Feedback, RequestState, confirmChange } from './Controls'
@@ -13,6 +14,7 @@ import { Providers } from './Providers'
 
 @Component
 export struct Preferences {
+  @Prop pageKey: number = 0
   @Prop @Watch('onRevision') revision: number
   @Prop paneWidth: number
   @Prop @Watch('onTarget') entityId: string
@@ -52,6 +54,9 @@ export struct Preferences {
   @State topic: string = ''
   @State topics: Obj[] = []
   @State tested: boolean = false
+  @State devicePush: boolean = true
+  @State devicePushBlocked: boolean = false
+  private devicePushBusy: boolean = false
 
   private localProfile(): Obj {
     return {
@@ -119,7 +124,7 @@ export struct Preferences {
   }
 
   private onTarget(): void {
-    guard.clear('settings', this.guardedId)
+    guard.clear('settings', this.guardedId, this.pageKey)
     this.installGuard()
     this.onSelection()
   }
@@ -129,13 +134,13 @@ export struct Preferences {
     guard.set('settings', this.guardedId, async (): Promise<boolean> => {
       await this.flushLimits()
       return allowLeave(this.getUIContext(), this.dirty(), this.phase.saving || this.providerBusy())
-    }, () => this.flushLimits())
+    }, () => this.flushLimits(), this.pageKey)
   }
 
   aboutToDisappear(): void {
     this.usageRequest++
     this.phase.dispose()
-    guard.clear('settings', this.guardedId)
+    guard.clear('settings', this.guardedId, this.pageKey)
   }
 
   private loadUsage(): void {
@@ -204,10 +209,13 @@ export struct Preferences {
       this.providerRevision++
     } else if (section === '偏好') {
       this.loadUsage()
-    } else if (section === '通知' && !this.channelDirty()) {
-      this.phase.resetLoading()
-      this.phase.load(() => Promise.all([api.get('/notification-channels')]),
-        (data: Obj[]) => this.applyChannel(data[0]))
+    } else if (section === '通知') {
+      this.readDevicePush()
+      if (!this.channelDirty()) {
+        this.phase.resetLoading()
+        this.phase.load(() => Promise.all([api.get('/notification-channels')]),
+          (data: Obj[]) => this.applyChannel(data[0]))
+      }
     } else if (section === 'Inwit' && !this.inwitDirty()) {
       this.phase.resetLoading()
       this.phase.load(() => Promise.all([api.get('/integrations/inwit')]), (data: Obj[]) => {
@@ -378,8 +386,57 @@ export struct Preferences {
     }.width('100%')
   }
 
+  private async readDevicePush(): Promise<void> {
+    const preferred = device.enabled('notifications')
+    const allowed = await device.notificationsAllowed().catch(() => false)
+    if (this.phase.isDisposed()) return
+    this.devicePush = preferred
+    this.devicePushBlocked = preferred && !allowed
+  }
+
+  private async setDevicePush(on: boolean): Promise<void> {
+    if (this.devicePushBusy) return
+    this.devicePushBusy = true
+    try {
+      await device.notifications(on)
+      if (!this.phase.isDisposed()) await this.readDevicePush()
+    } catch (e) {
+      if (!this.phase.isDisposed()) {
+        await this.readDevicePush()
+        vToast.error((e as Error).message || '推送设置未完成，请重试')
+      }
+    } finally {
+      this.devicePushBusy = false
+    }
+  }
+
   @Builder
   Notifications() {
+    SectionTitle({ label: '本机推送', icon: $r('sys.symbol.bell') })
+    Row({ space: VSpace.md }) {
+      Column({ space: VSpace.xs }) {
+        Text('接收推送').fontSize(VType.body).fontColor($r('app.color.ink'))
+        Caption({ label: this.devicePushBlocked ?
+          '系统通知权限未开启。允许后才能收到提醒，并在图标上显示今天待完成和已延期任务的数量。' :
+          '开启后接收任务与日子提醒。桌面角标显示今天待完成和已延期任务的总数。' })
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: this.devicePush })
+        .selectedColor($r('app.color.accent')).enabled(!this.devicePushBusy).accessibilityText('接收推送')
+        .onChange((v: boolean) => {
+          if (this.devicePushBusy || v === this.devicePush) return
+          this.devicePush = v
+          this.setDevicePush(v)
+        })
+    }.width('100%').constraintSize({ minHeight: VSize.hit })
+    if (this.devicePushBlocked) {
+      Row() {
+        VAction({ label: '去开启通知权限', mode: 'plain', disabled: this.devicePushBusy,
+          tap: () => {
+            device.openNotificationSettings().catch((e: Error) => vToast.error(e.message || '请从系统设置中打开 Vital 的通知权限'))
+          } })
+      }.width('100%')
+    }
+    Divider().color($r('app.color.line')).margin({ top: VSpace.sm, bottom: VSpace.sm })
     SectionTitle({ label: '通知内容', icon: $r('sys.symbol.bell') })
     Column() {
       ForEach(Object.keys(NOTIFICATIONS), (key: string) => {

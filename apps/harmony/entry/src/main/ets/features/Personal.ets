@@ -5,6 +5,8 @@ import { Preferences } from './personal/Preferences'
 
 @Component
 export struct Personal {
+  @Prop pageKey: number = 0
+  @Prop paneActive: boolean = true
   @Prop route: string
   @Prop entityId: string
   @Prop selectedId: string = ''
@@ -35,16 +37,16 @@ export struct Personal {
   build() {
     Column() {
       if (this.route === 'settings') {
-        Preferences({ revision: this.viewRevision, paneWidth: this.paneWidth, entityId: this.entityId,
+        Preferences({ pageKey: this.pageKey, revision: this.viewRevision, paneWidth: this.paneWidth, entityId: this.entityId,
           selectionRevision: this.selectionRevision, go: this.go })
       } else if (this.route === 'threads' || this.route === 'thread') {
-        Threads({ paneWidth: this.paneWidth, detail: this.route === 'thread', entity: this.entityId,
+        Threads({ pageKey: this.pageKey, paneActive: this.paneActive, paneWidth: this.paneWidth, detail: this.route === 'thread', entity: this.entityId,
           selectedId: this.selectedId, revision: this.viewRevision,
           go: this.go, back: this.back })
       } else if (this.route === 'activity' || this.route === 'memory') {
-        AssistantPanel({ paneWidth: this.paneWidth, entityId: this.entityId, memory: this.route === 'memory', revision: this.viewRevision, go: this.go })
+        AssistantPanel({ pageKey: this.pageKey, paneWidth: this.paneWidth, entityId: this.entityId, memory: this.route === 'memory', revision: this.viewRevision, go: this.go })
       } else {
-        Routines({ route: this.route, entityId: this.entityId, revision: this.viewRevision,
+        Routines({ pageKey: this.pageKey, route: this.route, entityId: this.entityId, revision: this.viewRevision,
           paneWidth: this.paneWidth, go: this.go })
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.surface'))

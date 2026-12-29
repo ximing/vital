@@ -185,7 +185,8 @@ export struct ThreadCard {
     }
   }
 
-  build() {
+  @Builder
+  content() {
     Column({ space: VSpace.sm }) {
       Row({ space: VSpace.sm }) {
         Text(str(this.thread, 'name')).fontSize(VType.body).layoutWeight(1).maxLines(2).fontWeight(FontWeight.Medium)
@@ -211,18 +212,24 @@ export struct ThreadCard {
         Text('下一步 · ' + str(this.thread, 'ruleNextStep')).fontSize(VType.control).lineHeight('19fp').maxLines(2)
           .fontColor($r('app.color.muted')).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
+      if (str(this.thread, 'agentState') === 'pending') {
+        Text('更新中…').fontSize(VType.caption).fontColor($r('app.color.deep'))
+      } else if (str(this.thread, 'agentState') === 'failed') {
+        VAction({ label: '重试更新', tap: () => this.act(this.thread, 'refresh') })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: VSpace.sm })
+  }
+
+  build() {
+    Column() {
+      this.content()
       Row({ space: VSpace.xs }) {
         Text(num(this.thread, 'openTaskCount') + ' 项待办').fontSize(VType.caption).fontColor($r('app.color.subtle'))
         Text('·').fontSize(VType.caption).fontColor($r('app.color.subtle'))
         Text(num(this.thread, 'materialCount') + ' 条资料').fontSize(VType.caption).fontColor($r('app.color.subtle'))
-        if (str(this.thread, 'agentState') === 'pending') {
-          Text('· 更新中').fontSize(VType.caption).fontColor($r('app.color.deep'))
-        }
       }.width('100%')
-      if (str(this.thread, 'agentState') === 'failed') {
-        VAction({ label: '重试更新', tap: () => this.act(this.thread, 'refresh') })
-      }
-    }.width(this.cardWidth).constraintSize({ minHeight: 96 }).padding(VSpace.md).alignItems(HorizontalAlign.Start)
+    }.width(this.cardWidth).constraintSize({ minHeight: 96 }).padding(VSpace.md)
+      .alignSelf(ItemAlign.Stretch).justifyContent(FlexAlign.SpaceBetween)
       .backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
       .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card)
       .onClick(() => this.act(this.thread, 'open')).bindContextMenu(this.actions, ResponseType.LongPress)

@@ -69,6 +69,8 @@ VAction({
 
 [快速新建](../../docs/screenshots/harmony-quick.jpg)使用 ArkUI [半模态面板](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-universal-attributes-sheet-transition/)，普通窗口最大宽度 480 vp。遇到有效竖向折痕时，[输入与提交置于左栏，附加选项置于右栏](../../docs/screenshots/harmony-quick-fold.jpg)。侧栏和底栏都应在内容区之外占位。
 
+「今天」里，同排线程卡片的高度由内容最多的卡片决定。标题顶部对齐，待办与资料数底部对齐。摘要、下一步和更新状态随文字大小自然排版。
+
 文字变大时把标签和统计数字视作一个整体，按组换行。时间列预留至少 44 vp，允许随字宽增长。日程块的高度表示时长，按实际行高决定能显示几行。高度不足 24 vp 的短时段用 12 vp 单行摘要，完整标题可在下方列表、任务详情或通过无障碍描述查看。示例见[放大文字后的双栏](../../docs/screenshots/harmony-typography.jpg)。
 
 ## 系统栏与滚动
@@ -94,6 +96,8 @@ node scripts/preview.mjs navigation /tmp/vital-path.jpg 360x780 720x900 1200x800
 node scripts/preview.mjs resize /tmp/vital-resize.jpg
 node scripts/preview.mjs quickFold /tmp/vital-crease.jpg 720x900
 VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs today /tmp/vital-today-large.jpg 280x620 720x900
+node scripts/preview.mjs todayThreads /tmp/vital-threads.jpg 360x780 720x900 1600x960
+DARK=1 VITAL_TEXT_SCALE=1.3 node scripts/preview.mjs todayThreads /tmp/vital-threads-large.jpg 280x620 720x900
 DARK=1 VITAL_TEXT_SCALE=1.15 node scripts/preview.mjs navigation /tmp/vital-flow-lg.jpg 280x620 840x780
 ```
 

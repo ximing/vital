@@ -1,11 +1,12 @@
 import { Want } from '@kit.AbilityKit'
-import { formBindingData, FormExtensionAbility, formInfo, formProvider } from '@kit.FormKit'
+import { formBindingData, FormExtensionAbility, formInfo } from '@kit.FormKit'
 import {
   completeTaskFromWidget,
   createCardBinding,
   readFormDimensions,
   readWidgetSnapshot,
   refreshWidgets,
+  publishCard,
   registerForm,
   unregisterForm
 } from './WidgetStore'
@@ -49,8 +50,7 @@ export default class VitalFormAbility extends FormExtensionAbility {
 
   onSizeChanged(formId: string, newDimension: formInfo.FormDimension): void {
     const dim = registerForm(this.context, formId, newDimension)
-    const cached = readWidgetSnapshot(this.context)
-    formProvider.updateForm(formId, createCardBinding(cached, dim)).catch(() => {})
+    publishCard(this.context, formId, dim).catch(() => {})
   }
 
   onRemoveForm(formId: string): void {

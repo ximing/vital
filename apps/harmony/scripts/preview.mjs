@@ -125,6 +125,14 @@ async function frame(base, vp, height, file) {
       writeFileSync(file, image)
       console.log('Saved', file, vp, height)
     }
+    if (screen === 'todayThreads') {
+      const heights = new Map()
+      for (const [, id, height] of read(logPath).matchAll(/VITAL_CARD:(\w+):([\d.]+)/g)) heights.set(id, Number(height))
+      console.log('Thread card heights (vp)', Object.fromEntries(heights))
+      assert.equal(heights.size, 3, 'Expected all three thread cards')
+      assert.ok(heights.get('book') > 96, 'The multi-line card must grow beyond the minimum height')
+      assert.equal(new Set(heights.values()).size, 1, 'Thread cards have different heights')
+    }
     // A component can occupy space without rendering or receiving input.
     const lost = read(logPath).match(/View [^\r\n]+ is already in process of destruction/)
     if (lost) throw new Error(lost[0] + ' in ' + logPath)

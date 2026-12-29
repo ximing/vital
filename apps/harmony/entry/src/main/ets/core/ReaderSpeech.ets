@@ -84,7 +84,10 @@ export class ReaderSpeechService {
   }
 
   private async ensureInit(context: common.Context | undefined): Promise<void> {
-    if (this.initialized) return
+    if (this.initialized) {
+      this.bindListeners()
+      return
+    }
     if (!context) {
       throw new Error('missing ability context')
     }
@@ -145,6 +148,7 @@ export class ReaderSpeechService {
     if (!this.initialized) return
     try {
       await TextReader.stop()
+      this.listenersBound = false
     } catch (e) {
       const bizErr = e as BusinessError
       if (bizErr && bizErr.code === 1010600012) {

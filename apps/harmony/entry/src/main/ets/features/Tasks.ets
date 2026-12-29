@@ -4,7 +4,7 @@ import { VAction, VIconButton, VSegment, VSectionHeader } from '../design/Contro
 import { VAvatar } from '../design/Rows'
 import { vToast, VSkeletonRows } from '../design/Feedback'
 import { LengthMetrics } from '@kit.ArkUI'
-import { api } from '../core/Api'
+import { api, ApiError } from '../core/Api'
 import { CoalescedRunner, createCoalescedRunner } from '../core/Coalesce'
 import { DROP_TYPES, extractDrop } from '../core/DropHelper'
 import { guard } from '../core/Guard'
@@ -19,8 +19,8 @@ import { Schedule } from './tasks/Schedule'
 import { Today } from './tasks/Today'
 import { Lists } from './tasks/Lists'
 import {
-  calendarDays, calendarPath, draftDay, quickCreate, listPath, localStamp, newestTasks, newerVersion, openToday, ordered, overdue,
-  canParseTask, postponePatch, PRIORITY, shortcutPatch,
+  calendarDays, calendarPath, draftDay, quickCreate, listPath, localStamp, newestTasks, newerVersion, openToday, ordered, TaskDates,
+  canParseTask, inTaskList, postponePatch, PRIORITY, shortcutPatch,
   shiftDay, SMART_IDS, SMART_NAMES, taskSections, TaskSection, todayIn, versionedPatch, WEEK
 } from './tasks/Model'
 
@@ -47,6 +47,7 @@ class TaskRowSource implements IDataSource {
   private rows: Obj[] = []
 
   update(items: Obj[]): void {
+    if (!this.rows.length && !items.length) return
     if (this.rows.length > 0 && items.length >= this.rows.length) {
       let samePrefix = true
       for (let i = 0; i < this.rows.length; i++) {
@@ -88,6 +89,10 @@ class TaskRowSource implements IDataSource {
 
 @Component
 export struct Tasks {
+  @Prop pageKey: number = 0
+  @Prop draftTab: string = ''
+  @Prop @Watch('onPaneActive') paneActive: boolean = true
+  @Prop selectedKey: number = 0
   @Prop route: string
   @Prop entityId: string
   @Prop initialTitle: string = ''
@@ -157,6 +162,10 @@ export struct Tasks {
   private taskLookup: Map<string, Obj> = new Map<string, Obj>()
   private sectionSources: Map<string, TaskRowSource> = new Map<string, TaskRowSource>()
   private visibleSource: TaskRowSource = new TaskRowSource()
+  private todoSource: TaskRowSource = new TaskRowSource()
+  private doingSource: TaskRowSource = new TaskRowSource()
+  private deferredView: boolean = false
+  private deferredLoad: boolean = false
   private doneSource: TaskRowSource = new TaskRowSource()
   private pendingChecks: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>()
   private undoTask: Obj | null = null
@@ -166,6 +175,8 @@ export struct Tasks {
   private generation: number = 0
   private pageCount: number = 1
   private deltaMergedAt: number = 0
+  private removedVersions: Map<string, string> = new Map()
+  private changedDuringLoad: Set<string> = new Set()
   private refreshRunner: CoalescedRunner = createCoalescedRunner()
   private unsubDelta: () => void = () => {}
   private unsubWrites: () => void = () => {}
@@ -174,10 +185,11 @@ export struct Tasks {
     this.closed = false
     if (this.route === 'task' || this.route === 'schedule') return
     if (this.entityId && this.route === 'todos') this.listId = this.entityId
-    guard.set(this.route, this.entityId, () => this.leave())
+    guard.set(this.route, this.entityId, () => this.leave(), undefined, this.pageKey)
     this.unsubDelta = sync.addDeltaListener((delta: SyncDelta) => this.onDelta(delta))
-    this.unsubWrites = taskWrites.subscribe(() => {
-      if (!this.closed) this.rebuildView()
+    this.unsubWrites = taskWrites.subscribe((id: string) => {
+      // runCheck applies both transitions itself. Other panes still need overlays.
+      if (!this.closed && !this.pendingChecks.has(id)) this.rebuildView()
     })
     this.refresh()
   }
@@ -192,7 +204,21 @@ export struct Tasks {
     this.unsubDelta = () => {}
     this.unsubWrites()
     this.unsubWrites = () => {}
-    if (this.route !== 'task' && this.route !== 'schedule') guard.clear(this.route, this.entityId)
+    if (this.route !== 'task' && this.route !== 'schedule') guard.clear(this.route, this.entityId, this.pageKey)
+  }
+
+  private onPaneActive(): void {
+    if (!this.paneActive) {
+      this.deltaMergedAt = 0
+      if (this.loading) {
+        this.generation++
+        this.loading = false
+        this.deferredLoad = true
+      }
+      return
+    }
+    if (this.deferredLoad) this.refresh()
+    else if (this.deferredView) this.rebuildView()
   }
 
   private onRevision(): void {
@@ -205,38 +231,73 @@ export struct Tasks {
 
   private onDelta(delta: SyncDelta): void {
     if (this.closed || this.route === 'task' || this.route === 'schedule') return
-    if (delta.dayChanged) {
-      this.deltaMergedAt = 0
+    if (delta.dayChanged || !this.paneActive) {
+      if (delta.dayChanged || delta.tasks.length) {
+        this.generation++
+        this.loading = false
+        this.pageCount = 1
+        this.deferredLoad = true
+        this.deltaMergedAt = 0
+      }
       return
     }
-    if (this.route !== 'todos' || this.listId.startsWith('smart:') || this.view === 2 || !this.loaded) return
-    if (!delta.tasks.length) return
-    const childLists = new Set<string>()
-    for (const list of this.lists) {
-      if (str(list, 'parentId') === this.listId) childLists.add(str(list, 'id'))
-    }
+    const dashboard = this.route === 'today'
+    if (!this.loaded || !delta.tasks.length) return
+    const listId = this.listId
+    const lists = this.lists
+    const today = this.today
+    const zone = this.zone
     const byId = new Map<string, Obj>()
-    for (const row of this.items) byId.set(str(row, 'id'), row)
+    const current = dashboard ? rows(this.dashboard, 'tasks') : this.items
+    for (const row of current) byId.set(str(row, 'id'), row)
     let changed = false
     for (const row of delta.tasks) {
       const id = str(row, 'id')
       if (!id) continue
-      const belongs = str(row, 'listId') === this.listId || childLists.has(str(row, 'listId'))
-      if (Boolean(str(row, 'deletedAt')) || str(row, 'status') === 'canceled' || !belongs) {
-        if (byId.delete(id)) changed = true
-        continue
-      }
       const prev = byId.get(id)
-      if (!prev || !newerVersion(str(prev, 'updatedAt'), str(row, 'updatedAt'))) {
+      const version = str(row, 'updatedAt')
+      if (prev && newerVersion(str(prev, 'updatedAt'), version)) continue
+      if (this.blocked(id, version)) continue
+      if (!inTaskList(row, listId, today, zone, lists, dashboard)) {
+        // A stale page may arrive after a delete, completion or move between lists.
+        if (this.loading || prev) this.removedVersions.set(id, version)
+        if (byId.delete(id)) changed = true
+      } else {
+        this.removedVersions.delete(id)
+        if (this.loading) this.changedDuringLoad.add(id)
         byId.set(id, row)
         changed = true
       }
     }
     this.deltaMergedAt = Date.now()
     if (changed) {
-      this.items = Array.from(byId.values())
+      this.setRows(Array.from(byId.values()))
       this.rebuildView()
     }
+  }
+
+  private blocked(id: string, version: string): boolean {
+    const removed = this.removedVersions.get(id)
+    return removed !== undefined && !newerVersion(version, removed)
+  }
+
+  private setRows(tasks: Obj[], dashboard?: Obj): void {
+    if (this.route === 'today') {
+      const data = this.cloneObj(dashboard ?? this.dashboard)
+      data.tasks = tasks
+      this.dashboard = data
+      this.items = tasks.filter((task: Obj) => !task.habitId && openToday(task, this.today, this.zone))
+    } else {
+      this.items = tasks
+    }
+  }
+
+  private mergePage(page: Obj[], keepPages: boolean): Obj[] {
+    const current = this.route === 'today' ? rows(this.dashboard, 'tasks') : this.items
+    const retained = keepPages ? current : current.filter((row: Obj) => this.changedDuringLoad.has(str(row, 'id')))
+    const merged = newestTasks(retained.concat(page), current)
+    return merged.filter((task: Obj) => !task.deletedAt && task.status !== 'canceled' &&
+      !this.blocked(str(task, 'id'), str(task, 'updatedAt')))
   }
 
   private scheduleUndoHide(): void {
@@ -280,48 +341,74 @@ export struct Tasks {
 
   private async runRefresh(): Promise<void> {
     if (this.closed || this.route === 'task' || this.route === 'schedule') return
+    if (!this.paneActive) {
+      this.deferredLoad = true
+      return
+    }
+    this.deferredLoad = false
     const seq = ++this.generation
     this.loading = true
+    this.changedDuringLoad.clear()
+    const priorZone = this.zone
     this.zone = str(api.user, 'timezone', 'UTC')
     const prior = this.today
     this.today = todayIn(this.zone)
     if (!this.day || this.day === prior) this.day = this.today
     this.shareContext()
     const todayView = this.route === 'today'
+    // onDelta maintains membership of the loaded tail between head reads.
+    // Pull-to-refresh and a new local day always start a fresh cursor chain.
+    const keepPages = this.pageCount > 1 && !this.pulling && this.today === prior && priorZone === this.zone
+    if (!keepPages) this.removedVersions.clear()
+    if (todayView) {
+      // Labels and tags can arrive independently after the first actionable rows.
+      api.getShared('/lists').then((data: Obj) => {
+        if (!this.closed && seq === this.generation) this.lists = rows(data)
+      }).catch(() => {})
+      api.getShared('/tags').then((data: Obj) => {
+        if (!this.closed && seq === this.generation) this.tags = rows(data)
+      }).catch(() => {})
+    }
     try {
       const result = await Promise.all([
         todayView ? api.getShared('/today') : api.get(listPath(this.listId)),
-        api.getShared('/lists'),
-        api.getShared('/tags'),
+        todayView ? Promise.resolve<Obj>({}) : api.getShared('/lists'),
+        todayView ? Promise.resolve<Obj>({}) : api.getShared('/tags'),
         todayView ? Promise.resolve<Obj>({}) : api.get('/tasks/counts'),
         this.listId === 'smart:today' && !todayView ? api.get(listPath('smart:done')).catch((): Obj => ({})) :
           Promise.resolve<Obj>({}),
         this.view === 2 ? api.get(calendarPath(this.week(), this.zone)) : Promise.resolve<Obj>({})
       ])
       if (this.closed || seq !== this.generation) return
-      this.lists = rows(result[1])
-      this.tags = rows(result[2])
+      if (!this.paneActive) {
+        this.deferredLoad = true
+        return
+      }
+      if (!todayView) {
+        this.lists = rows(result[1])
+        this.tags = rows(result[2])
+      }
       this.counts = obj(result[3], 'counts')
       this.instances = rows(result[5], 'instances')
-      if (todayView) {
-        result[0].tasks = newestTasks(rows(result[0], 'tasks'), rows(this.dashboard, 'tasks'))
-        this.dashboard = result[0]
-        this.todayVersion++
-      }
-      let tasks = todayView ? rows(result[0], 'tasks').filter((task: Obj) =>
-        !str(task, 'habitId') && openToday(task, this.today, this.zone)) : rows(result[0])
+      let head = todayView ? rows(result[0], 'tasks') : rows(result[0])
       let cursor = str(result[0], 'nextCursor')
-      for (let i = 1; i < this.pageCount && cursor; i++) {
-        const page = await api.get(listPath(this.listId, cursor))
-        if (this.closed || seq !== this.generation) return
-        tasks = tasks.concat(rows(page))
-        cursor = str(page, 'nextCursor')
+      if (todayView && result[0].nextCursor === undefined && head.length === 100) {
+        // Older /today responses have no cursor. Use the matching task page.
+        const legacy = await api.get(listPath('smart:today')).catch((): Obj => ({}))
+        if (this.closed || !this.paneActive || seq !== this.generation) return
+        if (Array.isArray(legacy.items)) head = rows(legacy)
+        cursor = str(legacy, 'nextCursor')
       }
-      const seen = new Set(tasks.map((task: Obj) => str(task, 'id')))
-      const completed = rows(result[4]).filter((task: Obj) => !seen.has(str(task, 'id')) && task.status === 'done' &&
+      const completed = rows(result[4]).filter((task: Obj) => task.status === 'done' &&
         localStamp(str(task, 'completedAt'), this.zone).slice(0, 10) === this.today)
-      this.items = newestTasks(tasks.concat(completed), this.items).filter((row: Obj) => !str(row, 'deletedAt') && str(row, 'status') !== 'canceled')
-      this.cursor = cursor
+      const retain = keepPages && !!cursor
+      const tasks = this.mergePage(head.concat(completed), retain)
+      this.setRows(tasks, result[0])
+      if (todayView) this.todayVersion++
+      if (!retain) {
+        this.cursor = cursor
+        this.pageCount = 1
+      }
       this.loaded = true
       this.error = ''
       this.rebuildView()
@@ -333,18 +420,25 @@ export struct Tasks {
   }
 
   private async more(): Promise<void> {
-    if (!this.cursor || this.loading) return
+    if (this.closed || !this.paneActive || !this.cursor || this.loading) return
     const seq = this.generation
     this.loading = true
+    this.changedDuringLoad.clear()
     try {
       const page = await api.get(listPath(this.listId, this.cursor))
-      if (seq !== this.generation) return
-      this.items = this.items.concat(rows(page).filter((row: Obj) => !str(row, 'deletedAt') && str(row, 'status') !== 'canceled'))
+      if (this.closed || !this.paneActive || seq !== this.generation) return
+      this.setRows(this.mergePage(rows(page), true))
+      this.error = ''
       this.cursor = str(page, 'nextCursor')
       this.pageCount++
       this.rebuildView()
     } catch (err) {
-      if (seq === this.generation) this.error = (err as Error).message
+      if (this.closed || seq !== this.generation) return
+      if (err instanceof ApiError && err.status === 400 && err.code === 'VALIDATION_ERROR') {
+        this.pageCount = 1
+        this.cursor = ''
+        await this.refresh()
+      } else this.error = (err as Error).message
     } finally {
       if (seq === this.generation) this.loading = false
     }
@@ -391,10 +485,13 @@ export struct Tasks {
       const data: Obj = {}
       for (const key of Object.keys(this.dashboard)) data[key] = this.dashboard[key]
       const tasks = rows(this.dashboard, 'tasks').filter((task: Obj) => task.id !== updated.id)
-      if (!updated.deletedAt && openToday(updated, this.today, this.zone)) tasks.push(updated)
-      data.tasks = tasks
-      this.dashboard = data
-      this.items = tasks.filter((task: Obj) => !task.habitId && openToday(task, this.today, this.zone))
+      const wasVisible = this.items.some((task: Obj) => task.id === updated.id)
+      const visible = openToday(updated, this.today, this.zone)
+      if (visible) tasks.push(updated)
+      if (typeof data.taskTotal === 'number') {
+        data.taskTotal = Math.max(0, num(data, 'taskTotal') + (visible && !updated.habitId ? 1 : 0) - (wasVisible ? 1 : 0))
+      }
+      this.setRows(tasks, data)
     } else {
       const exists = this.items.some((row: Obj) => row.id === updated.id)
       const next = exists
@@ -412,7 +509,7 @@ export struct Tasks {
     // A split-pane action can arrive before the editor's debounce timer fires.
     // Complete the editor's leave check and base this action on its acknowledged row.
     const owner = str(api.user, 'id')
-    if (!await guard.allow('task', id) || owner !== str(api.user, 'id') || this.closed) return null
+    if (!await guard.allow('task', id, this.selectedKey) || owner !== str(api.user, 'id') || this.closed) return null
     const latest = await api.get('/tasks/' + id)
     if (this.closed || latest.id !== id || latest.deletedAt || owner !== str(api.user, 'id')) return null
     return latest
@@ -516,7 +613,7 @@ export struct Tasks {
           buttons: [{ text: '取消', color: $r('app.color.muted') }, { text: '删除', color: $r('app.color.danger') }]
         })
         if (result.index !== 1 || owner !== str(api.user, 'id')) return
-        if (this.selectedId === id && !await guard.allow('task', id)) return
+        if (this.selectedId === id && !await guard.allow('task', id, this.selectedKey)) return
       } catch {
         return
       }
@@ -839,6 +936,10 @@ export struct Tasks {
   }
 
   private select(id: string): void {
+    this.generation++
+    this.loading = false
+    this.deltaMergedAt = 0
+    this.removedVersions.clear()
     this.listId = id
     this.done = id === 'smart:done'
     this.doneOpen = false
@@ -875,10 +976,19 @@ export struct Tasks {
   }
 
   private rebuildView(): void {
+    if (!this.paneActive) {
+      this.deferredView = true
+      return
+    }
+    this.deferredView = false
+    const dates = new TaskDates()
+    const board = this.view === 1
+    const grouped = this.route === 'todos' && this.view === 0
+    const week = this.view === 2
     const selected = new Set<string>()
-    const weekDays = this.day ? this.week() : []
+    const weekDays = week && this.day ? this.week() : []
     const weekDotSet = new Set<string>()
-    for (const row of this.instances) {
+    for (const row of week ? this.instances : []) {
       const occDay = localStamp(str(row, 'occurrenceAt'), this.zone).slice(0, 10)
       if (occDay) weekDotSet.add(occDay)
       if (occDay === this.day) selected.add(str(row, 'taskId'))
@@ -901,24 +1011,24 @@ export struct Tasks {
       if (this.listId === 'smart:done' && row.status !== 'done') continue
       if (this.listId === 'smart:today') {
         if (row.status === 'done') {
-          if (row.completedAt && localStamp(str(row, 'completedAt'), this.zone).slice(0, 10) !== this.today) continue
-        } else if (!openToday(row, this.today, this.zone)) continue
+          if (row.completedAt && dates.day(str(row, 'completedAt'), this.zone) !== this.today) continue
+        } else if (!openToday(row, this.today, this.zone, dates)) continue
       } else if (!this.listId.startsWith('smart:') && row.listId !== this.listId &&
         !childLists.has(str(row, 'listId'))) continue
 
       const status = str(row, 'status')
-      if (status === 'todo') todoFiltered.push(row)
-      else if (status === 'doing') doingFiltered.push(row)
+      if (board && status === 'todo') todoFiltered.push(row)
+      else if (board && status === 'doing') doingFiltered.push(row)
       else if (status === 'done') doneFiltered.push(row)
 
-      const dueDay = localStamp(str(row, 'dueAt'), this.zone).slice(0, 10)
+      const dueDay = week ? dates.day(str(row, 'dueAt'), this.zone) : ''
       if (dueDay && (wantDone ? status === 'done' : status !== 'done' && status !== 'canceled')) {
         weekDotSet.add(dueDay)
       }
 
       if (this.view === 2) {
         if (selected.has(str(row, 'id')) || dueDay === this.day) mainFiltered.push(row)
-      } else if ((status === 'done') === wantDone) {
+      } else if (!board && (status === 'done') === wantDone) {
         mainFiltered.push(row)
       }
     }
@@ -926,15 +1036,18 @@ export struct Tasks {
     for (const row of overlaidItems) lookup.set(str(row, 'id'), row)
     this.taskLookup = lookup
 
-    const vis = ordered(mainFiltered, this.sort, this.asc, this.zone)
-    const sections = taskSections(vis, this.lists, this.listId, this.zone, wantDone)
+    const vis: Obj[] = board || !mainFiltered.length ? [] : ordered(mainFiltered, this.sort, this.asc, this.zone, dates)
+    const sections: TaskSection[] = grouped ? taskSections(vis, this.lists, this.listId, this.zone, wantDone, dates) : []
     this.cachedVisible = vis
     this.cachedSections = sections
-    this.cachedTodo = ordered(todoFiltered, this.sort, this.asc, this.zone)
-    this.cachedDoing = ordered(doingFiltered, this.sort, this.asc, this.zone)
-    this.cachedDone = ordered(doneFiltered, this.sort, this.asc, this.zone)
+    this.cachedTodo = board ? ordered(todoFiltered, this.sort, this.asc, this.zone, dates) : []
+    this.cachedDoing = board ? ordered(doingFiltered, this.sort, this.asc, this.zone, dates) : []
+    const showDone = board || (grouped && this.listId.startsWith('smart:') && !wantDone)
+    this.cachedDone = showDone && doneFiltered.length ? ordered(doneFiltered, this.sort, this.asc, this.zone, dates) : []
 
-    this.visibleSource.update(vis)
+    this.visibleSource.update(grouped ? [] : vis)
+    this.todoSource.update(this.cachedTodo)
+    this.doingSource.update(this.cachedDoing)
     this.doneSource.update(this.cachedDone)
     const activeKeys = new Set<string>()
     for (const section of sections) {
@@ -950,7 +1063,7 @@ export struct Tasks {
     const delaySource = this.route === 'today'
       ? rows(this.dashboard, 'tasks').map((row: Obj) => taskWrites.overlay(row))
       : overlaidItems
-    this.cachedDelayed = delaySource.filter((item: Obj) => !item.deletedAt && !item.calendarKey && overdue(item, this.zone))
+    this.cachedDelayed = delaySource.filter((item: Obj) => !item.deletedAt && !item.calendarKey && dates.late(item, this.zone))
     this.cachedWeekDays = weekDays
     const dots: string[] = []
     for (const d of weekDays) {
@@ -1195,21 +1308,27 @@ export struct Tasks {
   }
 
   @Builder
-  taskRows(read: () => Obj[]) {
+  taskRows(read: () => Obj[], source: TaskRowSource) {
     // A value passed to a local @Builder is a snapshot. Read the collection in
     // the rendering context so a completed task or a new date refreshes the rows.
-    if (read().length) {
+    if (read().length > 8) {
+      List() {
+        LazyForEach(source, (row: Obj) => {
+          ListItem() {
+            this.virtualTaskRow(row)
+          }
+        }, (row: Obj) => rowStamp(row))
+      }.width('100%').height(480).cachedCount(3)
+        .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+        .edgeEffect(VScroll.edge, VScroll.nested).borderRadius(VRadius.panel).clip(true)
+    } else if (read().length) {
       Column() {
         ForEach(read(), (row: Obj) => {
-          TaskLine({ task: this.taskById(str(row, 'id'), row), zone: this.zone, inToday: this.route === 'today' || this.listId === 'smart:today',
-            showMenu: this.paneWidth >= 460 && this.view !== 1,
-            lists: this.lists, tags: this.tags, selected: this.selectedId === str(row, 'id'),
-            open: (id: string) => this.go('task', id), check: (task: Obj) => this.check(task),
-            shortcut: (task: Obj, action: string, value: string) => this.shortcut(task, action, value) })
+          this.virtualTaskRow(row)
         }, (row: Obj) => str(row, 'id'))
       }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(VRadius.panel)
         .border({ width: 0.5, color: $r('app.color.line') }).shadow(VShadow.card).clip(true)
-    } else if (!this.loading) {
+    } else if (!this.loading && !(this.route === 'today' && this.cursor)) {
       this.emptyTasksCard()
     }
   }
@@ -1233,8 +1352,8 @@ export struct Tasks {
           .backgroundColor($r('app.color.dangerSoft')).borderRadius(VRadius.panel)
           .border({ width: 0.75, color: $r('app.color.line') })
       }
-      VSectionHeader({ title: '今天的待办', count: String(this.cachedVisible.length), tone: 'accent' })
-      this.taskRows(() => this.cachedVisible)
+      VSectionHeader({ title: '今天的待办', count: String(num(this.dashboard, 'taskTotal', this.cachedVisible.length)), tone: 'accent' })
+      this.taskRows(() => this.cachedVisible, this.visibleSource)
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -1253,7 +1372,7 @@ export struct Tasks {
                 .backgroundColor($r('app.color.surface')).padding({ left: 7, right: 7, top: 2, bottom: 2 })
                 .borderRadius(VRadius.pill)
             }.width('100%').padding({ left: VSpace.xs, right: VSpace.xs })
-            this.taskRows(() => this.boardItems(key))
+            this.taskRows(() => this.boardItems(key), index === 0 ? this.todoSource : index === 1 ? this.doingSource : this.doneSource)
           }.alignItems(HorizontalAlign.Start).width(Math.max(224, (this.paneWidth - 56) / 3))
             .padding(VSpace.sm).backgroundColor($r('app.color.secondarySurface'))
             .borderRadius(VRadius.panel).border({ width: 0.5, color: $r('app.color.line') })
@@ -1412,10 +1531,11 @@ export struct Tasks {
   build() {
     Column({ space: 6 }) {
       if (this.route === 'task') {
-        TaskEditor({ entityId: this.entityId, initialTitle: this.initialTitle, initialList: this.initialList,
+        TaskEditor({ pageKey: this.pageKey, draftTab: this.draftTab, paneActive: this.paneActive,
+          entityId: this.entityId, initialTitle: this.initialTitle, initialList: this.initialList,
           initialDay: this.initialDay, revision: this.revision, paneWidth: this.paneWidth, go: this.go, back: this.back })
       } else if (this.route === 'schedule') {
-        Schedule({ entityId: this.entityId, revision: this.revision, paneWidth: this.paneWidth,
+        Schedule({ pageKey: this.pageKey, paneActive: this.paneActive, entityId: this.entityId, revision: this.revision, paneWidth: this.paneWidth,
           showProfile: this.showProfile, go: this.go, onDraftContext: this.onDraftContext })
       } else {
         if (this.route === 'todos') {
@@ -1433,7 +1553,7 @@ export struct Tasks {
             }
             if (this.route === 'today' && this.loaded) {
               ListItem() {
-                Today({ dashboard: this.dashboard, revision: this.todayVersion, zone: this.zone, paneWidth: this.paneWidth, go: this.go,
+                Today({ paneActive: this.paneActive, dashboard: this.dashboard, revision: this.todayVersion, zone: this.zone, paneWidth: this.paneWidth, go: this.go,
                   check: (row: Obj) => this.check(row), energyChange: (dirty: boolean, saving: boolean) => {
                     this.energyDirty = dirty
                     this.energySaving = saving
@@ -1530,6 +1650,9 @@ export struct Tasks {
               }
             }
           }.width('100%').height('100%').cachedCount(6).edgeEffect(VScroll.edge, VScroll.page)
+            .onReachEnd(() => {
+              if (this.route === 'todos' && this.view === 0 && this.cachedVisible.length > 8 && !this.error) this.more()
+            })
           }.width('100%').height('100%').onRefreshing(() => {
             this.refresh().finally(() => { this.pulling = false })
           }).bindSheet($$this.showLists, this.listsSheet(), {

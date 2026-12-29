@@ -271,6 +271,7 @@ struct CatalogGroupSection {
 
 @Component
 export struct Routines {
+  @Prop pageKey: number = 0
   @Prop @Watch('load') revision: number
   @Prop @Watch('onRouteChange') route: string
   @Prop @Watch('onRouteChange') entityId: string
@@ -333,7 +334,7 @@ export struct Routines {
     guard.set(this.guardedRoute, this.guardedId, () => {
       return allowLeave(this.getUIContext(), this.isEditorDirty() || !!this.note.trim() || !!this.mood.trim(),
         this.phase.saving || this.uploadingCover || this.savingEnergy)
-    })
+    }, undefined, this.pageKey)
   }
 
   aboutToAppear(): void {
@@ -348,7 +349,7 @@ export struct Routines {
     this.threadPhase.dispose()
     this.energyPhase.dispose()
     this.catalogPhase.dispose()
-    guard.clear(this.guardedRoute, this.guardedId)
+    guard.clear(this.guardedRoute, this.guardedId, this.pageKey)
   }
 
   private onPaneChange(): void {
@@ -357,7 +358,7 @@ export struct Routines {
 
   private onRouteChange(): void {
     const routeChanged = this.route !== this.guardedRoute
-    guard.clear(this.guardedRoute, this.guardedId)
+    guard.clear(this.guardedRoute, this.guardedId, this.pageKey)
     this.installGuard()
     if (routeChanged) {
       this.sheetOpen = false

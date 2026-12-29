@@ -161,6 +161,54 @@ try {
   assert.notEqual(reattached.id, native.id)
   assert.equal((await client.post('/push-devices', { provider: 'huawei', token: uid })).id, android.id)
   await client.del('/push-devices/' + reattached.id)
+
+  // Same key, start moved to yesterday, end still inside today's snapshot.
+  const probeId = randomUUID()
+  const overlapping = { title: '跨日样例', key: 'harmony:' + probeId + ':1:7',
+    start: atZone(day + 'T00:30', zone), end: atZone(day + 'T01:00', zone), allDay: false }
+  const syncInput = { source: 'harmony', installationId: probeId, ...span, events: [overlapping] }
+  const inside = await client.post('/tasks/device-calendar', syncInput)
+  assert.equal(inside.created, 1)
+  const old = (await pool.query('SELECT id FROM tasks WHERE user_id=$1 AND calendar_key=$2 AND deleted_at IS NULL',
+    [user, overlapping.key])).rows[0]
+  assert.ok(old)
+  const during = { ...overlapping, start: atZone(shiftDay(day, -1) + 'T23:30', zone) }
+  const shifted = await client.post('/tasks/device-calendar', { ...syncInput, events: [during] })
+  const stored = (await pool.query('SELECT deleted_at, calendar_key, start_at FROM tasks WHERE user_id=$1 AND id=$2',
+    [user, old.id])).rows[0]
+  const repeated = await client.post('/tasks/device-calendar', { ...syncInput, events: [during] })
+  assert.equal(shifted.updated, 1)
+  assert.equal(shifted.removed, 0)
+  assert.equal(stored.deleted_at, null)
+  assert.equal(stored.calendar_key, overlapping.key)
+  assert.equal(new Date(stored.start_at).toISOString(), during.start)
+  assert.deepEqual([repeated.created, repeated.updated, repeated.removed], [0, 0, 0])
+
+  // The overnight mirror is still open. Add 98, 99 and 100 other tasks.
+  const batch = Array.from({ length: 100 }, (_, i) => ({
+    ...overlapping, key: 'harmony:' + probeId + ':1:' + (100 + i), title: '样例-' + i
+  }))
+  for (const total of [99, 100, 101]) {
+    await client.post('/tasks/device-calendar', { ...syncInput, events: [during, ...batch.slice(0, total - 1)] })
+    const dashboard = await client.get('/today')
+    const first = rows(dashboard, 'tasks')
+    assert.equal(dashboard.taskTotal, total)
+    assert.equal(first.length, Math.min(total, 100))
+    if (total <= 100) {
+      assert.equal(dashboard.nextCursor, null)
+    } else {
+      assert.ok(dashboard.nextCursor)
+      const tail = await client.get(listPath('smart:today', str(dashboard, 'nextCursor')))
+      assert.equal(tail.nextCursor, null)
+      assert.equal(rows(tail).length, 1)
+      assert.equal(new Set(first.concat(rows(tail)).map(item => item.id)).size, total)
+    }
+  }
+  await client.post('/tasks/' + old.id + '/complete', {})
+  const afterCompletion = await client.get('/today')
+  assert.equal(afterCompletion.taskTotal, 100)
+  assert.equal(afterCompletion.doneTodayCount, 1)
+
   await client.logout()
   assert.equal(saved, '')
   console.log('HarmonyOS → Vital Fastify → PostgreSQL OK, ' + calls + ' requests')

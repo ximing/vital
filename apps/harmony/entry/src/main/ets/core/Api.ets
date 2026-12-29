@@ -178,7 +178,7 @@ export function cancelPending(tag?: string): number {
   return cancelled
 }
 
-async function send(method: string, path: string, token: string, body?: Obj): Promise<Obj> {
+async function send(method: string, path: string, token: string, body?: Obj, widget: boolean = false): Promise<Obj> {
   const headers: rcp.RequestHeaders = { 'accept': 'application/json' }
   if (token) headers.authorization = 'Bearer ' + token
   if (body !== undefined) headers['content-type'] = 'application/json'
@@ -191,7 +191,9 @@ async function send(method: string, path: string, token: string, body?: Obj): Pr
     const request = new rcp.Request(apiOrigin() + '/api/v1' + path, method, headers,
       body === undefined ? undefined : JSON.stringify(body))
     request.configuration = {
-      transfer: { autoRedirect: false, timeout: { connectMs: 12000, transferMs: 90000 } }
+      transfer: { autoRedirect: false, timeout: widget ?
+        (method === 'POST' ? { connectMs: 1200, transferMs: 2400 } : { connectMs: 2000, transferMs: 4000 }) :
+        { connectMs: 12000, transferMs: 90000 } }
     }
     entry = { request: request, holder: holder, tag: cleanPath, cancelled: false }
     pendingTransfers.add(entry)
@@ -229,29 +231,24 @@ async function compressImage(fd: number, mime: string, size: number, square: boo
   let packer: image.ImagePacker | undefined = undefined
   try {
     source = image.createImageSource(fd)
-    if (square) {
-      pixelMap = await source.createPixelMap()
-      const pmInfo = await pixelMap.getImageInfo()
-      const w = pmInfo.size.width
-      const h = pmInfo.size.height
-      const side = Math.min(w, h)
-      if (side > 0) {
-        const x = Math.floor((w - side) / 2)
-        const y = Math.floor((h - side) / 2)
-        await pixelMap.crop({ x: x, y: y, size: { width: side, height: side } })
-        if (side > 1024) {
-          const ratio = 1024 / side
-          await pixelMap.scale(ratio, ratio)
-        }
-      }
-      packer = image.createImagePacker()
-      const packOpts: image.PackingOption = { format: 'image/jpeg', quality: 85 }
-      const packed = await packer.packToData(pixelMap, packOpts)
-      return packed.byteLength > 0 ? packed : null
-    }
     const info = await source.getImageInfo()
     const width = info.size.width
     const height = info.size.height
+    if (square) {
+      const side = Math.min(width, height)
+      if (side <= 0) throw new Error('无法读取图片尺寸')
+      const edge = Math.min(1024, side)
+      pixelMap = await source.createPixelMap({
+        desiredRegion: { x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2),
+          size: { width: side, height: side } },
+        desiredSize: { width: edge, height: edge },
+        cropAndScaleStrategy: image.CropAndScaleStrategy.CROP_FIRST
+      })
+      packer = image.createImagePacker()
+      const packed = await packer.packToData(pixelMap, { format: 'image/jpeg', quality: 85 })
+      if (!packed.byteLength) throw new Error('头像编码失败')
+      return packed
+    }
     const maxEdge = Math.max(width, height)
     const resized = maxEdge > 2048 && width > 0 && height > 0
     const options: image.DecodingOptions = {}
@@ -268,6 +265,7 @@ async function compressImage(fd: number, mime: string, size: number, square: boo
     const packed = await packer.packToData(pixelMap, packOpts)
     return packed.byteLength > 0 && (resized || packed.byteLength < size) ? packed : null
   } catch (e) {
+    if (square) throw new Error('无法处理头像，请换一张图片重试')
     vLog.warn('Api', 'compressImage fallback to original', e as Error)
     return null
   } finally {
@@ -341,7 +339,7 @@ function shallowClone(src: Obj): Obj {
   return copy
 }
 
-class VitalApi extends Session {
+export class VitalApi extends Session {
   private sharedInFlight: Map<string, Promise<Obj>> = new Map()
   private sharedCache: Map<string, SharedCacheEntry> = new Map()
   private sharedEpoch: number = 0
@@ -380,6 +378,13 @@ class VitalApi extends Session {
     const epoch = this.sharedEpoch
     const pending = this.get(path).then((res: Obj) => {
       if (this.sharedEpoch === epoch && owner === str(this.user, 'id') && ttlMs > 0) {
+        if (this.sharedCache.size >= 32) {
+          const time = Date.now()
+          this.sharedCache.forEach((entry: SharedCacheEntry, pathKey: string) => {
+            if (entry.expiresAt <= time) this.sharedCache.delete(pathKey)
+          })
+          if (this.sharedCache.size >= 32) this.sharedCache.clear()
+        }
         this.sharedCache.set(key, { expiresAt: Date.now() + ttlMs, value: res })
       }
       return res
@@ -617,3 +622,23 @@ class VitalApi extends Session {
 }
 
 export const api = new VitalApi(send, new SecureStore())
+
+// FormExtensionAbility can outlive a login in another process. A stale renewal must
+// never overwrite (or clear) the new session's shared vault.
+export function createFormApi(current: () => boolean): VitalApi {
+  const store = new SecureStore()
+  const vault: Vault = {
+    read: (): string => current() ? store.read() : '',
+    write: (value: string): void => {
+      if (!current()) throw new Error('卡片会话已失效')
+      store.write(value)
+    },
+    clear: (): void => {
+      // Only the UI process owns sign-out and removal of the shared credential.
+    }
+  }
+  return new VitalApi((method: string, path: string, token: string, body?: Obj): Promise<Obj> => {
+    if (!current()) return Promise.reject(new Error('卡片会话已失效'))
+    return send(method, path, token, body, true)
+  }, vault)
+}

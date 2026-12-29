@@ -1,3 +1,5 @@
+import { openDrafts, closeDrafts, hasLocalDraft } from '../core/Drafts'
+import { startDiagnostics, stopDiagnostics } from '../core/Diagnostics'
 import { VScroll } from '../design/Scrolling'
 import { VRadius, VSize, VSpace, VType } from '../design/Tokens'
 import { VAction, VIconButton } from '../design/Controls'
@@ -17,7 +19,7 @@ import { readerSpeech } from '../core/ReaderSpeech'
 import { checkUpdates, updateForeground } from '../core/Store'
 import { taskWrites } from '../core/TaskWrites'
 import { parseWidgetAction } from '../widgets/WidgetModel'
-import { clearWidgets, refreshWidgets } from '../widgets/WidgetStore'
+import { beginWidgets, clearWidgets, refreshWidgets } from '../widgets/WidgetStore'
 import { AiNotice } from '../features/AiNotice'
 import { canParseTask, quickCreate, todayIn, WEEK } from '../features/tasks/Model'
 import { markTask } from '../features/tasks/Controls'
@@ -89,7 +91,8 @@ struct Index {
   private navigating: boolean = false
   private refreshTimer: number = -1
   private pendingScopes: Set<string> = new Set()
-  private foreground: boolean = true
+  @State private foreground: boolean = true
+  private pageRevisions: Map<number, number> = new Map()
   private offChange: () => void = () => {}
   private offExpired: () => void = () => {}
   private offStatus: () => void = () => {}
@@ -129,6 +132,7 @@ struct Index {
   private syncWidgets(): void {
     const context = this.getUIContext().getHostContext()
     if (context && this.state === 'ready' && !this.offlineSession && device.privacyAccepted()) {
+      beginWidgets(context)
       refreshWidgets(context as common.UIAbilityContext).catch(() => {})
     }
   }
@@ -200,6 +204,7 @@ struct Index {
   }
 
   private resetTabs(): void {
+    this.pageRevisions.clear()
     this.sessionEpoch++
     this.tabStacks = {}
     this.mountedTabs = []
@@ -213,7 +218,11 @@ struct Index {
     if (owner && this.currentOwner && this.currentOwner !== owner) {
       this.resetTabs()
     }
-    if (owner) this.currentOwner = owner
+    if (owner) {
+      this.currentOwner = owner
+      const context = this.getUIContext().getHostContext()
+      if (context) openDrafts(context.filesDir, owner)
+    }
   }
 
   private stackForTab(tab: string): Page[] {
@@ -230,9 +239,8 @@ struct Index {
     for (let i = 0; i < this.stack.length && entries.length < 5; i++) {
       const page = this.stack[i]
       if (!Object.keys(titles).includes(page.route)) continue
-      if (i > 0 && page.route === 'task' && !page.id) continue
-      if (i > 0 && page.route === 'capture') continue
-      entries.push({ route: page.route, id: page.id.slice(0, 128) })
+      // Never copy incoming capture text, URLs or draft bodies into continuation data.
+      entries.push({ route: page.route, id: page.route === 'capture' ? '' : page.id.slice(0, 128) })
     }
     if (!entries.length) return
     const snapshot: RecoverySnapshot = {
@@ -293,7 +301,8 @@ struct Index {
           recovered.push(new Page(route, id, ++this.seq))
         } else {
           if (tabs.includes(route) || !Object.keys(titles).includes(route)) continue
-          if ((route === 'task' && !id) || route === 'capture') continue
+          if (route === 'capture' && id) continue
+          if (!id && (route === 'task' || route === 'capture') && !hasLocalDraft(recovered[0].route, route)) continue
           recovered.push(new Page(route, id, ++this.seq))
         }
       }
@@ -324,6 +333,7 @@ struct Index {
     this.reconnecting = true
     try {
       if (await api.restore()) {
+        this.ensureOwnerSession()
         this.offlineSession = false
         this.cachedOfflineUser = null
         this.offline = false
@@ -351,6 +361,7 @@ struct Index {
       this.state = 'privacy'
       return
     }
+    startDiagnostics()
     this.state = 'boot'
     this.error = ''
     this.cachedOfflineUser = null
@@ -362,6 +373,8 @@ struct Index {
         this.ready(this.initialTab())
       } else {
         device.clearCachedUserProfile()
+        const context = this.getUIContext().getHostContext()
+        if (context) clearWidgets(context).catch(() => {})
         this.state = 'login'
       }
     } catch (err) {
@@ -415,6 +428,7 @@ struct Index {
     this.stopOfflineReconnect()
     this.offlineSession = false
     this.cachedOfflineUser = null
+    closeDrafts(explicitLogout)
     this.currentOwner = ''
     this.resetTabs()
     try {
@@ -422,7 +436,7 @@ struct Index {
       AppStorage.setOrCreate('vital.recoveredState', '')
     } catch {}
     sync.stop(true)
-    readerSpeech.stop().catch(() => {})
+    readerSpeech.release().catch(() => {})
     device.disconnect().catch(() => {})
     const context = this.getUIContext().getHostContext()
     if (context) clearWidgets(context as common.UIAbilityContext).catch(() => {})
@@ -476,7 +490,6 @@ struct Index {
 
   onPageHide(): void {
     this.saveRecoverySnapshot()
-    this.syncWidgets()
     this.foreground = false
     AppStorage.setOrCreate('vital_foreground', false)
     clearTimeout(this.updateTimer)
@@ -493,7 +506,8 @@ struct Index {
 
   aboutToDisappear(): void {
     this.onPageHide()
-    readerSpeech.stop().catch(() => {})
+    stopDiagnostics()
+    readerSpeech.release().catch(() => {})
     clearTimeout(this.refreshTimer)
     this.refreshTimer = -1
     this.offChange()
@@ -690,6 +704,9 @@ struct Index {
       for (const key of Object.keys(this.tabStacks)) {
         nextMap[key] = this.tabStacks[key]
       }
+      for (const old of this.stackForTab(nextTab)) {
+        if (!pages.some((item: Page) => item.key === old.key)) this.pageRevisions.delete(old.key)
+      }
       nextMap[nextTab] = pages
       this.tabStacks = nextMap
       if (!this.mountedTabs.includes(nextTab)) {
@@ -724,7 +741,7 @@ struct Index {
       for (let i = this.stack.length - 1; i >= 0; i--) {
         const item = this.stack[i]
         if (next.some((page: Page) => page.key === item.key)) break
-        if (!(await guard.allow(item.route, item.id))) return
+        if (!(await guard.allow(item.route, item.id, item.key))) return
       }
       if (this.state === 'ready' && owner === str(api.user, 'id')) {
         this.display(next)
@@ -977,6 +994,19 @@ struct Index {
     return this.layout.widthFor(this.stackForTab(tab), page)
   }
 
+  private paneActive(tab: string, page: Page): boolean {
+    return this.foreground && this.activeTab === tab && this.paneWidth(tab, page) > 0
+  }
+
+  // Freeze the revision delivered to a retained pane. On reveal the latest
+  // revision crosses the prop boundary once, regardless of missed invalidations.
+  private paneRevision(tab: string, page: Page): number {
+    if (!this.paneActive(tab, page)) return this.pageRevisions.get(page.key) ?? 0
+    const next = this.revisionFor(page.route)
+    this.pageRevisions.set(page.key, next)
+    return next
+  }
+
   private paneGap(tab: string, page: Page): number {
     const stack = this.stackForTab(tab)
     return page.key === stack[Math.max(0, stack.length - 2)].key ? this.layout.gap : 0
@@ -1028,7 +1058,9 @@ struct Index {
       }
       Column() {
         if (['today', 'todos', 'schedule', 'task'].includes(page.route)) {
-          Tasks({ route: page.route, entityId: page.id, initialTitle: page.initialTitle, revision: this.taskRevision,
+          Tasks({ route: page.route, entityId: page.id, initialTitle: page.initialTitle,
+            pageKey: page.key, draftTab: tab, selectedKey: this.top(this.stackForTab(tab)).key,
+            paneActive: this.paneActive(tab, page), revision: this.paneRevision(tab, page),
             initialList: page.route === 'task' ? page.initialList : '',
             initialDay: page.route === 'task' ? page.initialDay : '',
             showProfile: !this.layout.rail && page.route === tab,
@@ -1040,7 +1072,8 @@ struct Index {
             paneWidth: this.paneWidth(tab, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         } else if (['inbox', 'capture', 'article', 'reports', 'report', 'search'].includes(page.route)) {
-          Library({ route: page.route, entityId: page.id, revision: this.revisionFor(page.route),
+          Library({ route: page.route, entityId: page.id, pageKey: page.key, draftTab: tab,
+            paneActive: this.paneActive(tab, page), revision: this.paneRevision(tab, page),
             reportPeriod: this.reportPeriod, reportDate: this.reportDate,
             rememberReport: (period: string, at: string) => {
               this.reportPeriod = period
@@ -1051,10 +1084,11 @@ struct Index {
             paneWidth: this.paneWidth(tab, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         } else if (page.route === 'me' || page.route === 'account') {
-          Account({ route: page.route, revision: this.personalRevision,
+          Account({ route: page.route, pageKey: page.key, revision: this.paneRevision(tab, page),
             go: (route: string, id: string) => this.open(page, route, id) })
         } else {
-          Personal({ route: page.route, entityId: page.id, revision: this.revisionFor(page.route), selectionRevision: this.selectionRevision,
+          Personal({ route: page.route, entityId: page.id, pageKey: page.key, paneActive: this.paneActive(tab, page),
+            revision: this.paneRevision(tab, page), selectionRevision: this.selectionRevision,
             paneWidth: this.paneWidth(tab, page),
             go: (route: string, id: string) => this.open(page, route, id), back: () => this.back(page) })
         }

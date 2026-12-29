@@ -1,7 +1,10 @@
 import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { formBindingData, formProvider } from '@kit.FormKit'
-import { api } from '../core/Api'
+import { fileIo as fs } from '@kit.CoreFileKit'
+import { util } from '@kit.ArkTS'
+import { api, createFormApi, VitalApi } from '../core/Api'
+import { readText, removeFile, replaceText } from '../core/LocalFile'
 import { Obj, num, obj, rows, str } from '../core/Json'
 import { vLog } from '../core/Log'
 import { PRIVACY_VERSION } from '../core/Privacy'
@@ -16,9 +19,87 @@ import {
 } from './WidgetModel'
 
 const PREF_NAME = 'vital_widget_v1'
-const SNAPSHOT_KEY = 'snapshot'
 const FORMS_KEY = 'forms'
-const DEVICE_PREF = 'vital_device'
+interface WidgetOwner {
+  id: string
+  session: string
+  privacy: string
+}
+
+let uiSession = ''
+let formSession = ''
+let formApi: VitalApi | undefined = undefined
+let syncing = 0
+let completionTail: Promise<void> = Promise.resolve()
+const pendingCompletions: Map<string, Promise<void>> = new Map()
+let queued = false
+let completing: number = 0
+let refreshVersion = 0
+let lastRevision = ''
+
+function marker(context: common.Context): string {
+  return context.filesDir + '/widget-owner.json'
+}
+
+function cachePath(context: common.Context, session: string): string {
+  return context.filesDir + '/widget-' + session + '.json'
+}
+
+// The UI and extension share files but not JS globals. Use a stable lock inode:
+// never lock a snapshot that replaceText will rename, or hold a lock over HTTP.
+async function withWidgetLock(context: common.Context, action: () => void): Promise<boolean> {
+  try {
+    const lock = await fs.open(context.filesDir + '/widget.lock', fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE)
+    try {
+      await lock.lock(true)
+      try { action() } finally { lock.unlock() }
+    } finally {
+      await fs.close(lock)
+    }
+    return true
+  } catch (e) {
+    vLog.warn('WidgetStore', 'snapshot lock or write failed', e as Error)
+    return false
+  }
+}
+
+function retireSnapshot(context: common.Context, session: string): void {
+  const path = cachePath(context, session)
+  removeFile(path + '.latest')
+  removeFile(path)
+}
+
+function ownerOf(context: common.Context): WidgetOwner | undefined {
+  try {
+    const raw = readText(marker(context))
+    if (!raw) return undefined
+    const owner = JSON.parse(raw) as WidgetOwner
+    if (owner.privacy === PRIVACY_VERSION && owner.id && /^[a-fA-F0-9-]+$/.test(owner.session)) return owner
+  } catch {}
+  return undefined
+}
+
+// Only the consenting, authenticated UI creates a generation. Never adopt an
+// earlier generation, even when the same account signs back in.
+export function beginWidgets(context: common.Context): void {
+  const id = str(api.user, 'id')
+  if (!id || !api.hello()) return
+  const prior = ownerOf(context)
+  if (prior && prior.id === id && prior.session === uiSession) return
+  refreshVersion++
+  syncing = 0
+  queued = false
+  uiSession = ''
+  removeFile(marker(context))
+  if (prior) retireSnapshot(context, prior.session)
+  try {
+    const next: WidgetOwner = { id: id, session: util.generateRandomUUID(true), privacy: PRIVACY_VERSION }
+    replaceText(marker(context), JSON.stringify(next))
+    uiSession = next.session
+  } catch (e) {
+    vLog.warn('WidgetStore', 'cannot create widget session', e as Error)
+  }
+}
 
 function openStore(context: common.Context, name: string): preferences.Preferences | undefined {
   try {
@@ -32,37 +113,18 @@ function openStore(context: common.Context, name: string): preferences.Preferenc
   }
 }
 
-export function widgetPrivacyAccepted(context: common.Context): boolean {
-  const store = openStore(context, DEVICE_PREF)
-  if (!store) return false
-  try {
-    return store.getSync('privacy.version', '') === PRIVACY_VERSION
-  } catch {
-    return false
-  }
-}
-
 export function readWidgetSnapshot(context: common.Context): WidgetSnapshot {
-  const store = openStore(context, PREF_NAME)
-  if (store) {
+  const owner = ownerOf(context)
+  if (owner) {
     try {
-      const raw = store.getSync(SNAPSHOT_KEY, '') as string
+      const raw = readText(cachePath(context, owner.session))
       if (raw) {
         const parsed = JSON.parse(raw) as WidgetSnapshot
-        if (parsed && typeof parsed.today === 'string') return parsed
+        if (parsed && typeof parsed.today === 'string' && ownerOf(context)?.session === owner.session) return parsed
       }
     } catch {}
   }
   return emptyWidgetSnapshot(false)
-}
-
-export function writeWidgetSnapshot(context: common.Context, snapshot: WidgetSnapshot): void {
-  const store = openStore(context, PREF_NAME)
-  if (!store) return
-  try {
-    store.putSync(SNAPSHOT_KEY, JSON.stringify(snapshot))
-    store.flushSync()
-  } catch {}
 }
 
 export function readFormDimensions(context: common.Context): Record<string, string> {
@@ -81,6 +143,7 @@ function writeFormDimensions(context: common.Context, map: Record<string, string
   const store = openStore(context, PREF_NAME)
   if (!store) return
   try {
+    store.deleteSync('snapshot') // retire the unscoped v1 snapshot
     store.putSync(FORMS_KEY, JSON.stringify(map))
     store.flushSync()
   } catch {}
@@ -111,104 +174,170 @@ export function createCardBinding(snapshot: WidgetSnapshot, dimension: string): 
   return formBindingData.createFormBindingData(toFormPayload(snapshot, dimension))
 }
 
-export async function pushSnapshotToAllForms(context: common.Context, snapshot: WidgetSnapshot): Promise<void> {
-  const map = readFormDimensions(context)
-  try {
-    const running = await formProvider.getPublishedRunningFormInfos()
-    let changed = false
-    for (const info of running) {
-      if (info.formId && !map[info.formId]) {
-        map[info.formId] = '2*4'
-        changed = true
-      }
-    }
-    if (changed) writeFormDimensions(context, map)
-  } catch {}
-
-  const ids = Object.keys(map)
-  for (const id of ids) {
+// Reconcile an update already in flight when logout, switch or completion overtakes it.
+export async function publishCard(context: common.Context, id: string, dimension: string): Promise<void> {
+  let session = ownerOf(context)?.session
+  let version = refreshVersion
+  while (true) {
+    const snapshot = readWidgetSnapshot(context)
     try {
-      await formProvider.updateForm(id, createCardBinding(snapshot, map[id]))
+      await formProvider.updateForm(id, createCardBinding(snapshot, dimension))
     } catch (e) {
       vLog.warn('WidgetStore', 'updateForm failed', e as Error)
-      // Form may have been removed while app was inactive; keep registry tidy on next lifecycle event.
     }
+    const latest = ownerOf(context)?.session
+    if (session === latest && version === refreshVersion &&
+      snapshot.revision === readWidgetSnapshot(context).revision) return
+    session = latest
+    version = refreshVersion
   }
+}
+
+async function activeForms(context: common.Context, target: string): Promise<Record<string, string>> {
+  const map = readFormDimensions(context)
+  if (target && !map[target]) map[target] = '2*4'
+  try {
+    const running = await formProvider.getPublishedRunningFormInfos()
+    for (const info of running) {
+      if (info.formId && !map[info.formId]) map[info.formId] = '2*4'
+    }
+  } catch {}
+  // Only the extension's register/unregister callbacks write the dimension registry.
+  return map
+}
+
+async function publish(context: common.Context, map: Record<string, string>): Promise<void> {
+  await Promise.all(Object.keys(map).map((id: string) => publishCard(context, id, map[id])))
 }
 
 export async function clearWidgets(context: common.Context): Promise<void> {
-  const empty = emptyWidgetSnapshot(false)
-  writeWidgetSnapshot(context, empty)
-  await pushSnapshotToAllForms(context, empty)
+  const owner = ownerOf(context)
+  refreshVersion++
+  syncing = 0
+  queued = false
+  uiSession = ''
+  formApi = undefined
+  formSession = ''
+  removeFile(marker(context))
+  if (owner) retireSnapshot(context, owner.session)
+  await publish(context, await activeForms(context, ''))
 }
 
-async function ensureSession(context: common.Context): Promise<boolean> {
-  if (!widgetPrivacyAccepted(context)) return false
-  if (api.hello() && str(api.user, 'id')) return true
-  try {
-    return await api.restore()
-  } catch {
-    return false
+function clientFor(context: common.Context, owner: WidgetOwner): VitalApi {
+  if (owner.session === uiSession) return api
+  if (!formApi || formSession !== owner.session) {
+    formSession = owner.session
+    formApi = createFormApi(() => ownerOf(context)?.session === owner.session)
+    formApi.addExpiredListener(() => {
+      if (ownerOf(context)?.session !== owner.session) return
+      retireSnapshot(context, owner.session)
+      activeForms(context, '').then((map: Record<string, string>) => publish(context, map)).catch(() => {})
+    })
   }
+  return formApi
 }
 
-async function hasActiveForms(context: common.Context, targetFormId: string): Promise<boolean> {
-  if (targetFormId) return true
-  const map = readFormDimensions(context)
-  if (Object.keys(map).length > 0) return true
-  try {
-    const running = await formProvider.getPublishedRunningFormInfos()
-    if (running.length > 0) {
-      let changed = false
-      for (const info of running) {
-        if (info.formId && !map[info.formId]) {
-          map[info.formId] = '2*4'
-          changed = true
-        }
-      }
-      if (changed) writeFormDimensions(context, map)
-      return true
-    }
-  } catch {}
+function current(context: common.Context, owner: WidgetOwner, client: VitalApi, version: number): boolean {
+  return version === refreshVersion && ownerOf(context)?.session === owner.session &&
+    str(client.user, 'id') === owner.id && Boolean(client.hello())
+}
+
+async function ensureSession(context: common.Context, owner: WidgetOwner, client: VitalApi,
+  map: Record<string, string>): Promise<boolean> {
+  if (!client.hello() && client !== api) await client.restore()
+  if (client.hello() && str(client.user, 'id') === owner.id) return true
+  if (ownerOf(context)?.session === owner.session) {
+    retireSnapshot(context, owner.session)
+    await publish(context, Object.keys(map).length ? map : await activeForms(context, ''))
+  }
   return false
 }
 
-let syncing: boolean = false
-let queued: boolean = false
-let completing: number = 0
-let refreshVersion: number = 0
+async function reserveRefresh(context: common.Context, owner: WidgetOwner, client: VitalApi,
+  version: number): Promise<string> {
+  let ticket = ''
+  const path = cachePath(context, owner.session) + '.latest'
+  const locked = await withWidgetLock(context, () => {
+    if (!current(context, owner, client, version)) return
+    ticket = util.generateRandomUUID(true)
+    replaceText(path, ticket)
+    if (ownerOf(context)?.session !== owner.session) removeFile(path)
+  })
+  return locked ? ticket : ''
+}
+
+// A confirmed write supersedes any older reads. A refresh can only commit if
+// no other process has started a newer read or acknowledged a write since.
+async function commit(context: common.Context, owner: WidgetOwner, client: VitalApi, version: number,
+  ticket: string, snapshot: WidgetSnapshot | null, completedId: string = ''): Promise<boolean> {
+  let written = false
+  const path = cachePath(context, owner.session)
+  const locked = await withWidgetLock(context, () => {
+    if (!current(context, owner, client, version)) return
+    if (completedId) replaceText(path + '.latest', ticket)
+    else if (readText(path + '.latest') !== ticket) return
+    const next = snapshot ?? applyOptimisticComplete(readWidgetSnapshot(context), completedId)
+    if (!next.signedIn) return
+    next.revision = ticket
+    replaceText(path, JSON.stringify(next))
+    if (ownerOf(context)?.session !== owner.session) {
+      retireSnapshot(context, owner.session)
+      return
+    }
+    lastRevision = ticket
+    written = true
+  })
+  return locked && written
+}
 
 export async function refreshWidgets(context: common.Context, targetFormId: string = ''): Promise<WidgetSnapshot> {
-  if (completing > 0 || syncing) {
+  if (completing > 0 || syncing !== 0) {
     queued = true
     return readWidgetSnapshot(context)
   }
-  syncing = true
+  const version = ++refreshVersion
+  syncing = version
+  const owner = ownerOf(context)
   try {
-    if (!(await hasActiveForms(context, targetFormId))) {
+    const map = await activeForms(context, targetFormId)
+    if (!Object.keys(map).length || version !== refreshVersion) return readWidgetSnapshot(context)
+    if (!owner) {
+      await publish(context, map)
       return readWidgetSnapshot(context)
     }
-    const version = ++refreshVersion
-    const signedIn = await ensureSession(context)
-    if (completing > 0 || version !== refreshVersion) return readWidgetSnapshot(context)
-    if (!signedIn) {
-      const guest = emptyWidgetSnapshot(false)
-      writeWidgetSnapshot(context, guest)
-      await pushSnapshotToAllForms(context, guest)
-      return guest
-    }
-    const zone = str(api.user, 'timezone', 'Asia/Shanghai') || 'Asia/Shanghai'
-    const firstWeekday = num(api.user, 'weekStartsOn', num(obj(api.user, 'preferences'), 'firstWeekday', 1))
+    if (ownerOf(context)?.session !== owner.session) return readWidgetSnapshot(context)
+    const client = clientFor(context, owner)
+    if (!(await ensureSession(context, owner, client, map)) || !current(context, owner, client, version)) return readWidgetSnapshot(context)
+    const ticket = await reserveRefresh(context, owner, client, version)
+    if (!ticket || !current(context, owner, client, version)) return readWidgetSnapshot(context)
+    const previous = readWidgetSnapshot(context)
+    // A commit from the other process may be newer than this process's HTTP cache.
+    if (previous.revision && previous.revision !== lastRevision) client.clearSharedCache()
+    const zone = str(client.user, 'timezone', 'Asia/Shanghai') || 'Asia/Shanghai'
+    const firstWeekday = num(client.user, 'weekStartsOn', num(obj(client.user, 'preferences'), 'firstWeekday', 1))
     const today = todayIn(zone)
     const monthDays = calendarDays(today, 'month', firstWeekday === 1 ? 1 : 0)
 
+    const sameDay = previous.signedIn && previous.today === today && previous.timezone === zone
     const results = await Promise.all([
-      api.get('/today'),
-      api.get(calendarPath(monthDays, zone)).catch((): Obj => ({})),
-      api.get('/habits').catch((): Obj => ({})),
-      api.get(listPath('smart:done')).catch((): Obj => ({}))
+      client.getShared('/today'),
+      client.getShared(calendarPath(monthDays, zone)).catch((): Obj => ({})),
+      client.getShared('/habits').catch((): Obj => ({}))
     ])
-    if (completing > 0 || version !== refreshVersion) return readWidgetSnapshot(context)
+    if (!current(context, owner, client, version)) return readWidgetSnapshot(context)
+    let doneToday = num(results[0], 'doneTodayCount', -1)
+    if (doneToday < 0) {
+      // Compatibility with servers predating dashboard totals.
+      try {
+        const done = await client.getShared(listPath('smart:done'))
+        doneToday = rows(done).filter((task: Obj) =>
+          !task.habitId && task.status === 'done' && localStamp(str(task, 'completedAt'), zone).slice(0, 10) === today
+        ).length
+      } catch {
+        if (sameDay) doneToday = previous.doneCount
+      }
+    }
+    if (!current(context, owner, client, version) || todayIn(zone) !== today) return readWidgetSnapshot(context)
 
     const todayTasks = rows(results[0], 'tasks')
     const monthTasks = rows(results[1], 'instances').map((inst: Obj): Obj => {
@@ -221,28 +350,24 @@ export async function refreshWidgets(context: common.Context, targetFormId: stri
       return mapped
     })
     const habits = rows(results[2])
-    const doneToday = rows(results[3]).filter((task: Obj) =>
-      !task.habitId && task.status === 'done' && localStamp(str(task, 'completedAt'), zone).slice(0, 10) === today
-    ).length
-
-    const snapshot = buildWidgetSnapshot(todayTasks, monthTasks, habits, zone, firstWeekday, doneToday, today)
-    writeWidgetSnapshot(context, snapshot)
-    await pushSnapshotToAllForms(context, snapshot)
-    if (targetFormId) {
-      const dims = readFormDimensions(context)
-      try {
-        await formProvider.updateForm(targetFormId, createCardBinding(snapshot, dims[targetFormId] || '2*4'))
-      } catch (e) {
-        vLog.warn('WidgetStore', 'target updateForm failed', e as Error)
-      }
+    const snapshot = buildWidgetSnapshot(todayTasks, monthTasks, habits, zone, firstWeekday, doneToday, today,
+      num(results[0], 'taskTotal', -1))
+    if (sameDay && !Array.isArray(results[2].items)) {
+      snapshot.habitDone = previous.habitDone
+      snapshot.habitTotal = previous.habitTotal
     }
-    return snapshot
+    if (sameDay && !Array.isArray(results[1].instances)) {
+      snapshot.schedule = previous.schedule
+      if (previous.weekdays[0] === snapshot.weekdays[0]) snapshot.calendarCells = previous.calendarCells
+    }
+    if (await commit(context, owner, client, version, ticket, snapshot)) await publish(context, map)
+    return readWidgetSnapshot(context)
   } catch (e) {
     vLog.warn('WidgetStore', 'refreshWidgets failed', e as Error)
     return readWidgetSnapshot(context)
   } finally {
-    syncing = false
-    if (queued && completing === 0) {
+    if (syncing === version) syncing = 0
+    if (syncing === 0 && queued && completing === 0) {
       queued = false
       refreshWidgets(context).catch(() => {})
     }
@@ -250,36 +375,44 @@ export async function refreshWidgets(context: common.Context, targetFormId: stri
 }
 
 export async function completeTaskFromWidget(context: common.Context, taskId: string): Promise<void> {
-  if (!taskId || !widgetPrivacyAccepted(context)) return
+  const owner = ownerOf(context)
+  if (!taskId || !owner) return
+  const key = owner.session + ':' + taskId
+  const pending = pendingCompletions.get(key)
+  if (pending) return pending
+  // Queue only the writes. Neither updateForm nor the dashboard round-trip
+  // may hold up the next tap within the extension's short lifetime.
   completing++
-  refreshVersion++
-  const before = readWidgetSnapshot(context)
-  const optimistic = applyOptimisticComplete(before, taskId)
-  writeWidgetSnapshot(context, optimistic)
-  await pushSnapshotToAllForms(context, optimistic)
-
-  let completed = false
+  const operation = completionTail.then(() => completeOne(context, taskId, owner))
+  completionTail = operation.catch(() => {})
+  pendingCompletions.set(key, operation)
   try {
-    const signedIn = await ensureSession(context)
-    if (!signedIn) {
-      writeWidgetSnapshot(context, before)
-      await pushSnapshotToAllForms(context, before)
-      return
+    await operation
+  } finally {
+    pendingCompletions.delete(key)
+    completing--
+    if (completing === 0 && queued) {
+      queued = false
+      await refreshWidgets(context)
     }
-    await api.post('/tasks/' + encodeURIComponent(taskId) + '/complete', {})
-    completed = true
+  }
+}
+
+async function completeOne(context: common.Context, taskId: string, owner: WidgetOwner): Promise<void> {
+  if (ownerOf(context)?.session !== owner.session) return
+  const client = clientFor(context, owner)
+  const version = ++refreshVersion
+  try {
+    if (!(await ensureSession(context, owner, client, {})) || !current(context, owner, client, version)) return
+    // Never persist a success before the server confirms it. If the extension
+    // is killed during the POST the original row remains available for retry.
+    await client.post('/tasks/' + encodeURIComponent(taskId) + '/complete', {})
+    if (!current(context, owner, client, version)) return
+    queued = true
+    if (await commit(context, owner, client, version, util.generateRandomUUID(true), null, taskId)) {
+      activeForms(context, '').then((map: Record<string, string>) => publish(context, map)).catch(() => {})
+    }
   } catch (e) {
     vLog.warn('WidgetStore', 'completeTaskFromWidget failed', e as Error)
-    writeWidgetSnapshot(context, before)
-    await pushSnapshotToAllForms(context, before)
-  } finally {
-    completing = Math.max(0, completing - 1)
-  }
-  if (completed && completing === 0) {
-    queued = false
-    await refreshWidgets(context)
-  } else if (completing === 0 && queued) {
-    queued = false
-    refreshWidgets(context).catch(() => {})
   }
 }

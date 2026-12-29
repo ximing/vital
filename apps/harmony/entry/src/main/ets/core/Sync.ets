@@ -3,7 +3,7 @@ import { notificationManager } from '@kit.NotificationKit'
 import { ApiError, api, apiOrigin } from './Api'
 import { Obj, obj, rows, str, flag, num } from './Json'
 import { vLog } from './Log'
-import { todayIn } from '../features/tasks/Model'
+import { atZone, shiftDay, todayIn } from '../features/tasks/Model'
 
 export interface SyncDelta {
   tasks: Obj[]
@@ -19,12 +19,13 @@ class ForegroundSync {
   private epoch: number = 0
   private timer: number = -1
   private retry: number = -1
-  private heartbeatTimer: number = -1
-  private lastActivityAt: number = 0
+  private ready: boolean = false
+  private failed: boolean = false
+  private handshake: number = -1
   private retryDelay: number = 1000
   private readonly maxRetryDelay: number = 15000
-  private readonly heartbeatMs: number = 25000
-  private readonly staleMs: number = 65000
+  private readonly fallbackMs: number = 15000
+  private readonly healthyMs: number = 120000
   private running: boolean = false
   private queued: boolean = false
   private since: string = ''
@@ -80,11 +81,20 @@ class ForegroundSync {
     return Math.max(200, Math.round(baseMs * factor))
   }
 
-  private stopHeartbeat(): void {
-    if (this.heartbeatTimer !== -1) {
-      clearInterval(this.heartbeatTimer)
-      this.heartbeatTimer = -1
-    }
+  // NetworkKit handles protocol Ping/Pong. The hub sends no application messages
+  // on an idle connection, so JSON silence alone is not evidence of a dead link.
+  private armPoll(): void {
+    clearTimeout(this.timer)
+    let delay = this.ready && !this.failed ? this.healthyMs : this.fallbackMs
+    try {
+      const zone = str(api.user, 'timezone', 'UTC')
+      const midnight = Date.parse(atZone(shiftDay(todayIn(zone), 1), zone))
+      delay = Math.min(delay, Math.max(1000, midnight - Date.now() + 250))
+    } catch { /* Some time zones skip midnight. Use the normal interval. */ }
+    this.timer = setTimeout(() => {
+      this.armPoll()
+      this.pull()
+    }, delay)
   }
 
   start(): void {
@@ -98,28 +108,29 @@ class ForegroundSync {
       this.day = todayIn(str(api.user, 'timezone', 'UTC'))
     }
     this.retryDelay = 1000
+    this.armPoll()
     try {
       this.connect(this.epoch)
     } catch (e) {
       vLog.warn('Sync', 'WebSocket connect startup failed', e as Error)
     }
-    this.timer = setInterval(() => { this.pull() }, 15000)
     this.pull()
     this.badge()
   }
 
   stop(reset: boolean = false): void {
     this.epoch++
-    clearInterval(this.timer)
+    clearTimeout(this.timer)
     clearTimeout(this.retry)
     clearTimeout(this.badgeTimer)
-    this.stopHeartbeat()
+    clearTimeout(this.handshake)
+    this.ready = false
+    this.failed = false
     this.timer = -1
     this.retry = -1
     this.badgeTimer = -1
     this.badgeSeq++
     this.retryDelay = 1000
-    this.lastActivityAt = 0
     this.running = false
     this.queued = false
     if (reset) {
@@ -140,7 +151,12 @@ class ForegroundSync {
     const retry = (): void => {
       if (epoch !== this.epoch || this.socket !== ws) return
       this.socket = null
-      this.stopHeartbeat()
+      clearTimeout(this.handshake)
+      if (this.ready) {
+        this.ready = false
+        this.armPoll()
+        this.pull()
+      }
       const delay = this.jitteredDelay(this.retryDelay)
       this.retryDelay = Math.min(this.maxRetryDelay, this.retryDelay * 2)
       clearTimeout(this.retry)
@@ -153,32 +169,27 @@ class ForegroundSync {
         }
       }, delay)
     }
+    this.handshake = setTimeout(() => {
+      if (this.socket !== ws || this.ready) return
+      ws.close().catch(() => {})
+      retry()
+    }, this.fallbackMs)
     ws.on('open', () => {
       if (this.socket !== ws) return
-      this.lastActivityAt = Date.now()
       ws.send(api.hello()).catch(retry)
-      this.stopHeartbeat()
-      this.heartbeatTimer = setInterval(() => {
-        if (epoch !== this.epoch || this.socket !== ws) {
-          this.stopHeartbeat()
-          return
-        }
-        if (this.lastActivityAt > 0 && Date.now() - this.lastActivityAt > this.staleMs) {
-          vLog.warn('Sync', 'WebSocket heartbeat stale, reconnecting')
-          ws.close().catch(() => {})
-          retry()
-          return
-        }
-        ws.send(JSON.stringify({ type: 'ping' })).catch(retry)
-      }, this.heartbeatMs)
     })
     ws.on('message', (err, raw) => {
       if (this.socket !== ws || typeof raw !== 'string') return
-      this.lastActivityAt = Date.now()
       try {
         const type = str(JSON.parse(raw) as Obj, 'type')
-        if (type === 'ready') this.retryDelay = 1000
-        else if (type === 'invalidate') this.pull()
+        if (type === 'ready' && !this.ready) {
+          clearTimeout(this.handshake)
+          this.retryDelay = 1000
+          this.ready = true
+          this.armPoll()
+          // Cover the gap between the foreground pull and server subscription.
+          this.pull()
+        } else if (type === 'invalidate') this.pull()
       } catch (e) {
         vLog.warn('Sync', 'WebSocket message parse failed', e as Error)
       }
@@ -242,6 +253,7 @@ class ForegroundSync {
         for (const item of inbox) inboxRows.push(item)
         for (const item of reports) reportRows.push(item)
         if (!flag(data, 'truncated')) break
+        if (i === 7) this.queued = true
       }
       this.since = cursor
       const day = todayIn(str(api.user, 'timezone', 'UTC'))
@@ -266,8 +278,16 @@ class ForegroundSync {
         if (inboxChanged) api.onChange('inbox')
         if (reportsChanged) api.onChange('reports')
       }
+      if (this.failed) {
+        this.failed = false
+        this.armPoll()
+      }
       this.onStatus(false)
     } catch (e) {
+      if (epoch === this.epoch && !this.failed) {
+        this.failed = true
+        this.armPoll()
+      }
       if (epoch === this.epoch && e instanceof ApiError && (e.status === 0 || e.code === 'NETWORK_ERROR')) {
         this.onStatus(true)
       } else if (epoch === this.epoch) {

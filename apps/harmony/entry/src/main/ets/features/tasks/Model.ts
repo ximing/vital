@@ -179,11 +179,39 @@ export function calendarPatch(task: Obj, before: string[], start: string, due: s
   return versionedPatch(task, patch)
 }
 
-export function openToday(task: Obj, day: string, zone: string): boolean {
+export function openToday(task: Obj, day: string, zone: string, dates?: TaskDates): boolean {
   if (task.deletedAt || (task.status !== 'todo' && task.status !== 'doing')) return false
+  const dueAt = String(task.dueAt ?? '')
+  const due = dates ? dates.day(dueAt, zone) : localStamp(dueAt, zone).slice(0, 10)
+  if (due && due <= day) return true
+  const start = String(task.startAt ?? '')
+  return (dates ? dates.day(start, zone) : localStamp(start, zone).slice(0, 10)) === day
+}
+
+// Mirror the server's smart-list predicates for changes to rows beyond page one.
+export function inTaskList(task: Obj, listId: string, day: string, zone: string, lists: Obj[],
+  dashboard: boolean = false): boolean {
+  if (task.deletedAt || task.status === 'canceled') return false
+  if (dashboard) return openToday(task, day, zone)
+  if (listId === 'smart:today') {
+    return openToday(task, day, zone) || (task.status === 'done' &&
+      localStamp(String(task.completedAt ?? ''), zone).slice(0, 10) === day)
+  }
+  if (listId === 'smart:done') {
+    return task.status === 'done' && Date.parse(String(task.completedAt ?? '')) >= Date.now() - 30 * 86400000
+  }
+  if (!listId.startsWith('smart:')) {
+    return task.listId === listId || lists.some((list: Obj) => list.parentId === listId && list.id === task.listId)
+  }
+  if (task.status !== 'todo' && task.status !== 'doing') return false
+  const undated = !task.dueAt && !task.startAt
+  if (listId === 'smart:someday') return undated
+  if (listId === 'smart:inbox') return undated || lists.some((list: Obj) => list.kind === 'inbox' && list.id === task.listId)
+  if (listId !== 'smart:upcoming') return false
+  const end = shiftDay(day, 8)
   const due = localStamp(String(task.dueAt ?? ''), zone).slice(0, 10)
   const start = localStamp(String(task.startAt ?? ''), zone).slice(0, 10)
-  return (due !== '' && due <= day) || start === day
+  return (due >= day && due < end) || (start >= day && start < end)
 }
 
 export function overdue(task: Obj, zone: string, now: Date = new Date()): boolean {
@@ -192,10 +220,33 @@ export function overdue(task: Obj, zone: string, now: Date = new Date()): boolea
   return localStamp(String(task.dueAt), tz).slice(0, 10) < localStamp(now.toISOString(), tz).slice(0, 10)
 }
 
-export function ordered(rows: Obj[], key: string, ascending: boolean, zone: string): Obj[] {
-  const now = new Date()
+// One date conversion per timestamp and one "today" per zone, shared by
+// ordering, section headers and the overdue batch action for one projection.
+export class TaskDates {
+  private days: Map<string, string> = new Map()
+  private now: string = new Date().toISOString()
+
+  day(iso: string, zone: string): string {
+    if (!iso) return ''
+    const key = zone + '|' + iso
+    let day = this.days.get(key)
+    if (day === undefined) {
+      day = localStamp(iso, zone).slice(0, 10)
+      this.days.set(key, day)
+    }
+    return day
+  }
+
+  late(task: Obj, zone: string): boolean {
+    if (!task.dueAt || task.status === 'done' || task.status === 'canceled') return false
+    const tz = String(task.timezone ?? zone)
+    return this.day(String(task.dueAt), tz) < this.day(this.now, tz)
+  }
+}
+
+export function ordered(rows: Obj[], key: string, ascending: boolean, zone: string, dates: TaskDates = new TaskDates()): Obj[] {
   const delayed = new Set<string>()
-  for (const task of rows) if (overdue(task, zone, now)) delayed.add(String(task.id))
+  for (const task of rows) if (dates.late(task, zone)) delayed.add(String(task.id))
   const sorted = rows.slice().sort((a: Obj, b: Obj) => {
     const pin = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
     if (pin !== 0) return pin
@@ -240,7 +291,8 @@ export class TaskSection {
 
 // Input is already sorted and nested by ordered(). A subtask travels with its
 // visible parent, even when only the child is overdue. Count roots like Android.
-export function taskSections(tasks: Obj[], lists: Obj[], listId: string, zone: string, done: boolean): TaskSection[] {
+export function taskSections(tasks: Obj[], lists: Obj[], listId: string, zone: string, done: boolean,
+  dates: TaskDates = new TaskDates()): TaskSection[] {
   const children = listId.startsWith('smart:') ? [] : lists.filter((item: Obj) =>
     item.parentId === listId && item.kind === 'user' && !item.isArchived).sort((a: Obj, b: Obj) =>
     Number(a.sortOrder) - Number(b.sortOrder) || String(a.id).localeCompare(String(b.id)))
@@ -251,7 +303,6 @@ export function taskSections(tasks: Obj[], lists: Obj[], listId: string, zone: s
   const sections = [pinned, late, main]
   const categories = new Map<string, TaskSection>()
   const roots = new Map<string, TaskSection>()
-  const now = new Date()
   for (const child of children) {
     const section = new TaskSection('category', String(child.name), 'category:' + String(child.id))
     categories.set(String(child.id), section)
@@ -259,7 +310,7 @@ export function taskSections(tasks: Obj[], lists: Obj[], listId: string, zone: s
   }
   for (const task of tasks) {
     const parent = task.parentId ? roots.get(String(task.parentId)) : undefined
-    const section = parent ?? (task.pinned ? pinned : overdue(task, zone, now) ? late :
+    const section = parent ?? (task.pinned ? pinned : dates.late(task, zone) ? late :
       categories.get(String(task.listId)) ?? main)
     if (!parent) section.count++
     section.items.push(task)
@@ -542,12 +593,15 @@ export function newerVersion(candidate: string, current: string): boolean {
 // Keep the most recent acknowledged version for rows present in both results.
 export function newestTasks(incoming: Obj[], current: Obj[]): Obj[] {
   const known = new Map<string, Obj>()
+  const merged = new Map<string, Obj>()
   for (const task of current) known.set(String(task.id), task)
-  return incoming.map((next: Obj) => {
-    const seen = known.get(String(next.id))
-    if (seen && newerVersion(String(seen.updatedAt ?? ''), String(next.updatedAt ?? ''))) return seen
-    return next
-  })
+  for (const next of incoming) {
+    const id = String(next.id ?? '')
+    if (!id) continue
+    const seen = merged.get(id) ?? known.get(id)
+    merged.set(id, seen && newerVersion(String(seen.updatedAt ?? ''), String(next.updatedAt ?? '')) ? seen : next)
+  }
+  return Array.from(merged.values())
 }
 
 function threadSignalRank(row: Obj): number {

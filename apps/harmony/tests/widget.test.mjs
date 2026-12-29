@@ -20,7 +20,7 @@ test('widget snapshot prioritizes overdue, priority, and due time while tracking
   const todayTasks = [
     { id: 't1', title: '普通晚间阅读', status: 'todo', priority: 3, dueAt: '2026-12-27T12:00:00.000Z' },
     { id: 't2', title: '昨天遗留事项', status: 'todo', priority: 2, dueAt: '2026-12-26T04:00:00.000Z' },
-    { id: 't3', title: '紧急发布检查', status: 'in_progress', priority: 0, dueAt: '2026-12-27T01:30:00.000Z' },
+    { id: 't3', title: '紧急发布检查', status: 'doing', priority: 0, dueAt: '2026-12-27T01:30:00.000Z' },
     { id: 't4', title: '已完成任务', status: 'done', priority: 1, dueAt: '2026-12-27T02:00:00.000Z' },
     { id: 't5', title: '已放弃任务', status: 'canceled', priority: 0, dueAt: '2026-12-27T03:00:00.000Z' },
     { id: 'h1-inst', title: '早起喝水', habitId: 'h1', status: 'done', dueAt: '2026-12-27T01:00:00.000Z' },
@@ -39,6 +39,7 @@ test('widget snapshot prioritizes overdue, priority, and due time while tracking
   assert.equal(snap.dateShort, '12月27日')
   assert.equal(snap.weekdayLabel, '周日')
   assert.equal(snap.todoCount, 3)
+  assert.equal(snap.tasks.find(t => t.id === 't3').inProgress, true)
   assert.equal(snap.doneCount, 2)
   assert.equal(snap.totalCount, 5)
   assert.equal(snap.progressPercent, 40)
@@ -126,12 +127,12 @@ test('form_config, module.json5, and ArkTS card pages satisfy HarmonyOS widget c
 test('WidgetStore keeps cross-process cache invalidation, skips idle refreshes and protects optimistic completions', () => {
   const store = read('ets/widgets/WidgetStore.ets')
   assert.match(store, /preferences\.removePreferencesFromCacheSync\(context,\s*\{\s*name:\s*name\s*\}\)/)
-  assert.match(store, /async function hasActiveForms\(/)
+  assert.match(store, /async function activeForms\(/)
   assert.match(store, /formProvider\.getPublishedRunningFormInfos\(\)/)
-  assert.match(store, /if \(!\(await hasActiveForms\(context, targetFormId\)\)\)/)
+  assert.match(store, /if \(!Object\.keys\(map\)\.length \|\| version !== refreshVersion\)/)
   assert.match(store, /let completing: number = 0/)
-  assert.match(store, /if \(completing > 0 \|\| version !== refreshVersion\) return readWidgetSnapshot\(context\)/)
-  assert.match(store, /num\(api\.user,\s*'weekStartsOn',\s*num\(obj\(api\.user,\s*'preferences'\),\s*'firstWeekday',\s*1\)\)/)
+  assert.match(store, /if \(!current\(context, owner, client, version\)\) return readWidgetSnapshot\(context\)/)
+  assert.match(store, /num\(client\.user,\s*'weekStartsOn',\s*num\(obj\(client\.user,\s*'preferences'\),\s*'firstWeekday',\s*1\)\)/)
   assert.match(store, /rows\(results\[1\],\s*'instances'\)/)
   assert.match(store, /vLog\.warn\(/)
 })

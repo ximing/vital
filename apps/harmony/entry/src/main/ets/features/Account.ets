@@ -24,6 +24,7 @@ const themeNames = ['跟随系统', '浅色', '深色']
 
 @Component
 export struct Account {
+  @Prop pageKey: number = 0
   @Prop route: string
   @Prop @Watch('update') revision: number
   go: (route: string, id: string) => void = () => {}
@@ -63,7 +64,7 @@ export struct Account {
     this.update()
     this.name = str(api.user, 'displayName')
     this.originalName = this.name
-    if (this.route === 'account') guard.set('account', '', () => this.allowLeave())
+    if (this.route === 'account') guard.set('account', '', () => this.allowLeave(), undefined, this.pageKey)
     try {
       this.version = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName
     } catch {}
@@ -84,7 +85,7 @@ export struct Account {
     this.checkedNotices++
     if (this.route === 'account') {
       if (this.supportsCalendarSync) device.onCalendar = () => {}
-      guard.clear('account', '')
+      guard.clear('account', '', this.pageKey)
     }
   }
 

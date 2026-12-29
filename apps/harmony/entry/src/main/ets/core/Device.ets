@@ -1,5 +1,6 @@
 import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
+import { deviceInfo } from '@kit.BasicServicesKit'
 import { calendarManager } from '@kit.CalendarKit'
 import { notificationManager } from '@kit.NotificationKit'
 import { pushService } from '@kit.PushKit'
@@ -7,7 +8,7 @@ import { util } from '@kit.ArkTS'
 import { api } from './Api'
 import { vLog } from './Log'
 import { PRIVACY_VERSION } from './Privacy'
-import { PushBinding } from './PushBinding'
+import { notificationsPreferred, PushBinding } from './PushBinding'
 import { sync } from './Sync'
 import { tabs } from './Workspace'
 import { Obj, str, num } from './Json'
@@ -22,6 +23,7 @@ class Device {
   private context?: common.UIAbilityContext
   private store?: preferences.Preferences
   private syncing: boolean = false
+  private calendarEpoch: number = 0
   private binding: PushBinding = new PushBinding({
     owner: (): string => str(api.user, 'id'),
     enabled: (): boolean => this.enabled('notifications'),
@@ -29,7 +31,7 @@ class Device {
       try { return this.store?.getSync(this.key('pushDevice'), '') as string || '' } catch { return '' }
     },
     saveId: (id: string): void => { this.remember(this.key('pushDevice'), id) },
-    saveEnabled: (on: boolean): void => { this.remember(this.key('notifications'), on ? 'yes' : '') },
+    saveEnabled: (on: boolean): void => { this.remember(this.key('notifications'), on ? 'yes' : 'no') },
     allowed: (): Promise<boolean> => this.notificationsAllowed(),
     prompt: async (): Promise<void> => {
       if (this.context) await notificationManager.requestEnableNotification(this.context)
@@ -46,6 +48,8 @@ class Device {
   })
   private lastSnapshot: string = ''
   private lastUpload: number = 0
+  private pushTimer: number = -1
+  private pushPrompted: boolean = false
   private pushInterestSlot: (enabled: boolean) => void = () => {}
   private calendarSlot: (message: string) => void = () => {}
   private pushInterestListeners: Set<(enabled: boolean) => void> = new Set()
@@ -247,7 +251,12 @@ class Device {
 
   enabled(scope: string): boolean {
     try {
-      return this.store?.getSync(this.key(scope), '') === 'yes'
+      if (!this.store) return false
+      const key = this.key(scope)
+      if (scope === 'notifications') {
+        return notificationsPreferred(this.store.hasSync(key), String(this.store.getSync(key, '')))
+      }
+      return this.store.getSync(key, '') === 'yes'
     } catch {
       return false
     }
@@ -256,16 +265,52 @@ class Device {
   start(): void {
     if (this.active || !api.hello() || !this.privacyAccepted()) return
     this.active = true
-    this.timer = setInterval(() => { this.calendar() }, 30000)
+    this.armCalendar()
     this.calendar()
-    if (this.enabled('notifications')) this.notifications(true, false).catch(() => {})
+    this.armPush()
+  }
+
+  private armCalendar(): void {
+    this.calendarEpoch++
+    clearInterval(this.timer)
+    this.timer = -1
+    if (this.active && this.enabled('calendar') && this.calendarAvailable()) {
+      this.timer = setInterval(() => { this.calendar() }, 30000)
+    }
   }
 
   stop(): void {
     this.active = false
+    this.calendarEpoch++
     clearInterval(this.timer)
+    clearTimeout(this.pushTimer)
     this.timer = -1
+    this.pushTimer = -1
     this.lastSnapshot = ''
+  }
+
+  // Register when already allowed. Otherwise ask once after the first page is visible.
+  private armPush(): void {
+    clearTimeout(this.pushTimer)
+    this.pushTimer = -1
+    this.preparePush().catch((e: Error) => vLog.warn('Device', 'preparePush failed', e))
+  }
+
+  private async preparePush(): Promise<void> {
+    if (!this.active || !this.enabled('notifications')) return
+    const allowed = await this.notificationsAllowed()
+    if (!this.active || !this.enabled('notifications')) return
+    if (allowed) {
+      await this.notifications(true, false)
+      return
+    }
+    if (this.pushPrompted) return
+    this.pushTimer = setTimeout(() => {
+      this.pushTimer = -1
+      if (!this.active || !this.enabled('notifications') || this.pushPrompted) return
+      this.pushPrompted = true
+      this.notifications(true, true).catch((e: Error) => vLog.warn('Device', 'notification prompt failed', e))
+    }, 400)
   }
 
   async disconnect(): Promise<void> {
@@ -311,6 +356,8 @@ class Device {
   }
 
   calendarAvailable(): boolean {
+    // API 20 does not grant whole-calendar access. Keep manual import available.
+    if (deviceInfo.sdkApiVersion < 21) return false
     try {
       const info = bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_REQUESTED_PERMISSION)
@@ -357,6 +404,7 @@ class Device {
     }
     this.remember(key, enabled ? 'yes' : '')
     this.lastSnapshot = ''
+    this.armCalendar()
     if (enabled) await this.calendar()
     else this.onCalendar('已停止同步，现有任务保留')
   }
@@ -364,6 +412,7 @@ class Device {
   private async calendar(): Promise<void> {
     if (!this.context || !this.active || !this.enabled('calendar') || this.syncing || !this.calendarAvailable()) return
     this.syncing = true
+    const epoch = this.calendarEpoch
     const owner = str(api.user, 'id')
     try {
       const tokenId = this.context.applicationInfo.accessTokenId
@@ -386,42 +435,51 @@ class Device {
         this.remember('calendar.id', installation)
       }
       const items: Obj[] = []
-      const keys: Set<string> = new Set()
+      // The server deletes absent keys. Only a complete, unambiguous window can be sent.
+      const keys = new Map<string, string>()
       for (const calendar of calendars) {
-        if (items.length >= 200) break
-        const events = await calendar.queryEventInstances(queryStartMs, endMs)
+        if (epoch !== this.calendarEpoch || owner !== str(api.user, 'id')) return
+        const events = await calendar.queryEventInstances(queryStartMs, endMs, undefined,
+          ['id', 'title', 'startTime', 'endTime', 'isAllDay', 'recurrenceRule', 'instanceStartTime', 'instanceEndTime'])
         for (const event of events) {
-          if (items.length >= 200) break
-          if (event.id === undefined || !Number.isFinite(event.startTime)) continue
-          const hasEnd = Number.isFinite(event.endTime) && event.endTime > event.startTime
-          const eventEnd = hasEnd ? event.endTime : event.startTime + 1
-          if (!(eventEnd > startMs && event.startTime < endMs)) continue
+          const from = event.instanceStartTime ?? event.startTime
+          const until = event.instanceEndTime ?? (from + (event.endTime - event.startTime))
+          if (!Number.isFinite(from) || !Number.isFinite(until) ||
+            (event.recurrenceRule && event.instanceStartTime === undefined)) {
+            throw new Error('日历实例时间不完整，保留原有任务')
+          }
+          const hasEnd = until > from
+          if (from >= endMs || (hasEnd ? until : from + 1) <= startMs) continue
           const title = (event.title || '').trim()
-          if (!title) continue
-          const instant = new Date(event.startTime).toISOString()
+          if (event.id === undefined || !title) throw new Error('日历条目不完整，保留原有任务')
+          const instant = new Date(from).toISOString()
           const dayKey = event.recurrenceRule ? ':' + localStamp(instant, zone).slice(0, 10) : ''
           const key = 'harmony:' + installation + ':' + calendar.id + ':' + event.id + dayKey
-          if (keys.has(key)) continue
-          keys.add(key)
-          items.push({ key: key, title: title.slice(0, 500), start: instant,
-            end: hasEnd ? new Date(event.endTime).toISOString() : null,
-            allDay: event.isAllDay === true })
+          const item: Obj = { key: key, title: title.slice(0, 500), start: instant,
+            end: hasEnd ? new Date(until).toISOString() : null, allDay: event.isAllDay === true }
+          const signature = JSON.stringify(item)
+          if (keys.get(key) === signature) continue
+          if (keys.has(key)) throw new Error('日历实例标识冲突，保留原有任务')
+          if (items.length >= 200) throw new Error('未来八天超过 200 项日程，保留原有任务')
+          keys.set(key, signature)
+          items.push(item)
         }
       }
       // Permission can be revoked while the calendar provider is still enumerating.
-      if (!this.active || !this.enabled('calendar') || owner !== str(api.user, 'id') ||
+      if (epoch !== this.calendarEpoch || !this.active || !this.enabled('calendar') || owner !== str(api.user, 'id') ||
         abilityAccessCtrl.createAtManager().checkAccessTokenSync(tokenId, 'ohos.permission.READ_WHOLE_CALENDAR') !== 0) return
       const input: Obj = { source: 'harmony', installationId: installation, windowStart: start, windowEnd: end, events: items }
       const snapshot = JSON.stringify(input)
       if (this.lastSnapshot === snapshot && Date.now() - this.lastUpload < 300000) return
       const result = await api.post('/tasks/device-calendar', input)
+      if (epoch !== this.calendarEpoch || owner !== str(api.user, 'id')) return
       this.lastSnapshot = snapshot
       this.lastUpload = Date.now()
       this.onCalendar('未来八天已同步，共 ' + items.length + ' 项日程')
       if (num(result, 'created') + num(result, 'updated') + num(result, 'removed') > 0) api.onChange('tasks')
     } catch (e) {
       vLog.warn('Device', 'calendar sync failed', e as Error)
-      if (owner === str(api.user, 'id')) this.onCalendar('日历同步暂停 · ' + (e as Error).message)
+      if (epoch === this.calendarEpoch && owner === str(api.user, 'id')) this.onCalendar('日历同步暂停 · ' + (e as Error).message)
     } finally {
       this.syncing = false
     }

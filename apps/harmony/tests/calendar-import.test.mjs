@@ -137,12 +137,11 @@ test('calendar files above 1 MB or over 200 in-window entries never become a par
   assert.throws(() => parse(calendar(...rows, meeting)), /200/)
 })
 
-test('device calendar sync looks back 7 days for multi-day overlaps and deduplicates without aborting', () => {
+test('device calendar requests instance columns and checks permission again before upload', () => {
   const deviceSrc = readFileSync(new URL('../entry/src/main/ets/core/Device.ets', import.meta.url), 'utf8')
   assert.match(deviceSrc, /shiftDay\(day,\s*-7\)/)
-  assert.match(deviceSrc, /queryEventInstances\(queryStartMs,\s*endMs\)/)
-  assert.match(deviceSrc, /eventEnd > startMs && event\.startTime < endMs/)
-  assert.match(deviceSrc, /if \(keys\.has\(key\)\) continue/)
-  assert.match(deviceSrc, /if \(items\.length >= 200\) break/)
-  assert.doesNotMatch(deviceSrc, /日历条目重复或超过 200 条/)
+  assert.match(deviceSrc, /queryEventInstances\(queryStartMs,\s*endMs,\s*undefined,/)
+  assert.match(deviceSrc, /'recurrenceRule', 'instanceStartTime', 'instanceEndTime'/)
+  assert.match(deviceSrc, /deviceInfo\.sdkApiVersion < 21/)
+  assert.match(deviceSrc, /\/\/ Permission can be revoked[\s\S]+checkAccessTokenSync[\s\S]+api\.post\('\/tasks\/device-calendar'/)
 })

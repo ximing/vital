@@ -101,6 +101,9 @@ export interface WidgetCalendarCell {
 }
 
 export interface WidgetSnapshot {
+  // Private cache metadata, never sent to the card renderer.
+  revision?: string
+  timezone?: string
   signedIn: boolean
   today: string
   monthLabel: string
@@ -202,7 +205,7 @@ function toWidgetTask(task: Obj, today: string, zone: string): WidgetTaskItem {
     priority: priorityValue(task),
     done: task.status === 'done',
     overdue: isOverdue(task, today, zone),
-    inProgress: task.status === 'in_progress',
+    inProgress: task.status === 'doing',
     isAllDay: Boolean(task.isAllDay)
   }
 }
@@ -310,7 +313,8 @@ export function buildWidgetSnapshot(
   zone: string,
   firstWeekday: number,
   doneTodayCount: number = -1,
-  todayOverride: string = ''
+  todayOverride: string = '',
+  taskTotal: number = -1
 ): WidgetSnapshot {
   const today = todayOverride || todayIn(zone)
   const rawMap = new Map<string, Obj>()
@@ -349,10 +353,12 @@ export function buildWidgetSnapshot(
   const activeHabits = habits.filter((h: Obj) => Boolean(h.active))
   let habitDone = 0
   for (const h of activeHabits) {
-    if (habitDoneToday(todayTasks, String(h.id ?? ''), today, zone)) habitDone++
+    const target = h.kind === 'count' ? Math.max(1, Number(h.targetCount ?? 1)) : 1
+    if (typeof h.todayDone === 'number' ? h.todayDone >= target :
+      habitDoneToday(todayTasks, String(h.id ?? ''), today, zone)) habitDone++
   }
 
-  const todoCount = activeTodos.length
+  const todoCount = taskTotal >= 0 ? taskTotal : activeTodos.length
   const doneCount = doneTodayCount >= 0 ? doneTodayCount : doneInToday.length
   const totalCount = todoCount + doneCount
   const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
@@ -360,6 +366,7 @@ export function buildWidgetSnapshot(
 
   return {
     signedIn: true,
+    timezone: zone,
     today: today,
     monthLabel: formatMonthTitle(today),
     dayNum: String(Number(today.slice(8, 10))),
@@ -392,6 +399,7 @@ export function applyOptimisticComplete(snapshot: WidgetSnapshot, taskId: string
   const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
   return {
     signedIn: snapshot.signedIn,
+    timezone: snapshot.timezone,
     today: snapshot.today,
     monthLabel: snapshot.monthLabel,
     dayNum: snapshot.dayNum,

@@ -1,3 +1,4 @@
+import { DraftFile } from '../../core/Drafts'
 import { VScroll } from '../../design/Scrolling'
 import { VType, VSize, VSpace, VRadius, VShadow } from '../../design/Tokens'
 import { VAction, VSegment, VIconButton, VSectionHeader } from '../../design/Controls'
@@ -114,6 +115,7 @@ class InboxSource implements IDataSource {
 
 @Component
 export struct Inbox {
+  @Prop @Watch('resumeInbox') paneActive: boolean = true
   @Prop paneWidth: number = 360
   @State private refreshing: boolean = false
   @State private similar: Obj[] = []
@@ -132,9 +134,25 @@ export struct Inbox {
   @State private dragOver: boolean = false
   private pending: boolean = false
   private generation: number = 0
+  private headSequence: number = 0
   private pages: number = 1
   private offDelta: () => void = () => {}
   private deltaHandledUntil: number = 0
+  private deferredChanges: Map<string, Obj> = new Map()
+  private deferredDay: boolean = false
+  private loadedIds: Set<string> = new Set()
+
+  private resumeInbox(): void {
+    if (!this.paneActive) return
+    if (this.deferredChanges.size > 0) {
+      const changes = Array.from(this.deferredChanges.values())
+      this.deferredChanges.clear()
+      this.mergeDelta(changes)
+    } else if (this.deferredDay && this.items.length) {
+      this.source.update(this.buildRows(this.items), false)
+    }
+    this.deferredDay = false
+  }
 
   aboutToAppear(): void {
     this.offDelta = sync.addDeltaListener((delta: SyncDelta) => this.onSyncDelta(delta))
@@ -145,6 +163,7 @@ export struct Inbox {
     this.offDelta()
     this.offDelta = () => {}
     this.generation++
+    this.headSequence++
   }
 
   private refresh(): void {
@@ -184,6 +203,19 @@ export struct Inbox {
   }
 
   private onSyncDelta(delta: SyncDelta): void {
+    if (!this.paneActive) {
+      // A head refresh cannot remove deleted items on page 2+. Keep only the
+      // latest projection of each loaded id plus up to one page of new ids.
+      for (const row of delta.inbox) {
+        const id = str(row, 'id')
+        if (id && (this.loadedIds.has(id) || this.deferredChanges.has(id) || this.deferredChanges.size < 50)) {
+          this.deferredChanges.set(id, row)
+        }
+      }
+      this.deferredDay = this.deferredDay || delta.dayChanged
+      this.deltaHandledUntil = 0
+      return
+    }
     if (delta.inbox.length > 0) {
       this.deltaHandledUntil = Date.now() + 800
       this.mergeDelta(delta.inbox)
@@ -194,12 +226,13 @@ export struct Inbox {
   }
 
   private async refreshHead(): Promise<void> {
-    const serial = ++this.generation
+    // A head refresh must not steal the in-flight page's loading/finally token.
+    const serial = ++this.headSequence
     const filter = filters[this.selected]
     const path = '/inbox?limit=50' + (filter === 'all' ? '' : '&status=' + filter)
     try {
       const response = await api.get(path)
-      if (serial !== this.generation) return
+      if (serial !== this.headSequence) return
       const visible = applyInboxDelta(this.items, rows(response), filter)
       this.applyVisible(visible, false)
     } catch {
@@ -209,9 +242,11 @@ export struct Inbox {
 
   private buildRows(items: Obj[]): InboxRow[] {
     const result: InboxRow[] = []
+    this.loadedIds.clear()
     let previousBucket = ''
     for (let i = 0; i < items.length; i++) {
       const item = items[i]
+      this.loadedIds.add(str(item, 'id'))
       const currentBucket = this.bucket(item)
       const header = i > 0 && currentBucket !== previousBucket ? currentBucket : ''
       previousBucket = currentBucket
@@ -232,6 +267,8 @@ export struct Inbox {
   }
 
   private async load(more: boolean): Promise<void> {
+    if (more && (!this.paneActive || this.loading || !this.next)) return
+    if (!more) this.headSequence++
     const serial = ++this.generation
     this.error = ''
     this.loading = true
@@ -601,6 +638,9 @@ export struct Inbox {
             }.width('100%').padding({ top: VSpace.lg, left: VSpace.lg, right: VSpace.lg, bottom: this.paneWidth < 600 ? VSpace.lg : VSpace.xl })
           }
         }.width('100%').height('100%').cachedCount(6).edgeEffect(VScroll.edge, VScroll.page)
+          .onReachEnd(() => {
+            if (this.items.length > 8 && !this.error) this.load(true)
+          })
       }.layoutWeight(1).width('100%').onRefreshing(() => this.refresh())
     }.width('100%').height('100%').padding({ top: VSpace.xs })
       .border({ width: this.dragOver ? 2 : 0, color: this.dragOver ? $r('app.color.accent') : Color.Transparent })
@@ -614,15 +654,18 @@ export struct Inbox {
 
 @Component
 export struct Capture {
+  @Prop pageKey: number = 0
+  @Prop draftTab: string = ''
+  @Prop @Watch('onPaneActive') paneActive: boolean = true
   @Prop paneWidth: number = 360
   go: (route: string, id: string) => void = () => {}
   @State private showPreview: boolean = false
   @Prop initial: string
   back: () => void = () => {}
   @StorageProp('vital.sharedDraft') @Watch('consumeSharedDraft') private sharedDraftRaw: string = ''
-  @State private link: string = ''
-  @State private title: string = ''
-  @State private notes: string = ''
+  @State @Watch('stageDraft') private link: string = ''
+  @State @Watch('stageDraft') private title: string = ''
+  @State @Watch('stageDraft') private notes: string = ''
   @State private preview: Obj = {}
   @State private draftHint: string = ''
   @State private busy: boolean = false
@@ -630,18 +673,41 @@ export struct Capture {
   @State private error: string = ''
   private saved: boolean = false
 
+  private draft: DraftFile = new DraftFile()
+
+  private onPaneActive(): void {
+    if (!this.paneActive) return
+    this.draft.offer(this.getUIContext(), (data: Obj) => {
+      this.preview = {}
+      this.link = str(data, 'link')
+      this.title = str(data, 'title')
+      this.notes = str(data, 'notes')
+    })
+    this.consumeSharedDraft()
+  }
+
+  private stageDraft(): void {
+    this.draft.edit((): Obj | null => {
+      if (this.saved || (!this.title && !this.link && !this.notes)) return null
+      return { title: this.title, link: this.link, notes: this.notes }
+    })
+  }
+
   aboutToAppear(): void {
     this.link = webUrl(this.initial)
     if (!this.link) this.notes = this.initial
-    this.consumeSharedDraft()
-    guard.set('capture', this.initial, () => this.canLeave())
+    this.draft.open(this.draftTab, 'capture')
+    this.onPaneActive()
+    guard.set('capture', this.initial, () => this.canLeave(), async () => this.draft.flush(), this.pageKey)
   }
 
   aboutToDisappear(): void {
-    guard.clear('capture', this.initial)
+    this.draft.close()
+    guard.clear('capture', this.initial, this.pageKey)
   }
 
   private consumeSharedDraft(): void {
+    if (!this.paneActive) return
     const raw = (this.sharedDraftRaw || (AppStorage.get<string>('vital.sharedDraft') ?? '')).trim()
     if (!raw) return
     AppStorage.setOrCreate('vital.sharedDraft', '')
@@ -698,6 +764,7 @@ export struct Capture {
         title: '放弃这次采集？', message: '离开后，未保存的输入会被清除。',
         buttons: [{ text: '继续编辑', color: $r('app.color.accent') }, { text: '放弃', color: $r('app.color.danger') }]
       })
+      if (result.index === 1) this.draft.discard()
       return result.index === 1
     } catch {
       return false
@@ -746,6 +813,7 @@ export struct Capture {
       const input = captureInput(this.title, this.link, this.notes, this.preview)
       const item = await api.post('/inbox', input)
       this.saved = true
+      this.draft.discard()
       markChecklist('capturedInbox')
       notice(this.getUIContext(), '已存入收集箱')
       if (str(item, 'id')) this.go('article', str(item, 'id'))

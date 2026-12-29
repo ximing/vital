@@ -113,7 +113,7 @@ export function seed(root, screen, textScale = 1) {
   const base = join(root, 'entry/src/main/ets')
   const routes = {
     support: ['today'], policy: ['today'], policyFold: ['today'], navigation: ['today'], quickFold: ['inbox'], autosave: ['todos', 'task'], conflict: ['todos', 'task'],
-    taskDetail: ['todos'], todayDetail: ['today'],
+    taskDetail: ['todos'], todayDetail: ['today'], todayThreads: ['today'],
     fold: ['todos', 'task'], resize: ['todos', 'task'], quick: ['inbox'], weekly: ['reports'], reports: ['reports'], notes: ['todos', 'task'],
     energy: ['me', 'energy'], threads: ['me', 'threads'], memory: ['me', 'memory'], today: ['today'], todos: ['todos'], schedule: ['schedule'], me: ['me'], inbox: ['inbox'],
     article: ['inbox', 'article'], task: ['todos', 'task'], report: ['reports', 'report'],
@@ -169,6 +169,26 @@ export function seed(root, screen, textScale = 1) {
       totals: { completed: 3, carried: 1, captured: 4 }, streaks: { completedDays: 5, wroteDays: 7 }
     },
     '/habits': { items: [{ id: 'water', name: '喝水', kind: 'count', active: true, targetCount: 8, todayDone: 4 }] }
+  }
+  if (screen === 'todayThreads') {
+    responses['/today'].outcomes = [
+      { id: 'hike', name: '周末徒步', ruleSignal: 'alert', openTaskCount: 3, materialCount: 2, agentState: 'pending' },
+      { id: 'book', name: '街角书店的田野笔记与摄影集', ruleSignal: 'up', openTaskCount: 2, materialCount: 8,
+        agentHeadline: '已整理上周的访谈记录，三家书店的照片还需要筛选和补充说明。', ruleNextStep: '选出第一组照片' },
+      { id: 'film', name: '胶卷冲洗', ruleSignal: 'flat', openTaskCount: 1, materialCount: 0, agentState: 'failed' }
+    ]
+    const list = join(base, 'features/Tasks.ets')
+    const view = readFileSync(list, 'utf8')
+      .replace('export struct Tasks {', 'export struct Tasks {\n  private probe: Scroller = new Scroller()')
+      .replace('List() {', 'List({ scroller: this.probe }) {')
+      .replace('this.loaded = true', `this.loaded = true
+      setTimeout((): void => { this.probe.scrollTo({ xOffset: 0, yOffset: 100000, animation: false }) }, 800)`)
+    writeFileSync(list, view)
+    const cards = join(base, 'features/tasks/TodayCards.ets')
+    const measure = readFileSync(cards, 'utf8').replace('.width(this.cardWidth)', `.width(this.cardWidth)
+      .onAreaChange((_: Area, area: Area) => { console.info('VITAL_CARD:' + str(this.thread, 'id') + ':' + area.height) })`)
+    assert.ok(measure.includes('VITAL_CARD:'))
+    writeFileSync(cards, measure)
   }
   if (screen === 'weekly') responses['/reports/overview'].type = 'weekly'
   if (screen === 'habits') {

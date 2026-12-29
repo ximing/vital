@@ -27,6 +27,8 @@ const HOUR_HEIGHT = 72
 
 @Component
 export struct Schedule {
+  @Prop pageKey: number = 0
+  @Prop @Watch('onPaneActive') paneActive: boolean = true
   @Prop @Watch('refresh') revision: number
   @Prop @Watch('clearDrag') paneWidth: number
   @Prop entityId: string
@@ -103,9 +105,10 @@ export struct Schedule {
     this.visible = true
     this.startClock()
     this.cursor = todayIn(str(api.user, 'timezone', 'UTC'))
-    guard.set('schedule', this.entityId, () => this.checkLeave())
+    guard.set('schedule', this.entityId, () => this.checkLeave(), undefined, this.pageKey)
     this.unsubWrites = taskWrites.subscribe(() => {
-      if (!this.closed) this.applyWriteOverlay()
+      if (this.paneActive && !this.closed) this.applyWriteOverlay()
+      else this.overlayPending = true
     })
     this.refresh()
   }
@@ -118,12 +121,23 @@ export struct Schedule {
     this.generation++
     this.unsubWrites()
     this.unsubWrites = () => {}
-    guard.clear('schedule', this.entityId)
+    guard.clear('schedule', this.entityId, this.pageKey)
+  }
+
+  private overlayPending: boolean = false
+  private deferredLoad: boolean = false
+
+  private onPaneActive(): void {
+    this.onForegroundChange()
+    if (!this.paneActive || this.closed) return
+    if (this.deferredLoad) this.refresh()
+    else if (this.overlayPending) this.applyWriteOverlay()
+    this.overlayPending = false
   }
 
   private onForegroundChange(): void {
     if (this.closed) return
-    if (this.appForeground && this.visible) {
+    if (this.paneActive && this.appForeground && this.visible) {
       this.clock()
       this.startClock()
     } else {
@@ -132,7 +146,7 @@ export struct Schedule {
   }
 
   private startClock(): void {
-    if (this.closed || !this.visible || !this.appForeground || this.timer >= 0) return
+    if (!this.paneActive || this.closed || !this.visible || !this.appForeground || this.timer >= 0) return
     this.timer = setInterval(() => this.clock(), 60000)
   }
 
@@ -227,6 +241,11 @@ export struct Schedule {
 
   private async runRefresh(): Promise<void> {
     if (!this.cursor || this.closed) return
+    if (!this.paneActive) {
+      this.deferredLoad = true
+      return
+    }
+    this.deferredLoad = false
     if (this.isDragging()) {
       this.pendingRefresh = true
       return
@@ -249,7 +268,8 @@ export struct Schedule {
       if (token !== this.generation) return
       const instances = rows(result, 'instances')
       this.rawInstances = instances
-      this.applyWriteOverlay()
+      if (this.paneActive) this.applyWriteOverlay()
+      else this.overlayPending = true
       if (!this.draft) this.error = ''
     } catch (err) {
       if (token === this.generation) this.error = (err as Error).message
@@ -1539,7 +1559,7 @@ export struct Schedule {
       })
       .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, currentRatio: number) => {
         this.visible = isVisible && currentRatio > 0
-        if (this.visible && this.appForeground) {
+        if (this.paneActive && this.visible && this.appForeground) {
           this.clock()
           this.startClock()
         } else {

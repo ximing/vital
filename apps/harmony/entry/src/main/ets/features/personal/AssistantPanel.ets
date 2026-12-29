@@ -24,6 +24,7 @@ function memoryInfo(item: Obj): string {
 
 @Component
 export struct AssistantPanel {
+  @Prop pageKey: number = 0
   @Prop paneWidth: number
   @Prop @Watch('onRouteChange') entityId: string
   @Prop @Watch('load') revision: number
@@ -61,7 +62,7 @@ export struct AssistantPanel {
 
   private clearGuard(): void {
     if (this.guardedMemory) {
-      guard.clear('memory', this.guardedId)
+      guard.clear('memory', this.guardedId, this.pageKey)
       this.guardedMemory = false
       this.guardedId = ''
     }
@@ -73,7 +74,7 @@ export struct AssistantPanel {
       this.guardedMemory = true
       this.guardedId = this.entityId
       guard.set('memory', this.guardedId, () =>
-        allowLeave(this.getUIContext(), this.isEditorDirty(), this.phase.saving))
+        allowLeave(this.getUIContext(), this.isEditorDirty(), this.phase.saving), undefined, this.pageKey)
     }
   }
 
