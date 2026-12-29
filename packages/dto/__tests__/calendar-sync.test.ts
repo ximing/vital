@@ -52,7 +52,7 @@ describe('device calendar sync plan', () => {
     expect(planDeviceCalendarSync(snapshot, existing.slice(0, 1)).create).toEqual([]);
   });
 
-  it('claims Harmony instances crossing midnight without widening deletion or other sources', () => {
+  it('claims Harmony instances crossing midnight without widening deletion', () => {
     const installationId = '5a4e6203-67fb-49b1-a4e4-13e11d672634';
     const key = 'harmony:' + installationId + ':work:12';
     const start = '2026-10-12T23:30:00+08:00';
@@ -72,7 +72,19 @@ describe('device calendar sync plan', () => {
         create: [], update: [], remove: [original.id],
       });
     }
-    expect(planDeviceCalendarSync(input([{ ...event, key: 'mac:week' }]), []).create).toEqual([]);
+  });
+
+  it.each(['mac', 'ios', 'android'] as const)('keeps %s tasks moved across midnight', (source) => {
+    const key = source + ':week';
+    const event = { key, title: '周会', start: '2026-10-12T23:30:00+08:00', end: '2026-10-13T01:00:00+08:00', allDay: false };
+    const original = task({ calendarKey: key });
+    const payload = input([event], source);
+    expect(planDeviceCalendarSync(payload, [original])).toEqual({
+      create: [], update: [{ id: original.id, event }], remove: [],
+    });
+    expect(planDeviceCalendarSync(payload, []).create).toEqual([event]);
+    expect(planDeviceCalendarSync(input([{ ...event, end: SPAN.windowStart }], source), []).create).toEqual([]);
+    expect(planDeviceCalendarSync(input([], source), [task({calendarKey:key, startAt:event.start})]).remove).toEqual([]);
   });
 
   it('adds an event, then updates the same task when the clock or title changes', () => {

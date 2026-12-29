@@ -197,11 +197,10 @@ export function planDeviceCalendarSync(
   const events: DeviceCalendarEvent[] = [];
   for (const event of input.events) {
     if (!event.key.startsWith(prefix) || seen.has(event.key)) continue;
-    // Harmony sends instances overlapping [windowStart, windowEnd). A reschedule
+    // Devices can send instances overlapping [windowStart, windowEnd). A reschedule
     // across midnight must still claim its key. Absence is only authoritative
     // for starts inside the window (see the narrower removal pass below).
     const overlapsStart =
-      input.source === 'harmony' &&
       Date.parse(event.start) < windowStart &&
       event.end != null &&
       Date.parse(event.end) > windowStart;

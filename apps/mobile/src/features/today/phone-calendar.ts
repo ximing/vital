@@ -28,7 +28,7 @@ export type PhoneCalendarRead =
       status: 'events';
       events: NormalizedCalendarEvent[];
       /**
-       * Events whose start falls in the sync window.
+       * Events starting in or overlapping the sync window.
        * Null when a row has no stable id, so the caller must not delete tasks.
        */
       syncEvents: PhoneCalendarSyncEvent[] | null;
@@ -100,8 +100,9 @@ export async function readPhoneCalendar(timeZone: string, ask: boolean): Promise
       const start = new Date(instantIso(event.startDate)).getTime();
       return (
         event.title.trim() !== '' &&
-        start >= day.start.getTime() &&
-        start < query.end.getTime()
+        start < query.end.getTime() &&
+        (start >= day.start.getTime() ||
+          Date.parse(instantIso(event.endDate)) > day.start.getTime())
       );
     });
     if (inWindow.length >= SYNC_CAP) {
