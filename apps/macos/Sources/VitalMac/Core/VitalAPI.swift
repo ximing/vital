@@ -82,6 +82,12 @@ final class VitalAPI: @unchecked Sendable {
         lock.unlock()
     }
 
+    func invalidateRefreshToken() {
+        lock.lock()
+        _refreshToken = ""
+        lock.unlock()
+    }
+
     // MARK: - Low-level HTTP
 
     private struct ServerErrorEnvelope: Decodable {
@@ -214,6 +220,7 @@ final class VitalAPI: @unchecked Sendable {
         query: [URLQueryItem] = [],
         body: Data? = nil,
         auth: Bool = true,
+        allowRefresh: Bool = true,
         extraHeaders: [String: String] = [:]
     ) async throws -> (Data, HTTPURLResponse) {
         let sentToken = auth ? accessToken : ""
@@ -225,7 +232,7 @@ final class VitalAPI: @unchecked Sendable {
             auth: auth,
             extraHeaders: extraHeaders
         )
-        if http.statusCode == 401 && auth {
+        if http.statusCode == 401 && auth && allowRefresh {
             if refreshToken.isEmpty {
                 onAuthInvalidated?()
                 return (data, http)
@@ -313,7 +320,8 @@ final class VitalAPI: @unchecked Sendable {
         path: String,
         query: [URLQueryItem] = [],
         bodyDict: [String: Any]? = nil,
-        auth: Bool = true
+        auth: Bool = true,
+        allowRefresh: Bool = true
     ) async throws {
         let bodyData = try bodyDict.map { try encodeJSONObject($0) }
         let (data, http) = try await performWithRefresh(
@@ -321,7 +329,8 @@ final class VitalAPI: @unchecked Sendable {
             path: path,
             query: query,
             body: bodyData,
-            auth: auth
+            auth: auth,
+            allowRefresh: allowRefresh
         )
         guard (200..<300).contains(http.statusCode) else {
             throw decodeError(status: http.statusCode, data: data)
@@ -618,15 +627,15 @@ final class VitalAPI: @unchecked Sendable {
     func abortUpload(id: String) async {
         if Task.isCancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:], allowRefresh: false)
             }
             return
         }
         do {
-            try await requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+            try await requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:], allowRefresh: false)
         } catch VitalError.cancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:], allowRefresh: false)
             }
         } catch {
             // Best-effort multipart abort cleanup
@@ -636,15 +645,15 @@ final class VitalAPI: @unchecked Sendable {
     func discardUpload(id: String) async {
         if Task.isCancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)", allowRefresh: false)
             }
             return
         }
         do {
-            try await requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+            try await requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)", allowRefresh: false)
         } catch VitalError.cancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)", allowRefresh: false)
             }
         } catch {
             // Best-effort orphan upload cleanup

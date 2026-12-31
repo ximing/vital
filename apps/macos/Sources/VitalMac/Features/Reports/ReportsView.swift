@@ -481,9 +481,13 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     Button("加载服务端版") {
                         Task {
+                            autoSaveTask?.cancel()
+                            saving = true
+                            defer { saving = false }
                             await store.openReport(id: report.id)
                             if let fresh = store.selectedReport, fresh.id == report.id {
                                 store.clearReportDraft(reportId: fresh.id)
+                                store.reportConflictMessage = nil
                                 loadReport(fresh)
                             }
                         }

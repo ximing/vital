@@ -598,9 +598,10 @@ final class SyncAndDraftTests: XCTestCase {
             draftMode: .mergeExternalPatch
         )
         XCTAssertEqual(extUpdated?.updatedAt, t1)
-        XCTAssertEqual(store.lastExternalTaskPatch?.taskId, task.id)
-        XCTAssertEqual(store.lastExternalTaskPatch?.updatedAt, t1)
-        XCTAssertEqual(store.lastExternalTaskPatch?.changedFields, Set(["pinned", "priority"]))
+        XCTAssertEqual(store.externalTaskPatches[task.id]?.taskId, task.id)
+        XCTAssertEqual(store.externalTaskPatches[task.id]?.previousUpdatedAt, t0)
+        XCTAssertEqual(store.externalTaskPatches[task.id]?.updatedAt, t1)
+        XCTAssertEqual(store.externalTaskPatches[task.id]?.changedFields, Set(["pinned", "priority"]))
 
         let mergedDraft = store.latestTaskDraft(taskId: task.id)
         XCTAssertEqual(mergedDraft?.title, "编辑中标题")
@@ -609,8 +610,8 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(mergedDraft?.pinned, true)
         XCTAssertEqual(mergedDraft?.priority, 1)
 
-        // 2. Editor-managed save leaves draft lifecycle to editor and does not overwrite lastExternalTaskPatch
-        let firstNoticeNonce = store.lastExternalTaskPatch?.nonce
+        // 2. Editor-managed save leaves draft lifecycle to editor and does not overwrite externalTaskPatches
+        let firstNoticeNonce = store.externalTaskPatches[task.id]?.nonce
         let editorUpdated = await store.updateTask(
             afterExternal,
             fields: ["title": "编辑中标题"],
@@ -619,7 +620,7 @@ final class SyncAndDraftTests: XCTestCase {
         )
         XCTAssertEqual(editorUpdated?.updatedAt, t2)
         XCTAssertNotNil(store.taskDrafts[task.id])
-        XCTAssertEqual(store.lastExternalTaskPatch?.nonce, firstNoticeNonce)
+        XCTAssertEqual(store.externalTaskPatches[task.id]?.nonce, firstNoticeNonce)
 
         // 3. Clearing draft resets unsaved work cleanly
         store.clearTaskDraft(taskId: task.id)
@@ -633,6 +634,386 @@ final class SyncAndDraftTests: XCTestCase {
         store.tasks.removeAll { $0.id == afterEditorSave.id }
         await store.loadSubtasksForParent(afterEditorSave)
         XCTAssertFalse(store.tasks.contains(where: { $0.id == childOrphan.id }))
+    }
+
+    func testExternalTaskPatchPreservesDivergedDraftConflictAndChainsConsecutivePatches() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-extchain-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let t0 = "2026-12-31T08:00:00Z"
+        let t1 = "2026-12-31T08:05:00Z"
+        let t2 = "2026-12-31T08:10:00Z"
+
+        let chainBase = makeTestTask(id: "t-chain-1", title: "连续外改任务", priority: 3, pinned: false, dueAt: t0, updatedAt: t0)
+        var chainAfterPin = chainBase
+        chainAfterPin.pinned = true
+        chainAfterPin.updatedAt = t1
+
+        var chainAfterPriority = chainAfterPin
+        chainAfterPriority.priority = 1
+        chainAfterPriority.updatedAt = t2
+
+        let divergedServerAtT1 = makeTestTask(id: "t-diverged-1", title: "服务端新版", priority: 3, pinned: false, dueAt: t0, updatedAt: t1)
+        var divergedServerAtT2 = divergedServerAtT1
+        divergedServerAtT2.pinned = true
+        divergedServerAtT2.updatedAt = t2
+
+        let chainPinData = try JSONEncoder().encode(chainAfterPin)
+        let chainPriorityData = try JSONEncoder().encode(chainAfterPriority)
+        let divergedT2Data = try JSONEncoder().encode(divergedServerAtT2)
+
+        final class PatchTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var chainCalls = 0
+            func nextChainCall() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                chainCalls += 1
+                return chainCalls
+            }
+        }
+        let tracker = PatchTracker()
+
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(chainBase.id)" {
+                return (200, tracker.nextChainCall() == 1 ? chainPinData : chainPriorityData)
+            }
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(divergedServerAtT1.id)" {
+                return (200, divergedT2Data)
+            }
+            return (404, Data())
+        }
+
+        // 1. Two consecutive unconsumed external patches chain previousUpdatedAt (t0 -> t2) and union changedFields
+        store.tasks = [chainBase, divergedServerAtT1]
+        store.selectedTaskId = chainBase.id
+
+        _ = await store.updateTask(chainBase, fields: ["pinned": true], silentToast: true, draftMode: .mergeExternalPatch)
+        let notice1 = try XCTUnwrap(store.externalTaskPatches[chainBase.id])
+        XCTAssertEqual(notice1.previousUpdatedAt, t0)
+        XCTAssertEqual(notice1.updatedAt, t1)
+        XCTAssertEqual(notice1.changedFields, Set(["pinned"]))
+
+        _ = await store.updateTask(chainAfterPin, fields: ["priority": 1], silentToast: true, draftMode: .mergeExternalPatch)
+        let notice2 = try XCTUnwrap(store.externalTaskPatches[chainBase.id])
+        XCTAssertEqual(notice2.previousUpdatedAt, t0)
+        XCTAssertEqual(notice2.updatedAt, t2)
+        XCTAssertEqual(notice2.changedFields, Set(["pinned", "priority"]))
+        XCTAssertNotEqual(notice2.nonce, notice1.nonce)
+
+        // Nonce-guarded consume ignores stale nonce and removes only on matching nonce
+        store.consumeExternalTaskPatch(taskId: chainBase.id, nonce: notice1.nonce)
+        XCTAssertEqual(store.externalTaskPatches[chainBase.id]?.nonce, notice2.nonce)
+        store.consumeExternalTaskPatch(taskId: chainBase.id, nonce: notice2.nonce)
+        XCTAssertNil(store.externalTaskPatches[chainBase.id])
+
+        // 2. Diverged draft (baseUpdatedAt == t0, server at t1, external patch t1 -> t2) preserves conflict & baseUpdatedAt
+        store.selectedTaskId = divergedServerAtT1.id
+        let staleDraft = TaskDraft(
+            taskId: divergedServerAtT1.id,
+            title: "本地冲突标题",
+            notes: "本地冲突笔记",
+            baseUpdatedAt: t0,
+            savedAt: Date(),
+            priority: 3,
+            pinned: false
+        )
+        store.saveTaskDraft(staleDraft, immediate: true)
+        let conflictText = "任务已在其他设备更新，可拉取最新或覆盖保存"
+        store.taskConflictMessage = conflictText
+
+        let divergedUpdated = await store.updateTask(
+            divergedServerAtT1,
+            fields: ["pinned": true],
+            silentToast: true,
+            draftMode: .mergeExternalPatch
+        )
+        XCTAssertEqual(divergedUpdated?.updatedAt, t2)
+        XCTAssertEqual(store.latestTaskDraft(taskId: divergedServerAtT1.id)?.baseUpdatedAt, t0)
+        XCTAssertEqual(store.latestTaskDraft(taskId: divergedServerAtT1.id)?.title, "本地冲突标题")
+        XCTAssertEqual(store.taskConflictMessage, conflictText)
+        XCTAssertEqual(store.externalTaskPatches[divergedServerAtT1.id]?.previousUpdatedAt, t1)
+        XCTAssertEqual(store.externalTaskPatches[divergedServerAtT1.id]?.updatedAt, t2)
+
+        // 3. `externalChangedFields` isolates completion status vs recurring roll-forward schedule shifts
+        var nonRecurringBefore = makeTestTask(
+            id: "t-nr-1",
+            title: "一次性任务",
+            status: .todo,
+            dueAt: "2026-12-31T09:00:00Z",
+            isAllDay: false,
+            updatedAt: t0
+        )
+        nonRecurringBefore.startAt = "2026-12-31T08:00:00Z"
+        nonRecurringBefore.reminderMode = "custom"
+        nonRecurringBefore.reminderAt = "2026-12-31T08:45:00Z"
+
+        var nonRecurringAfter = nonRecurringBefore
+        nonRecurringAfter.status = .done
+        nonRecurringAfter.completedAt = t1
+        nonRecurringAfter.completionId = "comp-nr-1"
+        nonRecurringAfter.updatedAt = t1
+
+        let nonRecurringChanged = VitalStore.externalChangedFields(
+            before: nonRecurringBefore,
+            after: nonRecurringAfter,
+            explicit: ["status"]
+        )
+        XCTAssertEqual(nonRecurringChanged, Set(["status"]))
+
+        var recurringBefore = makeTestTask(
+            id: "t-rec-1",
+            title: "每日重复任务",
+            status: .todo,
+            dueAt: "2026-12-31T09:00:00Z",
+            isAllDay: false,
+            updatedAt: t0
+        )
+        recurringBefore.reminderMode = "custom"
+        recurringBefore.reminderAt = "2026-12-31T08:45:00Z"
+        recurringBefore.recurrenceKind = "daily"
+
+        var recurringAfter = recurringBefore
+        recurringAfter.dueAt = "2027-01-01T09:00:00Z"
+        recurringAfter.reminderAt = "2027-01-01T08:45:00Z"
+        recurringAfter.updatedAt = t1
+
+        let recurringChanged = VitalStore.externalChangedFields(
+            before: recurringBefore,
+            after: recurringAfter,
+            explicit: ["status"]
+        )
+        XCTAssertEqual(recurringChanged, Set(["status", "dueAt", "reminderAt"]))
+    }
+
+    func testPinnedParentSubtaskEditAndParentEvictionCascadesDatelessSubtasks() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-cascade-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let now = Date()
+        let todayISO = VitalDate.formatISOUTC(now)
+        let futureISO = VitalDate.formatISOUTC(now.addingTimeInterval(2 * 86_400))
+        let t1 = VitalDate.formatISOUTC(now.addingTimeInterval(15))
+        let t2 = VitalDate.formatISOUTC(now.addingTimeInterval(30))
+
+        let otherToday = makeTestTask(id: "other-today", title: "今日常规任务", dueAt: todayISO, updatedAt: todayISO)
+
+        // Part A fixtures
+        let parentP = makeTestTask(id: "parent-a", title: "置顶父任务 P", dueAt: todayISO, updatedAt: todayISO)
+        let childC = makeTestTask(id: "child-a", parentId: parentP.id, title: "无日期子任务 C", status: .todo, dueAt: nil, updatedAt: todayISO)
+        var movedP = parentP
+        movedP.dueAt = futureISO
+        movedP.updatedAt = t1
+        var doingC = childC
+        doingC.status = .doing
+        doingC.updatedAt = t2
+
+        // Part B fixtures
+        let parentP2 = makeTestTask(id: "parent-b", title: "非置顶父任务 P2", dueAt: todayISO, updatedAt: todayISO)
+        let childC2 = makeTestTask(id: "child-b", parentId: parentP2.id, title: "无日期子任务 C2", dueAt: nil, updatedAt: todayISO)
+        var movedP2 = parentP2
+        movedP2.dueAt = futureISO
+        movedP2.updatedAt = t1
+
+        // Part C fixtures
+        var parentP3 = makeTestTask(id: "parent-c", title: "重复父任务 P3", status: .todo, dueAt: todayISO, updatedAt: todayISO)
+        parentP3.recurrenceKind = "daily"
+        let childC3 = makeTestTask(id: "child-c", parentId: parentP3.id, title: "无日期子任务 C3", dueAt: nil, updatedAt: todayISO)
+        var rolledP3 = parentP3
+        rolledP3.status = .todo
+        rolledP3.dueAt = futureISO
+        rolledP3.updatedAt = t1
+
+        let movedPData = try JSONEncoder().encode(movedP)
+        let doingCData = try JSONEncoder().encode(doingC)
+        let movedP2Data = try JSONEncoder().encode(movedP2)
+        let completeP3Data = try JSONEncoder().encode(
+            CompleteTaskResponse(task: rolledP3, undo: .init(completionId: "comp-p3"))
+        )
+        let countsData = try JSONEncoder().encode(TaskCounts(counts: [:]))
+        let calendarData = try JSONEncoder().encode(CalendarResponse(instances: []))
+
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(parentP.id)" {
+                return (200, movedPData)
+            }
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(childC.id)" {
+                return (200, doingCData)
+            }
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(parentP2.id)" {
+                return (200, movedP2Data)
+            }
+            if request.httpMethod == "POST" && path == "/api/v1/tasks/\(parentP3.id)/complete" {
+                return (200, completeP3Data)
+            }
+            if path == "/api/v1/tasks/counts" {
+                return (200, countsData)
+            }
+            if path == "/api/v1/tasks/calendar" {
+                return (200, calendarData)
+            }
+            return (404, Data())
+        }
+
+        // Part A: Editing dateless subtask C while parent P is pinned preserves parent pin & cleanly reclaims both later
+        store.selectedListId = SmartListId.today.rawValue
+        store.tasks = [parentP, childC, otherToday]
+        store.selectedTaskId = parentP.id
+
+        _ = await store.updateTask(
+            parentP,
+            fields: ["dueAt": futureISO],
+            silentToast: true,
+            draftMode: .preserveEditorManaged,
+            keepSelectedInPlace: true
+        )
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == parentP.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == childC.id }))
+
+        store.selectTask(childC.id)
+        XCTAssertEqual(store.selectedTaskId, childC.id)
+
+        _ = await store.updateTask(
+            childC,
+            fields: ["status": TaskStatus.doing.rawValue],
+            silentToast: true,
+            draftMode: .preserveEditorManaged,
+            keepSelectedInPlace: true
+        )
+        XCTAssertEqual(store.tasks.first(where: { $0.id == childC.id })?.status, .doing)
+
+        store.selectTask(parentP.id)
+        XCTAssertEqual(store.selectedTaskId, parentP.id)
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == parentP.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == childC.id }))
+
+        store.selectTask(otherToday.id)
+        XCTAssertEqual(store.selectedTaskId, otherToday.id)
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == parentP.id }))
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == childC.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == otherToday.id }))
+
+        // Part B: External reschedule of non-pinned parent P2 cascade-evicts dateless child C2
+        store.tasks = [parentP2, childC2, otherToday]
+        store.selectedTaskId = otherToday.id
+
+        _ = await store.updateTask(
+            parentP2,
+            fields: ["dueAt": futureISO],
+            silentToast: true,
+            draftMode: .mergeExternalPatch,
+            keepSelectedInPlace: false
+        )
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == parentP2.id }))
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == childC2.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == otherToday.id }))
+
+        // Part C: Recurring parent P3 roll-forward completion cascade-evicts both P3 and dateless child C3
+        store.tasks = [parentP3, childC3, otherToday]
+        store.selectedTaskId = parentP3.id
+
+        await store.toggleTaskCompletion(parentP3)
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == parentP3.id }))
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == childC3.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == otherToday.id }))
+    }
+
+    func testSignOutInvalidatesRefreshTokenPreventingDetachedUploadRefresh() async {
+        defer { MockVitalStoreAPIProtocol.setHandler(nil) }
+
+        final class UploadAuthCounters: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _abortHits = 0
+            private var _discardHits = 0
+            private var _refreshHits = 0
+
+            func recordAbort() { lock.lock(); _abortHits += 1; lock.unlock() }
+            func recordDiscard() { lock.lock(); _discardHits += 1; lock.unlock() }
+            func recordRefresh() { lock.lock(); _refreshHits += 1; lock.unlock() }
+
+            var snapshot: (abort: Int, discard: Int, refresh: Int) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (_abortHits, _discardHits, _refreshHits)
+            }
+        }
+        let counters = UploadAuthCounters()
+        let unauthorizedBody = Data(#"{"error":{"code":"UNAUTHORIZED","message":"token expired"}}"#.utf8)
+
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "POST" && path == "/api/v1/uploads/up-1/abort" {
+                counters.recordAbort()
+                return (401, unauthorizedBody)
+            }
+            if request.httpMethod == "DELETE" && path == "/api/v1/uploads/up-1" {
+                counters.recordDiscard()
+                return (401, unauthorizedBody)
+            }
+            if path == "/api/v1/auth/refresh" {
+                counters.recordRefresh()
+                return (200, Data())
+            }
+            return (404, Data())
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockVitalStoreAPIProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let api = VitalAPI(
+            origin: "https://vital.aimo.plus",
+            accessToken: "expired-access-token",
+            refreshToken: "active-refresh-token",
+            transport: session
+        )
+
+        // Even before sign-out, abortUpload / discardUpload pass allowRefresh: false so 401 never triggers refresh
+        await api.abortUpload(id: "up-1")
+        await api.discardUpload(id: "up-1")
+        XCTAssertEqual(counters.snapshot.refresh, 0)
+
+        // Sign-out invalidates refresh token
+        api.invalidateRefreshToken()
+        XCTAssertTrue(api.refreshToken.isEmpty)
+
+        // Both normal and detached (cancelled parent task) upload cleanups must never hit /api/v1/auth/refresh
+        await api.abortUpload(id: "up-1")
+        await api.discardUpload(id: "up-1")
+
+        let cancelledParent = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            XCTAssertTrue(Task.isCancelled)
+            await api.abortUpload(id: "up-1")
+            await api.discardUpload(id: "up-1")
+        }
+        cancelledParent.cancel()
+        await cancelledParent.value
+
+        // Wait deterministically for detached cleanup requests to finish hitting the mock transport
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            let snap = counters.snapshot
+            if snap.abort >= 3 && snap.discard >= 3 { break }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        let finalCounts = counters.snapshot
+        XCTAssertEqual(finalCounts.abort, 3)
+        XCTAssertEqual(finalCounts.discard, 3)
+        XCTAssertEqual(finalCounts.refresh, 0)
     }
 }
 

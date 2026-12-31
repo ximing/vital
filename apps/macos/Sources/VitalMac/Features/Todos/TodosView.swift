@@ -842,6 +842,9 @@ private struct TaskDetailEditor: View {
                     Spacer()
                     Button("拉取最新") {
                         Task {
+                            autoSaveTask?.cancel()
+                            saving = true
+                            defer { saving = false }
                             if let fresh = await store.reloadSingleTask(id: task.id) {
                                 loadFrom(fresh)
                             }
@@ -1256,8 +1259,9 @@ private struct TaskDetailEditor: View {
             await store.loadSubtasksForParent(task)
         }
         .onChange(of: task.updatedAt) { _, newUpdatedAt in
-            if store.lastExternalTaskPatch?.taskId == task.id,
-               store.lastExternalTaskPatch?.updatedAt == newUpdatedAt {
+            if let notice = store.externalTaskPatches[task.id],
+               notice.updatedAt == newUpdatedAt,
+               (baseUpdatedAt == notice.previousUpdatedAt || baseUpdatedAt == newUpdatedAt) {
                 return
             }
             guard !isHydrating, !saving, newUpdatedAt != baseUpdatedAt else { return }
@@ -1267,13 +1271,26 @@ private struct TaskDetailEditor: View {
                 store.taskConflictMessage = "任务已在其他设备更新，可拉取最新或覆盖保存"
             }
         }
-        .onChange(of: store.lastExternalTaskPatch) { _, notice in
-            guard let notice, notice.taskId == task.id else { return }
+        .onChange(of: store.externalTaskPatches[task.id]) { _, notice in
+            guard let notice else { return }
+            let noticeNonce = notice.nonce
             let latest = currentServerTask
+            let contiguous = (baseUpdatedAt == notice.previousUpdatedAt || baseUpdatedAt == notice.updatedAt)
+            if !dirty && !contiguous {
+                loadFrom(latest)
+                DispatchQueue.main.async {
+                    store.consumeExternalTaskPatch(taskId: task.id, nonce: noticeNonce)
+                }
+                return
+            }
             hydrationToken += 1
             let token = hydrationToken
             isHydrating = true
-            baseUpdatedAt = notice.updatedAt
+            if contiguous {
+                baseUpdatedAt = notice.updatedAt
+            } else if dirty && store.taskConflictMessage == nil {
+                store.taskConflictMessage = "任务已在其他设备更新，可拉取最新或覆盖保存"
+            }
             let changed = notice.changedFields
             if changed.contains("pinned") {
                 pinned = latest.pinned
@@ -1319,6 +1336,7 @@ private struct TaskDetailEditor: View {
                 if hydrationToken == token {
                     isHydrating = false
                 }
+                store.consumeExternalTaskPatch(taskId: task.id, nonce: noticeNonce)
             }
         }
         .onChange(of: store.online) { _, isOnline in
@@ -1329,8 +1347,7 @@ private struct TaskDetailEditor: View {
         .onDisappear {
             autoSaveTask?.cancel()
             if dirty && store.taskDrafts[task.id] != nil {
-                if let notice = store.lastExternalTaskPatch,
-                   notice.taskId == task.id,
+                if let notice = store.externalTaskPatches[task.id],
                    notice.updatedAt != baseUpdatedAt {
                     return
                 }
@@ -1461,9 +1478,13 @@ private struct TaskDetailEditor: View {
             recoveredDraft = false
             dirty = false
         }
+        let existingPatchNonce = store.externalTaskPatches[source.id]?.nonce
         DispatchQueue.main.async {
             if hydrationToken == token {
                 isHydrating = false
+                if let existingPatchNonce {
+                    store.consumeExternalTaskPatch(taskId: source.id, nonce: existingPatchNonce)
+                }
             }
         }
     }
@@ -1679,7 +1700,7 @@ private struct TaskDetailEditor: View {
             expectedUpdatedAt: baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt,
             silentToast: silent,
             draftMode: .preserveEditorManaged,
-            keepSelectedInPlace: silent
+            keepSelectedInPlace: true
         )
         saving = false
 

@@ -316,6 +316,7 @@ struct DesktopWidgetBodyView: View {
                     .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                     .onSubmit {
+                        guard !widget.saving else { return }
                         Task {
                             await store.submitWidgetQuickCapture()
                             if !widget.composeMode { onExitCompose?() }
