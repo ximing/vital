@@ -49,6 +49,7 @@ final class SyncSocketClient {
     private var attempt = 0
     private var stopped = true
     private var sleeping = false
+    private var online = true
     private var lastAuthRefreshAt: Date?
 
     deinit {
@@ -94,11 +95,24 @@ final class SyncSocketClient {
     func resumeFromWake() {
         guard !stopped else { return }
         sleeping = false
+        guard online else { return }
         reconnectIfNeeded(force: true)
     }
 
+    func setOnline(_ isOnline: Bool) {
+        online = isOnline
+        guard !stopped else { return }
+        if !isOnline {
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            teardownSocketOnly()
+        } else if !sleeping {
+            reconnectIfNeeded(force: false)
+        }
+    }
+
     func reconnectIfNeeded(force: Bool = false) {
-        guard !stopped, !sleeping else { return }
+        guard !stopped, !sleeping, online else { return }
         if force {
             reconnectTask?.cancel()
             reconnectTask = nil
@@ -231,6 +245,13 @@ final class SyncSocketClient {
                     break
                 }
             } catch {
+                // If receive() threw before URLSessionWebSocketDelegate delivered closeCode (e.g., 4401),
+                // yield briefly so didCloseWith can report the real close code first.
+                let code = ws.closeCode.rawValue
+                if code == 0 {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                }
+                guard self.task === ws else { return }
                 handleDisconnect(ws: ws, closeCode: ws.closeCode.rawValue)
                 return
             }
@@ -267,12 +288,13 @@ final class SyncSocketClient {
     private func handleDisconnect(ws: URLSessionWebSocketTask, closeCode: Int?) {
         // Ignore stale disconnect callbacks from already-replaced sockets!
         guard self.task === ws else { return }
-        let wasStopped = stopped || sleeping
+        let wasConnecting = (state == .connecting)
+        let shouldStop = stopped || sleeping || !online
         teardownSocketOnly()
-        guard !wasStopped else { return }
+        guard !shouldStop else { return }
 
-        // 4401 = server rejected expired/invalid JWT during `hello`. Refresh token proactively.
-        if closeCode == 4401,
+        // 4401 (or unexpected close during `hello` handshake before `ready`) = try proactive token refresh.
+        if (closeCode == 4401 || (wasConnecting && (closeCode == nil || closeCode == 0))),
            let refresher = tokenRefresher,
            Date().timeIntervalSince(lastAuthRefreshAt ?? .distantPast) >= 15 {
             lastAuthRefreshAt = Date()
@@ -280,7 +302,7 @@ final class SyncSocketClient {
             reconnectTask = Task { [weak self] in
                 guard let self else { return }
                 let refreshed = await refresher()
-                guard !Task.isCancelled, !self.stopped, !self.sleeping else { return }
+                guard !Task.isCancelled, !self.stopped, !self.sleeping, self.online else { return }
                 if refreshed != nil {
                     self.reconnectTask = nil
                     self.attempt = 0
@@ -296,12 +318,13 @@ final class SyncSocketClient {
     }
 
     private func scheduleBackoffReconnect() {
+        guard !stopped, !sleeping, online else { return }
         attempt += 1
-        let delaySeconds = min(60.0, pow(2.0, Double(min(attempt, 5))) + Double.random(in: 0.2...1.0))
+        let delaySeconds = min(60.0, pow(2.0, Double(min(attempt, 6))) + Double.random(in: 0.2...1.0))
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
-            guard !Task.isCancelled, let self, !self.stopped, !self.sleeping else { return }
+            guard !Task.isCancelled, let self, !self.stopped, !self.sleeping, self.online else { return }
             self.reconnectTask = nil
             self.connect()
         }

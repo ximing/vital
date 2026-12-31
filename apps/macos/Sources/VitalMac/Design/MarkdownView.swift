@@ -116,7 +116,10 @@ struct CachedRemoteImageView: View {
         do {
             let (data, resp) = try await RemoteImageCache.imageSession.data(from: url)
             if Task.isCancelled { return false }
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            guard let http = resp as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  !data.isEmpty,
+                  data.count <= 16 * 1024 * 1024 else {
                 return false
             }
             let decodedCG: CGImage? = await Task.detached(priority: .utility) {
@@ -161,13 +164,16 @@ struct MarkdownDocumentView: View {
 
     private struct Block: Identifiable {
         enum Kind {
-            case heading(Int, String)
-            case quote(String)
-            case bullet(String)
+            case heading(Int, AttributedString)
+            case quote(AttributedString)
+            case bullet(AttributedString)
+            case ordered(String, AttributedString)
+            case checklist(Bool, AttributedString)
+            case table(headers: [AttributedString], rows: [[AttributedString]])
             case code(String)
             case image(alt: String, url: String?, attachmentId: String?)
             case entity(kind: String, id: String)
-            case paragraph(String)
+            case paragraph(AttributedString)
             case divider
         }
         let id: Int
@@ -194,6 +200,11 @@ struct MarkdownDocumentView: View {
         options: []
     )
 
+    private static let orderedLineRegex = try? NSRegularExpression(
+        pattern: #"^(\d+)\.\s+(.*)$"#,
+        options: []
+    )
+
     private final class ParsedBlocksBox: NSObject {
         let blocks: [Block]
         init(_ blocks: [Block]) { self.blocks = blocks }
@@ -202,8 +213,20 @@ struct MarkdownDocumentView: View {
     private static let blockCache: NSCache<NSString, ParsedBlocksBox> = {
         let c = NSCache<NSString, ParsedBlocksBox>()
         c.countLimit = 40
+        c.totalCostLimit = 4 * 1024 * 1024
         return c
     }()
+
+    static func clearCache() {
+        blockCache.removeAllObjects()
+    }
+
+    private static func parseInline(_ raw: String) -> AttributedString {
+        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return attr
+        }
+        return AttributedString(raw)
+    }
 
     private static func cachedBlocks(for markdown: String) -> [Block] {
         let key = markdown as NSString
@@ -211,8 +234,32 @@ struct MarkdownDocumentView: View {
             return hit.blocks
         }
         let parsed = parseBlocks(from: markdown)
-        blockCache.setObject(ParsedBlocksBox(parsed), forKey: key)
+        let cost = max(256, markdown.utf8.count * 4)
+        blockCache.setObject(ParsedBlocksBox(parsed), forKey: key, cost: cost)
         return parsed
+    }
+
+    private static func splitTableRow(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") { s.removeLast() }
+        return s.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|"), trimmed.contains("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "|-: ")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    private static func matchOrderedLine(_ line: String) -> (String, String)? {
+        guard let re = orderedLineRegex else { return nil }
+        let ns = line as NSString
+        guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 3 else { return nil }
+        return (ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)))
     }
 
     private static func parseBlocks(from markdown: String) -> [Block] {
@@ -253,6 +300,21 @@ struct MarkdownDocumentView: View {
                 idx += 1
                 continue
             }
+            // Markdown pipe table (header + separator + data rows)
+            if trimmed.contains("|"), idx + 1 < lines.count, isTableSeparator(lines[idx + 1]) {
+                let headers = splitTableRow(trimmed).map(parseInline)
+                idx += 2
+                var rows: [[AttributedString]] = []
+                while idx < lines.count {
+                    let rowLine = lines[idx].trimmingCharacters(in: .whitespaces)
+                    guard !rowLine.isEmpty, rowLine.contains("|") else { break }
+                    rows.append(splitTableRow(rowLine).map(parseInline))
+                    idx += 1
+                }
+                result.append(Block(id: blockId, kind: .table(headers: headers, rows: rows)))
+                blockId += 1
+                continue
+            }
             if let entityMatch = matchEntityLine(trimmed) {
                 result.append(Block(id: blockId, kind: .entity(kind: entityMatch.0, id: entityMatch.1)))
                 blockId += 1
@@ -267,22 +329,33 @@ struct MarkdownDocumentView: View {
                 continue
             }
             if trimmed.hasPrefix("### ") {
-                result.append(Block(id: blockId, kind: .heading(3, String(trimmed.dropFirst(4)))))
+                result.append(Block(id: blockId, kind: .heading(3, parseInline(String(trimmed.dropFirst(4))))))
                 blockId += 1; idx += 1; continue
             }
             if trimmed.hasPrefix("## ") {
-                result.append(Block(id: blockId, kind: .heading(2, String(trimmed.dropFirst(3)))))
+                result.append(Block(id: blockId, kind: .heading(2, parseInline(String(trimmed.dropFirst(3))))))
                 blockId += 1; idx += 1; continue
             }
             if trimmed.hasPrefix("# ") {
-                result.append(Block(id: blockId, kind: .heading(1, String(trimmed.dropFirst(2)))))
+                result.append(Block(id: blockId, kind: .heading(1, parseInline(String(trimmed.dropFirst(2))))))
                 blockId += 1; idx += 1; continue
             }
             if trimmed.hasPrefix("> ") {
                 let raw = String(trimmed.dropFirst(2))
                 let cleaned = stripInlineEntityTokens(raw)
                 if !cleaned.isEmpty {
-                    result.append(Block(id: blockId, kind: .quote(cleaned)))
+                    result.append(Block(id: blockId, kind: .quote(parseInline(cleaned))))
+                    blockId += 1
+                }
+                appendInlineEntities(in: raw)
+                idx += 1; continue
+            }
+            if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ") {
+                let checked = trimmed.contains("[x]") || trimmed.contains("[X]")
+                let raw = String(trimmed.dropFirst(6))
+                let cleaned = stripInlineEntityTokens(raw)
+                if !cleaned.isEmpty {
+                    result.append(Block(id: blockId, kind: .checklist(checked, parseInline(cleaned))))
                     blockId += 1
                 }
                 appendInlineEntities(in: raw)
@@ -292,10 +365,19 @@ struct MarkdownDocumentView: View {
                 let raw = String(trimmed.dropFirst(2))
                 let cleaned = stripInlineEntityTokens(raw)
                 if !cleaned.isEmpty {
-                    result.append(Block(id: blockId, kind: .bullet(cleaned)))
+                    result.append(Block(id: blockId, kind: .bullet(parseInline(cleaned))))
                     blockId += 1
                 }
                 appendInlineEntities(in: raw)
+                idx += 1; continue
+            }
+            if let ord = matchOrderedLine(trimmed) {
+                let cleaned = stripInlineEntityTokens(ord.1)
+                if !cleaned.isEmpty {
+                    result.append(Block(id: blockId, kind: .ordered(ord.0, parseInline(cleaned))))
+                    blockId += 1
+                }
+                appendInlineEntities(in: ord.1)
                 idx += 1; continue
             }
 
@@ -305,7 +387,9 @@ struct MarkdownDocumentView: View {
                 let next = lines[idx].trimmingCharacters(in: .whitespaces)
                 if next.isEmpty || next.hasPrefix("#") || next.hasPrefix("```") || next.hasPrefix("> ")
                     || next.hasPrefix("- ") || next.hasPrefix("* ") || next == "---"
-                    || matchEntityLine(next) != nil || matchImageLine(next) != nil {
+                    || matchOrderedLine(next) != nil
+                    || matchEntityLine(next) != nil || matchImageLine(next) != nil
+                    || (next.contains("|") && idx + 1 < lines.count && isTableSeparator(lines[idx + 1])) {
                     break
                 }
                 para.append(lines[idx])
@@ -314,7 +398,7 @@ struct MarkdownDocumentView: View {
             let joined = para.joined(separator: "\n")
             let cleaned = stripInlineEntityTokens(joined)
             if !cleaned.isEmpty {
-                result.append(Block(id: blockId, kind: .paragraph(cleaned)))
+                result.append(Block(id: blockId, kind: .paragraph(parseInline(cleaned))))
                 blockId += 1
             }
             appendInlineEntities(in: joined)
@@ -372,31 +456,86 @@ struct MarkdownDocumentView: View {
         LazyVStack(alignment: .leading, spacing: 10) {
             ForEach(parsedBlocks) { block in
                 switch block.kind {
-                case .heading(let level, let text):
-                    inlineText(text)
+                case .heading(let level, let attr):
+                    Text(attr)
                         .font(.system(size: level == 1 ? fontSize + 6 : (level == 2 ? fontSize + 3.5 : fontSize + 1.5), weight: .bold))
                         .foregroundStyle(Theme.ink)
                         .padding(.top, level == 1 ? 8 : 4)
-                case .quote(let text):
+                case .quote(let attr):
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(Theme.accent.opacity(0.6))
                             .frame(width: 3)
-                        inlineText(text)
+                        Text(attr)
                             .font(.system(size: fontSize))
                             .foregroundStyle(Theme.muted)
                             .lineSpacing(4)
                     }
                     .padding(.vertical, 2)
-                case .bullet(let text):
+                case .bullet(let attr):
                     HStack(alignment: .top, spacing: 8) {
                         Text("•")
                             .font(.system(size: fontSize, weight: .bold))
                             .foregroundStyle(Theme.accent)
-                        inlineText(text)
+                        Text(attr)
                             .font(.system(size: fontSize))
                             .foregroundStyle(Theme.ink)
                             .lineSpacing(4.5)
+                    }
+                case .ordered(let num, let attr):
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("\(num).")
+                            .font(.system(size: fontSize - 0.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.accent)
+                            .frame(minWidth: 20, alignment: .trailing)
+                        Text(attr)
+                            .font(.system(size: fontSize))
+                            .foregroundStyle(Theme.ink)
+                            .lineSpacing(4.5)
+                    }
+                case .checklist(let checked, let attr):
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(.system(size: fontSize - 0.5))
+                            .foregroundStyle(checked ? Theme.accent : Theme.tertiary)
+                            .padding(.top, 2)
+                        Text(attr)
+                            .font(.system(size: fontSize))
+                            .strikethrough(checked)
+                            .foregroundStyle(checked ? Theme.muted : Theme.ink)
+                            .lineSpacing(4.5)
+                    }
+                case .table(let headers, let rows):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 0) {
+                                ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
+                                    Text(h)
+                                        .font(.system(size: fontSize - 1, weight: .semibold))
+                                        .foregroundStyle(Theme.ink)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .frame(minWidth: 96, alignment: .leading)
+                                }
+                            }
+                            .background(Theme.surfaceMuted)
+                            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                                Divider().overlay(Theme.hairline)
+                                HStack(spacing: 0) {
+                                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                                        Text(cell)
+                                            .font(.system(size: fontSize - 1))
+                                            .foregroundStyle(Theme.ink)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .frame(minWidth: 96, alignment: .leading)
+                                    }
+                                }
+                                .background(rIdx % 2 == 1 ? Theme.canvas.opacity(0.6) : Color.clear)
+                            }
+                        }
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 case .entity(let kind, let id):
                     entityChip(kind: kind, id: id)
@@ -427,8 +566,8 @@ struct MarkdownDocumentView: View {
                     .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 case .divider:
                     Divider().overlay(Theme.hairline).padding(.vertical, 4)
-                case .paragraph(let text):
-                    inlineText(text)
+                case .paragraph(let attr):
+                    Text(attr)
                         .font(.system(size: fontSize))
                         .foregroundStyle(Theme.ink)
                         .lineSpacing(5)
@@ -476,13 +615,6 @@ struct MarkdownDocumentView: View {
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1))
         }
         .buttonStyle(.plain)
-    }
-
-    private func inlineText(_ raw: String) -> Text {
-        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return Text(attr)
-        }
-        return Text(raw)
     }
 }
 

@@ -143,6 +143,71 @@ struct CommandPaletteView: View {
                 Task { await store.openReport(id: rep.id) }
             })
         }
+
+        // Local cache fallback when offline or before remote hits arrive
+        let seenOutcomeIds = Set(store.quickSearchResults.outcomes.map(\.id))
+        let seenReportIds = Set(store.fullSearchHits.compactMap(\.report?.id))
+        let localTasks = ((store.todayDashboard?.tasks ?? []) + store.tasks).filter { t in
+            !seenTaskIds.contains(t.id) && (t.title.lowercased().contains(needle) || t.notes.lowercased().contains(needle))
+        }
+        for t in localTasks.prefix(8) where !seenTaskIds.contains(t.id) {
+            seenTaskIds.insert(t.id)
+            rows.append(PaletteRow(
+                id: "local-task:\(t.id)",
+                section: store.online ? "待办" : "本地缓存待办（离线）",
+                icon: t.status == .done ? "checkmark.circle.fill" : "circle",
+                title: t.title,
+                hint: "",
+                keywords: ""
+            ) {
+                dismiss()
+                store.activeSection = .todos
+                Task { await store.openTaskDeepLink(listId: t.listId, taskId: t.id) }
+            })
+        }
+        for item in store.inboxItems.prefix(30) where !seenInboxIds.contains(item.id)
+            && (item.title.lowercased().contains(needle) || (item.excerpt?.lowercased().contains(needle) ?? false)) {
+            seenInboxIds.insert(item.id)
+            rows.append(PaletteRow(
+                id: "local-inbox:\(item.id)",
+                section: store.online ? "收集箱" : "本地缓存收集（离线）",
+                icon: "doc.text",
+                title: item.title,
+                hint: "",
+                keywords: ""
+            ) {
+                dismiss()
+                Task { await store.openInboxItemDeepLink(itemId: item.id) }
+            })
+        }
+        for o in store.outcomes where !seenOutcomeIds.contains(o.id) && o.name.lowercased().contains(needle) {
+            rows.append(PaletteRow(
+                id: "local-out:\(o.id)",
+                section: "线程",
+                icon: "point.3.connected.trianglepath.dotted",
+                title: o.name,
+                hint: "",
+                keywords: ""
+            ) {
+                dismiss()
+                store.activeSection = .today
+                Task { await store.openOutcomeDetail(o.id) }
+            })
+        }
+        for rep in store.reportList where !seenReportIds.contains(rep.id) && rep.title.lowercased().contains(needle) {
+            rows.append(PaletteRow(
+                id: "local-rep:\(rep.id)",
+                section: "复盘",
+                icon: "book.pages",
+                title: rep.title,
+                hint: VitalDate.displayReportPeriod(start: rep.periodStart, end: rep.periodEnd),
+                keywords: ""
+            ) {
+                dismiss()
+                store.activeSection = .reports
+                Task { await store.openReport(id: rep.id) }
+            })
+        }
         return rows
     }
 
@@ -295,8 +360,16 @@ struct QuickCreateTaskSheet: View {
     @State private var useAI: Bool = false
     @State private var priority: Int = Theme.defaultTaskPriority
     @State private var dueToday: Bool = true
+    @State private var targetListId: String = ""
     @State private var saving: Bool = false
     @FocusState private var titleFocused: Bool
+
+    private var listOptions: [VitalMenuOption<String>] {
+        let base = store.lists.map {
+            VitalMenuOption(value: $0.id, label: $0.name, icon: $0.kind == "inbox" ? "tray" : "list.bullet")
+        }
+        return base.isEmpty ? [VitalMenuOption(value: "", label: "默认清单", icon: "tray")] : base
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -318,6 +391,20 @@ struct QuickCreateTaskSheet: View {
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                 .onSubmit { submit() }
+
+            HStack(spacing: 10) {
+                Text("目标清单")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize()
+                VitalDropdown(
+                    options: listOptions,
+                    selection: $targetListId,
+                    placeholder: "默认清单",
+                    leadingIcon: "tray",
+                    compact: true
+                )
+            }
 
             if !useAI {
                 HStack(spacing: 12) {
@@ -369,6 +456,11 @@ struct QuickCreateTaskSheet: View {
         .background(Theme.surface)
         .tint(Theme.accent)
         .onAppear {
+            if store.activeSection == .todos && !store.selectedListId.hasPrefix("smart:") {
+                targetListId = store.selectedListId
+            } else {
+                targetListId = store.defaultInboxListUUID() ?? ""
+            }
             DispatchQueue.main.async { titleFocused = true }
         }
     }
@@ -377,13 +469,14 @@ struct QuickCreateTaskSheet: View {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !saving else { return }
         saving = true
+        let chosenList = targetListId.isEmpty ? nil : targetListId
         Task {
             defer { saving = false }
             let beforeQueue = store.offlineQueue.count
             let created = await store.createTaskQuick(
                 title: text,
                 useAI: useAI,
-                listId: store.selectedListId,
+                listId: chosenList,
                 dueYmd: (!useAI && dueToday) ? VitalDate.ymd() : nil,
                 priority: priority,
                 notes: notes
@@ -405,7 +498,28 @@ struct QuickCreateInboxSheet: View {
     @State private var bodyText: String = ""
     @State private var pendingAttachment: (data: Data, mime: String, filename: String)?
     @State private var saving: Bool = false
+    @State private var submitTask: Task<Void, Never>?
     @FocusState private var urlFocused: Bool
+
+    private func hydrateFromStore() {
+        if let media = store.quickCreatePendingMedia {
+            pendingAttachment = media
+            store.quickCreatePendingMedia = nil
+            if title.isEmpty { title = media.filename }
+        }
+        let initial = store.quickCreateInitialText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !initial.isEmpty {
+            if VitalStore.normalizedWebURL(initial) != nil, !initial.contains("\n"), !initial.contains(" ") {
+                url = initial
+            } else {
+                bodyText = initial
+                if title.isEmpty {
+                    title = String(initial.split(separator: "\n").first?.prefix(60) ?? "剪贴收集")
+                }
+            }
+            store.quickCreateInitialText = ""
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -473,34 +587,29 @@ struct QuickCreateInboxSheet: View {
         .background(Theme.surface)
         .tint(Theme.accent)
         .onAppear {
-            if let media = store.quickCreatePendingMedia {
-                pendingAttachment = media
-                store.quickCreatePendingMedia = nil
-                if title.isEmpty { title = media.filename }
-            }
-            let initial = store.quickCreateInitialText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !initial.isEmpty {
-                if initial.hasPrefix("http://") || initial.hasPrefix("https://"), !initial.contains("\n"), !initial.contains(" ") {
-                    url = initial
-                } else {
-                    bodyText = initial
-                    if title.isEmpty {
-                        title = String(initial.split(separator: "\n").first?.prefix(60) ?? "剪贴收集")
-                    }
-                }
-                store.quickCreateInitialText = ""
-            }
+            hydrateFromStore()
             DispatchQueue.main.async { urlFocused = true }
+        }
+        .onChange(of: store.quickCreateInitialText) { _, next in
+            if !next.isEmpty { hydrateFromStore() }
+        }
+        .onChange(of: store.quickCreatePendingMedia?.filename) { _, next in
+            if next != nil { hydrateFromStore() }
+        }
+        .onDisappear {
+            submitTask?.cancel()
+            submitTask = nil
         }
     }
 
     private func submit() {
         guard !saving else { return }
         saving = true
-        Task {
+        submitTask?.cancel()
+        submitTask = Task {
             defer { saving = false }
             let ok = await store.captureInbox(title: title, url: url, markdown: bodyText, attachment: pendingAttachment)
-            if ok {
+            if ok && !Task.isCancelled {
                 dismiss()
             }
         }

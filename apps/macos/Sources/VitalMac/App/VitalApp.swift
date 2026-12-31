@@ -3,6 +3,10 @@ import Carbon
 import Network
 import SwiftUI
 
+extension Notification.Name {
+    static let vitalFocusLocalSearch = Notification.Name("plus.aimo.vital.mac.focusLocalSearch")
+}
+
 /// System-wide global hotkey registrar using Carbon HIToolbox (`⌃⌥⌘V` for Quick Create).
 @MainActor
 final class GlobalHotKeyManager {
@@ -87,13 +91,29 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var widgetController: DesktopWidgetController?
-    private lazy var stickyAlertController = StickyAlertController { [weak self] url in
-        self?.store.openFromNotificationURL(url)
-    }
+    private lazy var stickyAlertController = StickyAlertController(
+        onOpenURL: { [weak self] url in
+            self?.store.openFromNotificationURL(url)
+        },
+        onCompleteTask: { [weak self] taskId in
+            guard let self else { return }
+            Task { @MainActor in
+                var target = self.store.tasks.first(where: { $0.id == taskId })
+                    ?? self.store.todayDashboard?.tasks.first(where: { $0.id == taskId })
+                if target == nil {
+                    target = await self.store.fetchTaskReadOnly(id: taskId)
+                }
+                if let target, target.status != .done {
+                    await self.store.toggleTaskCompletion(target)
+                }
+            }
+        }
+    )
     private let globalHotKey = GlobalHotKeyManager()
     private let pathMonitor = NWPathMonitor()
     private var lastNetworkInterfaces: [String] = []
     private var tickTimer: Timer?
+    private var wakeDelayTask: Task<Void, Never>?
     private var keyDownMonitor: Any?
 
     private func ensureWidgetController() -> DesktopWidgetController {
@@ -150,6 +170,16 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         store.onShowStickyAlert = { [weak self] item in
             self?.stickyAlertController.enqueue(item)
         }
+        store.onClearStickyAlerts = { [weak self] in
+            self?.stickyAlertController.clearAll()
+        }
+        store.onDraftsClearedWhileWindowHidden = { [weak self] in
+            guard let self, !self.store.windowVisible, let win = self.mainWindow else { return }
+            win.close()
+            self.store.oidcAuthenticator.anchorWindow = nil
+            self.mainWindow = nil
+            self.store.trimMemoryForClosedMainWindow()
+        }
         store.onBadgeChanged = { [weak self] count in
             self?.updateBadges(count: count)
         }
@@ -191,8 +221,10 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 let ifaceChanged = (!self.lastNetworkInterfaces.isEmpty && self.lastNetworkInterfaces != ifaces)
                 self.lastNetworkInterfaces = ifaces
                 self.store.online = isOnline
+                self.store.syncSocket.setOnline(isOnline)
                 // Avoid reconnecting during system sleep or tearing down a healthy WS on transient VPN/AWDL interface noise.
                 if isOnline && !self.store.asleep && (statusChanged || (ifaceChanged && self.store.wsState != .connected)) {
+                    self.wakeDelayTask?.cancel()
                     self.store.handleWakeOrReconnect()
                 }
             }
@@ -285,8 +317,9 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             store.selectAdjacentTask(delta: event.keyCode == 126 ? -1 : 1)
             return nil
         }
-        // Space toggles completion on selected task (ignore key auto-repeat)
+        // Space toggles completion on selected task (ignore key auto-repeat and Full Keyboard Access focused controls)
         if mods.isEmpty && event.keyCode == 49 && !event.isARepeat,
+           (mainWindow.firstResponder == nil || mainWindow.firstResponder === mainWindow || mainWindow.firstResponder === mainWindow.contentView),
            let id = store.selectedTaskId,
            let task = store.tasks.first(where: { $0.id == id }) {
             Task { await store.toggleTaskCompletion(task) }
@@ -426,19 +459,37 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let webURLString = allURLs.first(where: { !$0.isFileURL && ($0.scheme == "http" || $0.scheme == "https") })?.absoluteString
         let text = pboard.string(forType: .string) ?? webURLString
 
-        var imageTuple: (Data, String, String)? = nil
         if fileURLs.isEmpty {
-            if let png = pboard.data(forType: .png) {
-                imageTuple = (png, "image/png", "service-\(Int(Date().timeIntervalSince1970)).png")
-            } else if let tiff = pboard.data(forType: .tiff),
-                      let rep = NSBitmapImageRep(data: tiff),
-                      let png = rep.representation(using: .png, properties: [:]) {
-                imageTuple = (png, "image/png", "service-\(Int(Date().timeIntervalSince1970)).png")
+            if let png = pboard.data(forType: .png), png.count <= 25 * 1024 * 1024 {
+                presentMainWindow(section: .inbox)
+                if store.isAuthenticated {
+                    store.handleSystemServiceCapture(text: text, fileURLs: [], imageData: (png, "image/png", "service-\(Int(Date().timeIntervalSince1970)).png"))
+                }
+                return
+            } else if let tiff = pboard.data(forType: .tiff), tiff.count <= 40 * 1024 * 1024 {
+                presentMainWindow(section: .inbox)
+                if store.isAuthenticated {
+                    Task.detached(priority: .userInitiated) {
+                        guard let rep = NSBitmapImageRep(data: tiff),
+                              let png = rep.representation(using: .png, properties: [:]),
+                              png.count <= 25 * 1024 * 1024 else {
+                            await MainActor.run {
+                                self.store.showToast("剪贴板图片超过 25MB 限制", isError: true)
+                            }
+                            return
+                        }
+                        let filename = "service-\(Int(Date().timeIntervalSince1970)).png"
+                        await MainActor.run {
+                            self.store.handleSystemServiceCapture(text: text, fileURLs: [], imageData: (png, "image/png", filename))
+                        }
+                    }
+                }
+                return
             }
         }
         presentMainWindow(section: .inbox)
         if store.isAuthenticated {
-            store.handleSystemServiceCapture(text: text, fileURLs: fileURLs, imageData: imageTuple)
+            store.handleSystemServiceCapture(text: text, fileURLs: fileURLs, imageData: nil)
         }
     }
 
@@ -518,6 +569,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     @objc private func handleTick() { store.tick() }
     @objc private func handleWillSleep() {
+        wakeDelayTask?.cancel()
+        wakeDelayTask = nil
         tickTimer?.invalidate()
         tickTimer = nil
         store.handleWillSleep()
@@ -525,7 +578,14 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func handleDidWake() {
         startTickTimer()
         widgetController?.reposition()
-        store.handleWakeOrReconnect()
+        store.asleep = false
+        // Delay wake sync briefly so Wi-Fi/NWPathMonitor finishes reassociating instead of firing doomed pre-network requests.
+        wakeDelayTask?.cancel()
+        wakeDelayTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, let self, !self.store.asleep, self.store.online else { return }
+            self.store.handleWakeOrReconnect()
+        }
     }
     @objc private func handleScreenChange() { widgetController?.reposition() }
     @objc private func handleDayChanged() { store.checkDayRolloverIfNeeded() }
@@ -544,15 +604,24 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         presentMainWindow(section: store.activeSection)
         if store.isAuthenticated { store.showCommandPalette = true }
     }
+    @objc private func menuLocalSearch() {
+        presentMainWindow(section: store.activeSection)
+        guard store.isAuthenticated else { return }
+        if store.activeSection == .todos || store.activeSection == .inbox {
+            NotificationCenter.default.post(name: .vitalFocusLocalSearch, object: nil)
+        } else {
+            store.showCommandPalette = true
+        }
+    }
     @objc private func menuUndo() {
-        // When a text editor/field has focus, keep undo scoped to text rather than accidentally undoing task completion.
+        // When a text editor/field has focus, keep undo scoped to text rather than accidentally undoing task completion/deletion.
         if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
             if tv.undoManager?.canUndo == true {
                 tv.undoManager?.undo()
             }
             return
         }
-        Task { _ = await store.undoLastCompletion() }
+        Task { _ = await store.undoLastAction() }
     }
     @objc private func menuRefresh() {
         guard store.isAuthenticated else { return }
@@ -621,6 +690,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             m.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
             m.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
             m.addItem(.separator())
+            m.addItem(withTitle: "当前页筛选", action: #selector(menuLocalSearch), keyEquivalent: "f")
             m.addItem(withTitle: "命令面板与搜索", action: #selector(menuPalette), keyEquivalent: "k")
             let globalSearch = m.addItem(withTitle: "全局搜索", action: #selector(menuPalette), keyEquivalent: "f")
             globalSearch.keyEquivalentModifierMask = [.command, .shift]

@@ -18,6 +18,8 @@ struct VitalSegmentedControl<T: Hashable>: View {
     @Binding var selection: T
     var compact: Bool = false
 
+    @State private var userTapCount: Int = 0
+
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options) { opt in
@@ -25,9 +27,8 @@ struct VitalSegmentedControl<T: Hashable>: View {
                 let activeColor = opt.tint ?? Theme.accent
                 Button {
                     if selection != opt.value {
-                        withAnimation(.easeInOut(duration: 0.14)) {
-                            selection = opt.value
-                        }
+                        selection = opt.value
+                        userTapCount += 1
                     }
                 } label: {
                     Text(opt.label)
@@ -52,6 +53,7 @@ struct VitalSegmentedControl<T: Hashable>: View {
                 .buttonStyle(.plain)
             }
         }
+        .animation(.easeInOut(duration: 0.14), value: userTapCount)
         .padding(2.5)
         .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
         .overlay(
@@ -69,10 +71,13 @@ struct VitalMenuOption<T: Hashable>: Identifiable {
 }
 
 /// Custom Mineral Garden dropdown menu without macOS Aqua blue chevron pills.
+/// Uses an inline `Picker` inside `Menu` so AppKit renders native left checkmarks cleanly alongside icons
+/// and ignores no-op re-selections of the already-active value.
 struct VitalDropdown<T: Hashable>: View {
     let options: [VitalMenuOption<T>]
     @Binding var selection: T
     var placeholder: String = "选择"
+    var fallbackLabel: String? = nil
     var leadingIcon: String? = nil
     var disabled: Bool = false
     var compact: Bool = false
@@ -80,27 +85,33 @@ struct VitalDropdown<T: Hashable>: View {
     @State private var hovering: Bool = false
 
     private var currentLabel: String {
-        options.first(where: { $0.value == selection })?.label ?? placeholder
+        options.first(where: { $0.value == selection })?.label ?? fallbackLabel ?? placeholder
+    }
+
+    private var deduplicatedSelection: Binding<T> {
+        Binding(
+            get: { selection },
+            set: { next in
+                if next != selection {
+                    selection = next
+                }
+            }
+        )
     }
 
     var body: some View {
         Menu {
-            ForEach(options) { opt in
-                Button {
-                    selection = opt.value
-                } label: {
-                    HStack {
-                        if let icon = opt.icon {
-                            Image(systemName: icon)
-                        }
-                        Text(opt.label)
-                        if opt.value == selection {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
+            Picker("", selection: deduplicatedSelection) {
+                ForEach(options) { opt in
+                    if let icon = opt.icon {
+                        Label(opt.label, systemImage: icon).tag(opt.value)
+                    } else {
+                        Text(opt.label).tag(opt.value)
                     }
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
         } label: {
             HStack(spacing: 6) {
                 if let leadingIcon {
@@ -133,6 +144,7 @@ struct VitalDropdown<T: Hashable>: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .frame(maxWidth: .infinity)
         .disabled(disabled)
         .opacity(disabled ? 0.58 : 1.0)
         .onHover { hovering = $0 }
@@ -146,12 +158,13 @@ struct VitalCheckbox: View {
     var disabled: Bool = false
     var fontSize: CGFloat = 12.5
 
+    @State private var userTapCount: Int = 0
+
     var body: some View {
         Button {
             guard !disabled else { return }
-            withAnimation(.easeInOut(duration: 0.12)) {
-                isOn.toggle()
-            }
+            isOn.toggle()
+            userTapCount += 1
         } label: {
             HStack(spacing: 7) {
                 ZStack {
@@ -168,6 +181,7 @@ struct VitalCheckbox: View {
                             .foregroundStyle(Theme.onAccent)
                     }
                 }
+                .animation(.easeInOut(duration: 0.12), value: userTapCount)
                 if !label.isEmpty {
                     Text(label)
                         .font(.system(size: fontSize))
@@ -189,6 +203,8 @@ struct VitalSwitchRow: View {
     var subtitle: String? = nil
     @Binding var isOn: Bool
     var trailingBadge: String? = nil
+
+    @State private var userTapCount: Int = 0
 
     var body: some View {
         HStack(spacing: 10) {
@@ -212,9 +228,8 @@ struct VitalSwitchRow: View {
                     .background(isOn ? Theme.selected : Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 6))
             }
             Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    isOn.toggle()
-                }
+                isOn.toggle()
+                userTapCount += 1
             } label: {
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule()
@@ -227,6 +242,8 @@ struct VitalSwitchRow: View {
                         .shadow(color: .black.opacity(0.16), radius: 1.5, y: 0.5)
                         .padding(.horizontal, 2.5)
                 }
+                .animation(.easeInOut(duration: 0.14), value: userTapCount)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -240,12 +257,13 @@ struct VitalToggleChip: View {
     @Binding var isOn: Bool
     var disabled: Bool = false
 
+    @State private var userTapCount: Int = 0
+
     var body: some View {
         Button {
             guard !disabled else { return }
-            withAnimation(.easeInOut(duration: 0.12)) {
-                isOn.toggle()
-            }
+            isOn.toggle()
+            userTapCount += 1
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon)
@@ -265,6 +283,8 @@ struct VitalToggleChip: View {
                 RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                     .strokeBorder(isOn ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 1)
             )
+            .animation(.easeInOut(duration: 0.12), value: userTapCount)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -272,7 +292,7 @@ struct VitalToggleChip: View {
     }
 }
 
-/// Mineral Garden text field styled consistently across light & dark modes (replaces Aqua roundedBorder).
+/// Mineral Garden text field styled consistently across light & dark modes with focus ring & full-box click focus.
 struct VitalTextField: View {
     let placeholder: String
     @Binding var text: String
@@ -280,18 +300,23 @@ struct VitalTextField: View {
     var monospaced: Bool = false
     var onSubmit: (() -> Void)? = nil
 
+    @FocusState private var isFocused: Bool
+
     var body: some View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
             .font(monospaced ? .system(size: fontSize, design: .monospaced) : .system(size: fontSize))
             .foregroundStyle(Theme.ink)
+            .focused($isFocused)
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
+                    .strokeBorder(isFocused ? Theme.accent.opacity(0.7) : Theme.hairline, lineWidth: isFocused ? 1.25 : 1)
             )
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused = true }
             .onSubmit { onSubmit?() }
     }
 }
@@ -302,18 +327,23 @@ struct VitalSecureField: View {
     var fontSize: CGFloat = 13
     var onSubmit: (() -> Void)? = nil
 
+    @FocusState private var isFocused: Bool
+
     var body: some View {
         SecureField(placeholder, text: $text)
             .textFieldStyle(.plain)
             .font(.system(size: fontSize))
             .foregroundStyle(Theme.ink)
+            .focused($isFocused)
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
+                    .strokeBorder(isFocused ? Theme.accent.opacity(0.7) : Theme.hairline, lineWidth: isFocused ? 1.25 : 1)
             )
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused = true }
             .onSubmit { onSubmit?() }
     }
 }
@@ -339,6 +369,7 @@ struct VitalStepper: View {
                         .font(.system(size: 11, weight: .semibold))
                         .frame(width: 28, height: 26)
                         .foregroundStyle(value > range.lowerBound ? Theme.ink : Theme.tertiary)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(value <= range.lowerBound)
@@ -359,6 +390,7 @@ struct VitalStepper: View {
                         .font(.system(size: 11, weight: .semibold))
                         .frame(width: 28, height: 26)
                         .foregroundStyle(value < range.upperBound ? Theme.ink : Theme.tertiary)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(value >= range.upperBound)
@@ -369,8 +401,9 @@ struct VitalStepper: View {
     }
 }
 
-/// Custom Mineral Garden Date & Time selector with popover calendar + clean HH:mm picker
-/// (completely replaces clunky Aqua DatePicker boxes & blue highlights).
+/// Custom Mineral Garden Date & Time selector with popover calendar + clean HH:mm picker.
+/// Buffers edits inside the popover so opening and clicking outside never creates premature dirty drafts or PATCHes,
+/// and preserves exact non-5-minute timestamps without silent rounding.
 struct VitalDateField: View {
     let placeholder: String
     @Binding var date: Date
@@ -381,6 +414,9 @@ struct VitalDateField: View {
 
     @State private var showPopover: Bool = false
     @State private var hovering: Bool = false
+    @State private var draftDate: Date = Date()
+    @State private var userModified: Bool = false
+    @State private var committedExplicitly: Bool = false
 
     private var formattedValue: String {
         if !isSet { return placeholder }
@@ -388,10 +424,17 @@ struct VitalDateField: View {
         return isAllDay ? ymd : "\(ymd) \(VitalDate.shortTime(date))"
     }
 
+    private func commitDraft() {
+        date = draftDate
+        if !isSet { onEnable?() }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button {
-                if !isSet { onEnable?() }
+                draftDate = isSet ? date : Date()
+                userModified = false
+                committedExplicitly = false
                 showPopover = true
             } label: {
                 HStack(spacing: 6) {
@@ -413,6 +456,7 @@ struct VitalDateField: View {
 
             if isSet, let onClear {
                 Button {
+                    committedExplicitly = true
                     showPopover = false
                     onClear()
                 } label: {
@@ -421,6 +465,7 @@ struct VitalDateField: View {
                         .foregroundStyle(Theme.tertiary)
                         .padding(.trailing, 7)
                         .frame(height: 29)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("清除日期")
@@ -435,24 +480,64 @@ struct VitalDateField: View {
                 .strokeBorder(hovering || showPopover ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 1)
         )
         .onHover { hovering = $0 }
-        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
-            VitalDatePopoverContent(date: $date, isAllDay: isAllDay, onClear: onClear.map { clear in
-                {
-                    showPopover = false
-                    clear()
-                }
-            }, onDone: {
-                showPopover = false
-            })
+        .onChange(of: showPopover) { _, open in
+            if !open && !committedExplicitly && userModified {
+                commitDraft()
+            }
         }
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            VitalDatePopoverContent(
+                date: $draftDate,
+                isAllDay: isAllDay,
+                onMutated: { userModified = true },
+                onClear: onClear.map { clear in
+                    {
+                        committedExplicitly = true
+                        showPopover = false
+                        clear()
+                    }
+                },
+                onDone: {
+                    committedExplicitly = true
+                    commitDraft()
+                    showPopover = false
+                }
+            )
+        }
+    }
+}
+
+/// Pure helper computing minute choices that always preserve an exact non-5-minute timestamp.
+enum VitalTimeOptions {
+    static func minuteChoices(including currentMinute: Int) -> [Int] {
+        let clamped = max(0, min(59, currentMinute))
+        var values = Array(stride(from: 0, to: 60, by: 5))
+        if !values.contains(clamped) {
+            values.append(clamped)
+            values.sort()
+        }
+        return values
     }
 }
 
 private struct VitalDatePopoverContent: View {
     @Binding var date: Date
     let isAllDay: Bool
+    var onMutated: () -> Void
     var onClear: (() -> Void)?
     var onDone: () -> Void
+
+    private var trackedDateBinding: Binding<Date> {
+        Binding(
+            get: { date },
+            set: { next in
+                if next != date {
+                    date = next
+                    onMutated()
+                }
+            }
+        )
+    }
 
     private var hourBinding: Binding<Int> {
         Binding(
@@ -460,7 +545,10 @@ private struct VitalDatePopoverContent: View {
             set: { newHour in
                 var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
                 comps.hour = newHour
-                if let d = Calendar.current.date(from: comps) { date = d }
+                if let d = Calendar.current.date(from: comps), d != date {
+                    date = d
+                    onMutated()
+                }
             }
         )
     }
@@ -471,12 +559,16 @@ private struct VitalDatePopoverContent: View {
             set: { newMin in
                 var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
                 comps.minute = newMin
-                if let d = Calendar.current.date(from: comps) { date = d }
+                if let d = Calendar.current.date(from: comps), d != date {
+                    date = d
+                    onMutated()
+                }
             }
         )
     }
 
     var body: some View {
+        let minuteValues = VitalTimeOptions.minuteChoices(including: minuteBinding.wrappedValue)
         VStack(alignment: .leading, spacing: 10) {
             // Quick date presets
             HStack(spacing: 6) {
@@ -486,7 +578,7 @@ private struct VitalDatePopoverContent: View {
                 quickPreset("下周") { setDayOffset(7) }
             }
 
-            DatePicker("", selection: $date, displayedComponents: [.date])
+            DatePicker("", selection: trackedDateBinding, displayedComponents: [.date])
                 .datePickerStyle(.graphical)
                 .labelsHidden()
                 .tint(Theme.accent)
@@ -511,11 +603,8 @@ private struct VitalDatePopoverContent: View {
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(Theme.muted)
                     VitalDropdown(
-                        options: stride(from: 0, to: 60, by: 5).map { VitalMenuOption(value: $0, label: String(format: "%02d 分", $0)) },
-                        selection: Binding(
-                            get: { (minuteBinding.wrappedValue / 5) * 5 },
-                            set: { minuteBinding.wrappedValue = $0 }
-                        ),
+                        options: minuteValues.map { VitalMenuOption(value: $0, label: String(format: "%02d 分", $0)) },
+                        selection: minuteBinding,
                         compact: true
                     )
                     .frame(width: 72)
@@ -554,6 +643,52 @@ private struct VitalDatePopoverContent: View {
         comps.minute = isAllDay ? 0 : (timeComps.minute ?? 0)
         if let updated = cal.date(from: comps) {
             date = updated
+            onMutated()
+        }
+    }
+}
+
+/// Adaptive wrapping horizontal layout so toggle chips gracefully flow onto a second line on narrow windows.
+struct VitalFlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for sub in subviews {
+            let size = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxW {
+                x = 0
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, x + size.width)
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + spacing
+        }
+        return CGSize(width: proposal.width ?? usedWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for sub in subviews {
+            let size = sub.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + spacing
         }
     }
 }

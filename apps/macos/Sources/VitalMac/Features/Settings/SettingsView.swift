@@ -5,6 +5,25 @@ struct SettingsView: View {
     @ObservedObject var store: VitalStore
     @State private var displayNameInput: String = ""
     @State private var weekStartsOnInput: Int = 1
+    @State private var notifyTaskRemind: Bool = true
+    @State private var notifyTaskDue: Bool = true
+    @State private var quietStartInput: String = ""
+    @State private var quietEndInput: String = ""
+    @State private var allDayNotifyTimeInput: String = "09:00"
+    @State private var convertArchiveInput: Bool = true
+    @State private var showOfflineQueueList: Bool = false
+
+    private func syncFromUser(_ user: UserProfile?) {
+        guard let user else { return }
+        displayNameInput = user.displayName
+        weekStartsOnInput = user.weekStartsOn
+        notifyTaskRemind = user.notifications?.taskRemind ?? true
+        notifyTaskDue = user.notifications?.taskDue ?? true
+        quietStartInput = user.notifications?.quietHoursStart ?? ""
+        quietEndInput = user.notifications?.quietHoursEnd ?? ""
+        allDayNotifyTimeInput = user.notifications?.allDayNotifyTime ?? "09:00"
+        convertArchiveInput = user.convertArchiveOnComplete ?? true
+    }
 
     var body: some View {
         ScrollView {
@@ -17,15 +36,15 @@ struct SettingsView: View {
             }
             .padding(20)
         }
-        .frame(width: 560, height: 660)
+        .frame(width: 560, height: 680)
         .background(Theme.canvas)
         .tint(Theme.accent)
         .onAppear {
-            if let user = store.session?.user {
-                displayNameInput = user.displayName
-                weekStartsOnInput = user.weekStartsOn
-            }
+            syncFromUser(store.session?.user)
             Task { await store.refreshAvailableCalendars() }
+        }
+        .onChange(of: store.session?.user) { _, next in
+            syncFromUser(next)
         }
     }
 
@@ -81,10 +100,14 @@ struct SettingsView: View {
                     .frame(width: 108)
                     Button("保存偏好") {
                         let cleanName = String(displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines).prefix(50))
-                        displayNameInput = cleanName
+                        if cleanName.isEmpty {
+                            displayNameInput = session.user.displayName
+                        } else {
+                            displayNameInput = cleanName
+                        }
                         Task {
                             await store.updateUserPreferences(
-                                displayName: cleanName,
+                                displayName: cleanName.isEmpty ? nil : cleanName,
                                 weekStartsOn: weekStartsOnInput
                             )
                         }
@@ -110,16 +133,49 @@ struct SettingsView: View {
                 }
 
                 if !store.offlineQueue.isEmpty {
-                    HStack {
-                        Label("待补传离线操作：\(store.offlineQueue.count) 条", systemImage: "icloud.and.arrow.up")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.warning)
-                        Spacer()
-                        Button(store.flushingOfflineQueue ? "同步中…" : "立即同步") {
-                            Task { await store.flushOfflineQueue() }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("待补传离线操作：\(store.offlineQueue.count) 条", systemImage: "icloud.and.arrow.up")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.warning)
+                            Spacer()
+                            Button(showOfflineQueueList ? "收起明细" : "查看明细") {
+                                showOfflineQueueList.toggle()
+                            }
+                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                            Button(store.flushingOfflineQueue ? "同步中…" : "立即同步") {
+                                Task { await store.flushOfflineQueue(force: true) }
+                            }
+                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                            .disabled(store.flushingOfflineQueue)
                         }
-                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                        .disabled(store.flushingOfflineQueue)
+                        if showOfflineQueueList {
+                            VStack(spacing: 6) {
+                                ForEach(store.offlineQueue) { op in
+                                    HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("\(op.kind.rawValue)：\(op.payload["title"] ?? op.targetId ?? op.id.prefix(8).description)")
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(Theme.ink)
+                                                .lineLimit(1)
+                                            if let err = op.lastError, !err.isEmpty {
+                                                Text("重试 \(op.attempts) 次 · \(err)")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(Theme.danger)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        Spacer()
+                                        Button("丢弃") {
+                                            store.discardOfflineOperation(id: op.id)
+                                        }
+                                        .buttonStyle(VitalDangerButtonStyle(compact: true))
+                                    }
+                                    .padding(8)
+                                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -198,7 +254,43 @@ struct SettingsView: View {
                 isOn: $store.stickyAlertsEnabled
             )
 
+            if store.isAuthenticated {
+                Divider().overlay(Theme.hairline)
+
+                VitalSwitchRow(title: "任务提前 / 自定义时刻提醒", isOn: $notifyTaskRemind)
+                VitalSwitchRow(title: "任务到期时刻提醒", isOn: $notifyTaskDue)
+                VitalSwitchRow(title: "完成转办任务时自动归档对应收集", isOn: $convertArchiveInput)
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("免打扰开始 (HH:mm)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.muted)
+                        VitalTextField(placeholder: "22:30", text: $quietStartInput, fontSize: 12, monospaced: true)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("免打扰结束 (HH:mm)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.muted)
+                        VitalTextField(placeholder: "07:30", text: $quietEndInput, fontSize: 12, monospaced: true)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("全天提醒时间")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.muted)
+                        VitalTextField(placeholder: "09:00", text: $allDayNotifyTimeInput, fontSize: 12, monospaced: true)
+                    }
+                    .frame(width: 92)
+                }
+            }
+
             HStack {
+                if store.isAuthenticated {
+                    Button("保存提醒与免打扰偏好") {
+                        saveServerNotificationPrefs()
+                    }
+                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                }
                 Spacer()
                 Button("发送一条测试强提醒") {
                     let testItem = StickyAlertItem(
@@ -211,6 +303,42 @@ struct SettingsView: View {
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
             }
+        }
+    }
+
+    private func saveServerNotificationPrefs() {
+        let qs = quietStartInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let qe = quietEndInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ad = allDayNotifyTimeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var notifDict: [String: Any] = [
+            "taskRemind": notifyTaskRemind,
+            "taskDue": notifyTaskDue,
+        ]
+        if qs.isEmpty && qe.isEmpty {
+            notifDict["quietHoursStart"] = NSNull()
+            notifDict["quietHoursEnd"] = NSNull()
+        } else if let ns = VitalStore.normalizedHHMM(qs), let ne = VitalStore.normalizedHHMM(qe) {
+            notifDict["quietHoursStart"] = ns
+            notifDict["quietHoursEnd"] = ne
+            quietStartInput = ns
+            quietEndInput = ne
+        } else {
+            store.showToast("免打扰时段需成对填写有效 HH:mm（或均留空关闭）", isError: true)
+            return
+        }
+        if let nad = VitalStore.normalizedHHMM(ad) {
+            notifDict["allDayNotifyTime"] = nad
+            allDayNotifyTimeInput = nad
+        } else {
+            store.showToast("全天提醒时间请使用 HH:mm 格式（如 09:00）", isError: true)
+            return
+        }
+        Task {
+            await store.updateUserPreferences(
+                convertArchiveOnComplete: convertArchiveInput,
+                notifications: notifDict
+            )
         }
     }
 

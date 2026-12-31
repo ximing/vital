@@ -2,11 +2,7 @@ import SwiftUI
 
 struct TodayView: View {
     @ObservedObject var store: VitalStore
-    @State private var quickTitle: String = ""
-    @State private var useAIQuick: Bool = false
-    @State private var selectedEnergy: Int = 4
-    @State private var energyMood: String = ""
-    @State private var showEnergyForm: Bool = false
+    @State private var showNewOutcomeSheet: Bool = false
 
     private struct TodayBuckets {
         let overdue: [VitalTask]
@@ -16,7 +12,9 @@ struct TodayView: View {
     }
 
     private func computeTodayBuckets() -> TodayBuckets {
-        let all = store.todayDashboard?.tasks ?? []
+        // Exclude habit instances (`habitId != nil`) so habits live exclusively in the right-hand Today Habits card
+        // and open task counts match server `pulse`/`taskTotal`.
+        let all = (store.todayDashboard?.tasks ?? []).filter { $0.habitId == nil }
         let now = Date()
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: now)
@@ -46,7 +44,7 @@ struct TodayView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 headerSection(openCount: buckets.openCount)
-                quickAddBar
+                TodayQuickAddBar(store: store)
                 if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
                     nowRecommendationCard(dash.now)
                 }
@@ -66,21 +64,22 @@ struct TodayView: View {
 
                     VStack(alignment: .leading, spacing: 16) {
                         habitsStripCard
-                        energyCard
+                        TodayEnergyCard(store: store)
                         todayCalendarCard
                     }
-                    .frame(width: 310, alignment: .topLeading)
+                    .frame(width: 296, alignment: .topLeading)
                 }
 
-                if !store.outcomes.isEmpty {
-                    threadsGridSection
-                }
+                threadsGridSection
             }
             .padding(24)
         }
         .background(Theme.canvas)
         .sheet(item: $store.selectedOutcomeDetail) { detail in
             OutcomeDetailSheet(detail: detail, store: store)
+        }
+        .sheet(isPresented: $showNewOutcomeSheet) {
+            NewOutcomeSheet(store: store)
         }
     }
 
@@ -165,45 +164,6 @@ struct TodayView: View {
                 .buttonStyle(.plain)
         } else {
             content
-        }
-    }
-
-    private var quickAddBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: useAIQuick ? "sparkles" : "plus.circle.fill")
-                .font(.system(size: 16))
-                .foregroundStyle(Theme.accent)
-            TextField(useAIQuick ? "输入自然语言，如「明天下午三点开评审会 高优先级」…" : "快速添加一条今日待办（回车提交）…", text: $quickTitle)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.ink)
-                .onSubmit { submitQuickAdd() }
-
-            VitalToggleChip(label: "AI 解析", icon: "sparkles", isOn: $useAIQuick)
-
-            Button("添加") {
-                submitQuickAdd()
-            }
-            .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-            .disabled(quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-    }
-
-    private func submitQuickAdd() {
-        let text = quickTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        quickTitle = ""
-        Task {
-            _ = await store.createTaskQuick(
-                title: text,
-                useAI: useAIQuick,
-                listId: useAIQuick ? SmartListId.today.rawValue : nil,
-                dueYmd: useAIQuick ? nil : VitalDate.ymd()
-            )
         }
     }
 
@@ -357,7 +317,8 @@ struct TodayView: View {
             }
             Button("推迟到明天") {
                 let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                Task { _ = await store.updateTask(task, fields: ["dueYmd": VitalDate.ymd(tmr), "isAllDay": true]) }
+                let fields = TodosView.rescheduleFields(for: task, targetDay: tmr)
+                Task { _ = await store.updateTask(task, fields: fields) }
             }
             Button("在待办中编辑") {
                 store.activeSection = .todos
@@ -422,80 +383,15 @@ struct TodayView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 
-    private var energyCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("精力与状态")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                Spacer()
-                Button(showEnergyForm ? "收起" : "记一笔") {
-                    showEnergyForm.toggle()
-                }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-            }
-
-            if let latest = store.todayEnergyLogs.first {
-                HStack(spacing: 8) {
-                    Text("最近：\(latest.energy)/5")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                    if let mood = latest.mood, !mood.isEmpty {
-                        Text(mood)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-            } else {
-                Text("今天尚未记录精力状态")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.muted)
-            }
-
-            if showEnergyForm {
-                HStack(spacing: 6) {
-                    ForEach(1...5, id: \.self) { level in
-                        Button {
-                            selectedEnergy = level
-                        } label: {
-                            Text("\(level)")
-                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                                .frame(width: 28, height: 28)
-                                .background(selectedEnergy == level ? Theme.accent : Theme.surfaceMuted, in: Circle())
-                                .foregroundStyle(selectedEnergy == level ? Theme.onAccent : Theme.ink)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer()
-                }
-                HStack(spacing: 8) {
-                    VitalTextField(placeholder: "心情标签（可选，如专注/疲惫）", text: $energyMood, fontSize: 12.5) {
-                        let mood = energyMood
-                        energyMood = ""
-                        showEnergyForm = false
-                        Task { await store.logEnergy(level: selectedEnergy, mood: mood, note: nil) }
-                    }
-                    Button("保存") {
-                        let mood = energyMood
-                        energyMood = ""
-                        showEnergyForm = false
-                        Task { await store.logEnergy(level: selectedEnergy, mood: mood, note: nil) }
-                    }
-                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                }
-            }
-        }
-        .padding(16)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-    }
-
     private var todayCalendarCard: some View {
-        let todayKey = VitalDate.ymd()
-        // Strictly read the dedicated today snapshot so browsing other weeks in Schedule never leaks future events here.
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let todayEnd = cal.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart.addingTimeInterval(86_400)
+        // Strictly read the dedicated today snapshot and use interval overlap so overnight events into today appear.
         let todayEvents = store.todayCalendarInstances.filter { inst in
-            guard let d = VitalDate.parseISO(inst.occurrenceAt) else { return false }
-            return VitalDate.ymd(d) == todayKey
+            guard let start = VitalDate.parseISO(inst.occurrenceAt) else { return false }
+            let end = VitalDate.parseISO(inst.endsAt) ?? start
+            return start < todayEnd && (end > todayStart || start >= todayStart)
         }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -550,61 +446,237 @@ struct TodayView: View {
     /// Equal-height thread cards matching Vital Harmony & Web requirement (`maxHeight: .infinity`, footer pinned to bottom).
     private var threadsGridSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("进行中的线程")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.ink)
-
-            let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: 12, alignment: .top)]
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(store.outcomes) { outcome in
-                    Button {
-                        Task { await store.openOutcomeDetail(outcome.id) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .top) {
-                                Text(outcome.name)
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(Theme.ink)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Spacer()
-                                if let sig = outcome.ruleSignal {
-                                    Circle()
-                                        .fill(sig == "alert" ? Theme.danger : (sig == "up" ? Theme.accent : Theme.tertiary))
-                                        .frame(width: 8, height: 8)
-                                        .padding(.top, 5)
-                                }
-                            }
-
-                            if let headline = outcome.agentHeadline ?? outcome.ruleNextStep, !headline.isEmpty {
-                                Text(headline)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(Theme.muted)
-                                    .lineLimit(3)
-                                    .multilineTextAlignment(.leading)
-                            }
-
-                            Spacer(minLength: 8)
-
-                            HStack(spacing: 12) {
-                                Label("\(outcome.openTaskCount) 待办", systemImage: "checklist")
-                                Label("\(outcome.materialCount) 资料", systemImage: "doc.text")
-                                Spacer()
-                                if let done = outcome.milestoneDone, let total = outcome.milestoneTotal, total > 0 {
-                                    Text("里程碑 \(done)/\(total)")
-                                        .foregroundStyle(Theme.accent)
-                                }
-                            }
-                            .font(.system(size: 11.5).monospacedDigit())
-                            .foregroundStyle(Theme.tertiary)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, minHeight: 124, maxHeight: .infinity, alignment: .topLeading)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
+            HStack {
+                Text("进行中的线程")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Button {
+                    showNewOutcomeSheet = true
+                } label: {
+                    Label("新建线程", systemImage: "plus")
                 }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            }
+
+            if store.outcomes.isEmpty {
+                Text("还没有进行中的线程，可用来把相关待办、习惯和收集资料串联到一起。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            } else {
+                let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: 12, alignment: .top)]
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(store.outcomes) { outcome in
+                        Button {
+                            Task { await store.openOutcomeDetail(outcome.id) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(alignment: .top) {
+                                    Text(outcome.name)
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(Theme.ink)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer()
+                                    if let sig = outcome.ruleSignal {
+                                        Circle()
+                                            .fill(sig == "alert" ? Theme.danger : (sig == "up" ? Theme.accent : Theme.tertiary))
+                                            .frame(width: 8, height: 8)
+                                            .padding(.top, 5)
+                                    }
+                                }
+
+                                if let headline = outcome.agentHeadline ?? outcome.ruleNextStep, !headline.isEmpty {
+                                    Text(headline)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(3)
+                                        .multilineTextAlignment(.leading)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                HStack(spacing: 12) {
+                                    Label("\(outcome.openTaskCount) 待办", systemImage: "checklist")
+                                    Label("\(outcome.materialCount) 资料", systemImage: "doc.text")
+                                    Spacer()
+                                    if let done = outcome.milestoneDone, let total = outcome.milestoneTotal, total > 0 {
+                                        Text("里程碑 \(done)/\(total)")
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                }
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(Theme.tertiary)
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, minHeight: 124, maxHeight: .infinity, alignment: .topLeading)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Isolated quick-add bar so typing never recomputes `TodayView` buckets.
+private struct TodayQuickAddBar: View {
+    @ObservedObject var store: VitalStore
+    @State private var quickTitle: String = ""
+    @State private var useAIQuick: Bool = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: useAIQuick ? "sparkles" : "plus.circle.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.accent)
+            TextField(useAIQuick ? "输入自然语言，如「明天下午三点开评审会 高优先级」…" : "快速添加一条今日待办（回车提交）…", text: $quickTitle)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.ink)
+                .onSubmit { submit() }
+
+            VitalToggleChip(label: "AI 解析", icon: "sparkles", isOn: $useAIQuick)
+
+            Button("添加") { submit() }
+                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                .disabled(quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private func submit() {
+        let text = quickTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        quickTitle = ""
+        Task {
+            _ = await store.createTaskQuick(
+                title: text,
+                useAI: useAIQuick,
+                listId: useAIQuick ? SmartListId.today.rawValue : nil,
+                dueYmd: useAIQuick ? nil : VitalDate.ymd()
+            )
+        }
+    }
+}
+
+/// Isolated energy log card so typing a mood tag never re-renders the Today task groups.
+private struct TodayEnergyCard: View {
+    @ObservedObject var store: VitalStore
+    @State private var selectedEnergy: Int = 4
+    @State private var energyMood: String = ""
+    @State private var showEnergyForm: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("精力与状态")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Button(showEnergyForm ? "收起" : "记一笔") {
+                    showEnergyForm.toggle()
+                }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            }
+
+            if let latest = store.todayEnergyLogs.first {
+                HStack(spacing: 8) {
+                    Text("最近：\(latest.energy)/5")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    if let mood = latest.mood, !mood.isEmpty {
+                        Text(mood)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+            } else {
+                Text("今天尚未记录精力状态")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+            }
+
+            if showEnergyForm {
+                HStack(spacing: 6) {
+                    ForEach(1...5, id: \.self) { level in
+                        Button {
+                            selectedEnergy = level
+                        } label: {
+                            Text("\(level)")
+                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                                .frame(width: 28, height: 28)
+                                .background(selectedEnergy == level ? Theme.accent : Theme.surfaceMuted, in: Circle())
+                                .foregroundStyle(selectedEnergy == level ? Theme.onAccent : Theme.ink)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    VitalTextField(placeholder: "心情标签（可选，如专注/疲惫）", text: $energyMood, fontSize: 12.5, onSubmit: commit)
+                    Button("保存", action: commit)
+                        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private func commit() {
+        let mood = energyMood
+        energyMood = ""
+        showEnergyForm = false
+        Task { await store.logEnergy(level: selectedEnergy, mood: mood, note: nil) }
+    }
+}
+
+private struct NewOutcomeSheet: View {
+    @ObservedObject var store: VitalStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String = ""
+    @State private var saving: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("新建线程")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Theme.ink)
+            VitalTextField(placeholder: "线程名称（如：macOS 原生版发布、年度健康计划）", text: $name, onSubmit: submit)
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                Button("创建", action: submit)
+                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .background(Theme.surface)
+        .tint(Theme.accent)
+    }
+
+    private func submit() {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            if await store.createOutcome(name: clean) != nil {
+                dismiss()
             }
         }
     }

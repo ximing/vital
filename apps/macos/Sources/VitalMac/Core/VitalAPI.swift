@@ -1,12 +1,23 @@
 import Foundation
 
-/// Single-flight token refresher so concurrent 401s never stampede `/api/v1/auth/refresh`.
+/// Single-flight token refresher so concurrent 401s never stampede `/api/v1/auth/refresh`,
+/// including requests whose 401 arrived just after a prior refresh finished.
 actor TokenRefresher {
     private var inFlight: Task<AuthResponse, Error>?
 
-    func refresh(using work: @Sendable @escaping () async throws -> AuthResponse) async throws -> AuthResponse {
+    func refresh(
+        sentToken: String? = nil,
+        currentToken: @Sendable () -> String = { "" },
+        using work: @Sendable @escaping () async throws -> AuthResponse
+    ) async throws -> AuthResponse? {
         if let existing = inFlight {
             return try await existing.value
+        }
+        if let sentToken, !sentToken.isEmpty {
+            let latest = currentToken()
+            if !latest.isEmpty && latest != sentToken {
+                return nil
+            }
         }
         let task = Task { try await work() }
         inFlight = task
@@ -150,13 +161,17 @@ final class VitalAPI: @unchecked Sendable {
 
     /// Proactively refreshes the access token using the same single-flight lock (used by WS 4401 recovery).
     /// Only invalidates the stored session on explicit auth rejection (401/403/400), never on transient network or 5xx errors.
-    func forceRefreshSession() async throws -> AuthResponse {
+    @discardableResult
+    func forceRefreshSession(ifMatching sentToken: String? = nil) async throws -> AuthResponse? {
         guard !refreshToken.isEmpty else {
             onAuthInvalidated?()
             throw VitalError.unauthorized
         }
         do {
-            return try await refresher.refresh { [self] in
+            return try await refresher.refresh(
+                sentToken: sentToken,
+                currentToken: { [self] in self.accessToken }
+            ) { [self] in
                 let rt = self.refreshToken
                 guard !rt.isEmpty else { throw VitalError.unauthorized }
                 let payload = try self.encodeJSONObject(["refreshToken": rt])
@@ -215,10 +230,8 @@ final class VitalAPI: @unchecked Sendable {
                 onAuthInvalidated?()
                 return (data, http)
             }
-            // If another concurrent request already rotated the access token, retry immediately without refreshing again.
-            if accessToken == sentToken || accessToken.isEmpty {
-                _ = try await forceRefreshSession()
-            }
+            // Actor-serialized check ensures concurrent 401s never trigger duplicate `/auth/refresh`.
+            _ = try await forceRefreshSession(ifMatching: sentToken)
             return try await rawRequest(
                 method: method,
                 path: path,
@@ -383,6 +396,14 @@ final class VitalAPI: @unchecked Sendable {
 
     func getOutcomeDetail(id: String) async throws -> OutcomeDetail {
         try await request(path: "/api/v1/outcomes/\(id)/detail")
+    }
+
+    func createOutcome(name: String) async throws -> VitalOutcome {
+        try await request(method: "POST", path: "/api/v1/outcomes", bodyDict: ["name": name])
+    }
+
+    func closeOutcome(id: String) async throws -> VitalOutcome {
+        try await request(method: "POST", path: "/api/v1/outcomes/\(id)/close", bodyDict: [:])
     }
 
     // MARK: - Lists & Tags

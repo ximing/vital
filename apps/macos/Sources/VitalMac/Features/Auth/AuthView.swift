@@ -79,7 +79,10 @@ struct AuthView: View {
 
                 if showServerConfig {
                     VitalTextField(placeholder: "https://vital.aimo.plus", text: $store.serverOriginInput, fontSize: 12.5, monospaced: true) {
-                        Task { await store.probeOidcAvailability() }
+                        Task {
+                            await store.probeOidcAvailability()
+                            if tab == .qr { startQrFlow() }
+                        }
                     }
                     .onChange(of: store.serverOriginInput) { _, _ in
                         probeTask?.cancel()
@@ -87,6 +90,9 @@ struct AuthView: View {
                             try? await Task.sleep(nanoseconds: 450_000_000)
                             guard !Task.isCancelled else { return }
                             await store.probeOidcAvailability()
+                            if tab == .qr {
+                                startQrFlow()
+                            }
                         }
                     }
                 }

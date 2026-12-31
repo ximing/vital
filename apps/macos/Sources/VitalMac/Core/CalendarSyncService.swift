@@ -16,19 +16,51 @@ private final class EventKitWorker: @unchecked Sendable {
         return s
     }
 
+    private final class OnceBoolResume: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resumed = false
+        private let continuation: CheckedContinuation<Bool, Never>
+
+        init(_ continuation: CheckedContinuation<Bool, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(_ value: Bool) {
+            lock.lock()
+            guard !resumed else {
+                lock.unlock()
+                return
+            }
+            resumed = true
+            lock.unlock()
+            continuation.resume(returning: value)
+        }
+    }
+
     func requestFullAccess() async -> Bool {
+        // Must invoke TCC permission request on the main queue on macOS (matching apps/desktop/src-tauri/src/calendar.m),
+        // otherwise macOS may suppress the dialog and never fire the completion handler.
         await withCheckedContinuation { continuation in
-            queue.async {
+            let once = OnceBoolResume(continuation)
+
+            // 30s safeguard so a stalled TCC prompt can never permanently deadlock `syncingCalendar`
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
+                once.resume(EKEventStore.authorizationStatus(for: .event) == .fullAccess)
+            }
+
+            self.queue.async {
                 let s = self.ensureStore()
-                s.requestFullAccessToEvents { granted, _ in
-                    if granted {
-                        // Reset store after initial TCC approval so calendars populate immediately
-                        self.queue.async {
-                            self.store?.reset()
-                            continuation.resume(returning: true)
+                DispatchQueue.main.async {
+                    s.requestFullAccessToEvents { granted, _ in
+                        if granted {
+                            // Reset store on our serialized worker queue so calendars populate immediately
+                            self.queue.async {
+                                self.store?.reset()
+                                once.resume(true)
+                            }
+                        } else {
+                            once.resume(false)
                         }
-                    } else {
-                        continuation.resume(returning: false)
                     }
                 }
             }

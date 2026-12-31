@@ -33,28 +33,57 @@ struct RootView: View {
     }
 
     private var workspaceLayout: some View {
-        HStack(spacing: 0) {
-            navigationRail
-            Divider().overlay(Theme.hairline)
-            sectionContent
+        GeometryReader { geo in
+            let effectiveCollapsed = store.sidebarCollapsed || geo.size.width < 1040
+            HStack(spacing: 0) {
+                navigationRail(collapsed: effectiveCollapsed)
+                Divider().overlay(Theme.hairline)
+                VStack(spacing: 0) {
+                    if !store.online {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wifi.slash")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.warning)
+                            Text("当前网络离线，本地修改与打卡将暂存，恢复网络后自动补传。")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.ink)
+                            Spacer()
+                            if !store.offlineQueue.isEmpty {
+                                Text("待补传 \(store.offlineQueue.count) 条")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.warning)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.surface, in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Theme.warningSoft)
+                        Divider().overlay(Theme.hairline)
+                    }
+                    sectionContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(Theme.canvas)
         }
-        .background(Theme.canvas)
     }
 
-    private var navigationRail: some View {
+    private func navigationRail(collapsed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             // Top safe spacing for macOS traffic lights
             HStack(spacing: 9) {
                 VitalBrandMark(size: 24, cornerRadius: 6)
-                if !store.sidebarCollapsed {
+                if !collapsed {
                     Text("Vital")
                         .font(.system(size: 15.5, weight: .bold))
                         .foregroundStyle(Theme.ink)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, store.sidebarCollapsed ? 12 : 14)
+            .padding(.horizontal, collapsed ? 12 : 14)
             .padding(.top, 34)
             .padding(.bottom, 10)
 
@@ -64,7 +93,8 @@ struct RootView: View {
                     icon: section.systemImage,
                     title: section.title,
                     active: store.activeSection == section,
-                    badge: badgeFor(section)
+                    badge: badgeFor(section),
+                    collapsed: collapsed
                 ) {
                     store.activeSection = section
                     Task { await store.refreshActiveSection() }
@@ -73,13 +103,13 @@ struct RootView: View {
 
             Divider().overlay(Theme.hairline).padding(.horizontal, 10).padding(.vertical, 6)
 
-            railItem(icon: "magnifyingglass", title: "命令面板 (⌘K)", active: false, badge: nil) {
+            railItem(icon: "magnifyingglass", title: "命令面板 (⌘K)", active: false, badge: nil, collapsed: collapsed) {
                 store.showCommandPalette = true
             }
-            railItem(icon: "plus.circle", title: "新建任务 (⌘N)", active: false, badge: nil) {
+            railItem(icon: "plus.circle", title: "新建任务 (⌘N)", active: false, badge: nil, collapsed: collapsed) {
                 store.showQuickCreateTask = true
             }
-            railItem(icon: "tray.and.arrow.down", title: "快速收集 (⌘⇧N)", active: false, badge: nil) {
+            railItem(icon: "tray.and.arrow.down", title: "快速收集 (⌘⇧N)", active: false, badge: nil, collapsed: collapsed) {
                 store.showQuickCreateInbox = true
             }
 
@@ -92,34 +122,36 @@ struct RootView: View {
                         icon: "icloud.and.arrow.up",
                         title: "待补传 (\(store.offlineQueue.count))",
                         active: false,
-                        badge: store.offlineQueue.count
+                        badge: store.offlineQueue.count,
+                        collapsed: collapsed
                     ) {
-                        Task { await store.flushOfflineQueue() }
+                        Task { await store.flushOfflineQueue(force: true) }
                     }
                 }
 
-                railItem(icon: "safari", title: "打开网页版", active: false, badge: nil) {
+                railItem(icon: "safari", title: "打开网页版", active: false, badge: nil, collapsed: collapsed) {
                     store.openWebInBrowser()
                 }
 
                 railItem(
-                    icon: store.sidebarCollapsed ? "sidebar.left" : "sidebar.leading",
-                    title: store.sidebarCollapsed ? "展开侧栏" : "收起侧栏",
+                    icon: collapsed ? "sidebar.left" : "sidebar.leading",
+                    title: collapsed ? "展开侧栏" : "收起侧栏",
                     active: false,
-                    badge: nil
+                    badge: nil,
+                    collapsed: collapsed
                 ) {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         store.sidebarCollapsed.toggle()
                     }
                 }
 
-                railItem(icon: "gearshape", title: "设置 (⌘,)", active: false, badge: nil) {
+                railItem(icon: "gearshape", title: "设置 (⌘,)", active: false, badge: nil, collapsed: collapsed) {
                     store.onOpenSettings?()
                 }
             }
             .padding(.bottom, 12)
         }
-        .frame(width: store.sidebarCollapsed ? 56 : 186)
+        .frame(width: collapsed ? 56 : 186)
         .background(Theme.surface)
     }
 
@@ -136,14 +168,14 @@ struct RootView: View {
         }
     }
 
-    private func railItem(icon: String, title: String, active: Bool, badge: Int?, action: @escaping () -> Void) -> some View {
+    private func railItem(icon: String, title: String, active: Bool, badge: Int?, collapsed: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 13.5, weight: active ? .semibold : .regular))
                     .foregroundStyle(active ? Theme.accent : Theme.muted)
                     .frame(width: 18)
-                if !store.sidebarCollapsed {
+                if !collapsed {
                     Text(title)
                         .font(.system(size: 13, weight: active ? .semibold : .regular))
                         .foregroundStyle(active ? Theme.accent : Theme.ink)
@@ -156,11 +188,11 @@ struct RootView: View {
                     }
                 }
             }
-            .padding(.horizontal, store.sidebarCollapsed ? 0 : 11)
-            .frame(maxWidth: .infinity, minHeight: 33, alignment: store.sidebarCollapsed ? .center : .leading)
+            .padding(.horizontal, collapsed ? 0 : 11)
+            .frame(maxWidth: .infinity, minHeight: 33, alignment: collapsed ? .center : .leading)
             .background(active ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(alignment: .leading) {
-                if active && !store.sidebarCollapsed {
+                if active && !collapsed {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(Theme.accent)
                         .frame(width: 3, height: 18)
@@ -171,7 +203,7 @@ struct RootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(store.sidebarCollapsed ? title : "")
+        .help(collapsed ? title : "")
     }
 
     @ViewBuilder

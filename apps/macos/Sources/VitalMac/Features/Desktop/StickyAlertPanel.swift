@@ -32,9 +32,14 @@ final class StickyAlertController: NSObject {
     private var attentionRequestId: Int?
     private var snoozeTasks: [String: Task<Void, Never>] = [:]
     private let onOpenURL: (String) -> Void
+    private let onCompleteTask: ((String) -> Void)?
 
-    init(onOpenURL: @escaping (String) -> Void) {
+    init(
+        onOpenURL: @escaping (String) -> Void,
+        onCompleteTask: ((String) -> Void)? = nil
+    ) {
         self.onOpenURL = onOpenURL
+        self.onCompleteTask = onCompleteTask
         super.init()
     }
 
@@ -58,6 +63,14 @@ final class StickyAlertController: NSObject {
             self?.snoozeTasks.removeValue(forKey: item.id)
             self?.enqueue(item)
         }
+    }
+
+    /// Immediately cancels all pending snoozes, clears visible alerts, and dismisses the panel (called on sign-out / 401).
+    func clearAll() {
+        snoozeTasks.values.forEach { $0.cancel() }
+        snoozeTasks.removeAll()
+        state.clearAll()
+        closeIfEmpty()
     }
 
     func closeIfEmpty() {
@@ -99,16 +112,19 @@ final class StickyAlertController: NSObject {
                 onSnooze: { [weak self] item in
                     self?.snooze(item, minutes: 10)
                 },
+                onCompleteTask: { [weak self] item, taskId in
+                    self?.snoozeTasks.removeValue(forKey: item.id)?.cancel()
+                    self?.state.dismiss(id: item.id)
+                    self?.closeIfEmpty()
+                    self?.onCompleteTask?(taskId)
+                },
                 onDismiss: { [weak self] id in
                     self?.snoozeTasks.removeValue(forKey: id)?.cancel()
                     self?.state.dismiss(id: id)
                     self?.closeIfEmpty()
                 },
                 onDismissAll: { [weak self] in
-                    self?.snoozeTasks.values.forEach { $0.cancel() }
-                    self?.snoozeTasks.removeAll()
-                    self?.state.clearAll()
-                    self?.closeIfEmpty()
+                    self?.clearAll()
                 }
             ))
             hosting.frame = CGRect(origin: .zero, size: Self.panelSize)
@@ -130,8 +146,16 @@ struct StickyAlertBodyView: View {
     @ObservedObject var state: StickyAlertState
     let onOpen: (StickyAlertItem) -> Void
     let onSnooze: (StickyAlertItem) -> Void
+    var onCompleteTask: ((StickyAlertItem, String) -> Void)? = nil
     let onDismiss: (String) -> Void
     let onDismissAll: () -> Void
+
+    private func linkedTaskId(for item: StickyAlertItem) -> String? {
+        if case let .todos(_, taskId) = VitalProtocol.parseAppRoute(from: item.url) {
+            return taskId
+        }
+        return nil
+    }
 
     var body: some View {
         if let current = state.items.first {
@@ -176,12 +200,16 @@ struct StickyAlertBodyView: View {
 
                 Spacer(minLength: 0)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     if state.items.count > 1 {
                         Button("全部忽略") { onDismissAll() }
                             .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     }
                     Spacer()
+                    if let taskId = linkedTaskId(for: current), let onCompleteTask {
+                        Button("完成") { onCompleteTask(current, taskId) }
+                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    }
                     Button("10 分钟后") { onSnooze(current) }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     Button("前往查看") { onOpen(current) }

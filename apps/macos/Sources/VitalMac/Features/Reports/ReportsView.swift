@@ -7,45 +7,49 @@ struct ReportsView: View {
     @State private var pendingInsertToken: (nonce: UUID, token: String)?
 
     var body: some View {
-        HStack(spacing: 0) {
-            leftListColumn
-                .frame(width: 220)
-                .background(Theme.canvas)
-
-            Divider().overlay(Theme.hairline)
-
-            if let report = store.selectedReport {
-                ReportEditorPane(
-                    report: report,
-                    store: store,
-                    showReviewSidebar: $showReviewSidebar,
-                    pendingInsertToken: $pendingInsertToken
-                )
-                .id(report.id)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.surface)
-            } else {
-                VStack(spacing: 8) {
-                    if store.loadingReports {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "book.pages")
-                            .font(.system(size: 30))
-                            .foregroundStyle(Theme.tertiary)
-                        Text("选择一篇复盘或点击刷新载入本期复盘")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.surface)
-            }
-
-            if showReviewSidebar, let review = store.selectedReportReview {
-                Divider().overlay(Theme.hairline)
-                reviewSidebar(review)
-                    .frame(width: 248)
+        GeometryReader { geo in
+            let canShowReviewPane = showReviewSidebar && geo.size.width >= 820
+            HStack(spacing: 0) {
+                leftListColumn
+                    .frame(width: 210)
                     .background(Theme.canvas)
+
+                Divider().overlay(Theme.hairline)
+
+                if let report = store.selectedReport {
+                    ReportEditorPane(
+                        report: report,
+                        store: store,
+                        compactToolbar: geo.size.width < 940,
+                        showReviewSidebar: $showReviewSidebar,
+                        pendingInsertToken: $pendingInsertToken
+                    )
+                    .id(report.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.surface)
+                } else {
+                    VStack(spacing: 8) {
+                        if store.loadingReports {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "book.pages")
+                                .font(.system(size: 30))
+                                .foregroundStyle(Theme.tertiary)
+                            Text("选择一篇复盘或点击刷新载入本期复盘")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.surface)
+                }
+
+                if canShowReviewPane, let review = store.selectedReportReview {
+                    Divider().overlay(Theme.hairline)
+                    reviewSidebar(review)
+                        .frame(width: 236)
+                        .background(Theme.canvas)
+                }
             }
         }
     }
@@ -151,6 +155,28 @@ struct ReportsView: View {
                             .background(active ? Theme.selected : Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                    }
+                    if store.reportsNextCursor != nil {
+                        Color.clear
+                            .frame(height: 1)
+                            .onAppear {
+                                if !store.loadingMoreReports {
+                                    Task { await store.loadMoreReports() }
+                                }
+                            }
+                        HStack {
+                            Spacer()
+                            if store.loadingMoreReports {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Button("加载更早复盘") {
+                                    Task { await store.loadMoreReports() }
+                                }
+                                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
                     }
                 }
                 .padding(10)
@@ -272,6 +298,7 @@ struct ReportsView: View {
 private struct ReportEditorPane: View {
     let report: VitalReport
     @ObservedObject var store: VitalStore
+    var compactToolbar: Bool = false
     @Binding var showReviewSidebar: Bool
     @Binding var pendingInsertToken: (nonce: UUID, token: String)?
 
@@ -283,6 +310,7 @@ private struct ReportEditorPane: View {
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
+    @State private var editVersion: Int = 0
     @State private var autoSaveTask: Task<Void, Never>?
 
     var body: some View {
@@ -319,36 +347,42 @@ private struct ReportEditorPane: View {
 
                 Spacer(minLength: 4)
 
-                Button("填充汇总") {
-                    Task {
-                        autoSaveTask?.cancel()
-                        saving = true
-                        defer { saving = false }
-                        await store.fillCurrentReport(
-                            report,
-                            dirtyTitle: dirty ? editTitle : nil,
-                            dirtyBody: dirty ? editBody : nil,
-                            baseRevision: baseRevision
-                        )
-                        if let updated = store.selectedReport, updated.id == report.id {
-                            loadReport(updated)
+                if compactToolbar {
+                    Menu {
+                        Button("填充本期汇总") { runFillSummary() }
+                        if report.type == .daily {
+                            Button("AI 生成复盘") { runAIGenerate() }
                         }
-                    }
-                }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(saving)
-
-                if report.type == .daily {
-                    Button {
-                        Task { await store.generateCurrentReportAI(report) }
                     } label: {
-                        Label("AI 生成", systemImage: "sparkles")
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 28, height: 26)
+                            .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(saving)
+                } else {
+                    Button("填充汇总") { runFillSummary() }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(saving)
+
+                    if report.type == .daily {
+                        Button {
+                            runAIGenerate()
+                        } label: {
+                            Label("AI 生成", systemImage: "sparkles")
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(saving)
+                    }
                 }
 
                 Button(previewMode ? "编辑" : "预览") {
@@ -424,6 +458,7 @@ private struct ReportEditorPane: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                     .onChange(of: editTitle) { _, _ in onBodyOrTitleEdited() }
 
                 if previewMode {
@@ -542,8 +577,43 @@ private struct ReportEditorPane: View {
         }
     }
 
+    private func runFillSummary() {
+        Task {
+            autoSaveTask?.cancel()
+            saving = true
+            defer { saving = false }
+            await store.fillCurrentReport(
+                report,
+                dirtyTitle: dirty ? editTitle : nil,
+                dirtyBody: dirty ? editBody : nil,
+                baseRevision: baseRevision
+            )
+            if let updated = store.selectedReport, updated.id == report.id {
+                loadReport(updated)
+            }
+        }
+    }
+
+    private func runAIGenerate() {
+        Task {
+            autoSaveTask?.cancel()
+            saving = true
+            defer { saving = false }
+            await store.generateCurrentReportAI(
+                report,
+                dirtyTitle: dirty ? editTitle : nil,
+                dirtyBody: dirty ? editBody : nil,
+                baseRevision: baseRevision
+            )
+            if let updated = store.selectedReport, updated.id == report.id {
+                baseRevision = updated.revision
+            }
+        }
+    }
+
     private func onBodyOrTitleEdited() {
         guard !isHydrating else { return }
+        editVersion += 1
         if editTitle == report.title && editBody == report.bodyMd {
             dirty = false
             store.clearReportDraft(reportId: report.id)
@@ -551,9 +621,13 @@ private struct ReportEditorPane: View {
         }
         dirty = true
         store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
+        scheduleAutoSave()
+    }
+
+    private func scheduleAutoSave(delayNs: UInt64 = 2_000_000_000) {
         autoSaveTask?.cancel()
         autoSaveTask = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled, dirty, !saving, store.reportConflictMessage == nil,
                   !editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             await save(silent: true)
@@ -567,12 +641,28 @@ private struct ReportEditorPane: View {
             return
         }
         autoSaveTask?.cancel()
+        let sentVersion = editVersion
         saving = true
         defer { saving = false }
-        if let saved = await store.saveReport(report, title: cleanTitle, bodyMd: editBody, baseRevision: baseRevision, silentToast: silent) {
-            dirty = false
-            recoveredDraft = false
-            loadReport(saved)
+        if let saved = await store.saveReport(
+            report,
+            title: cleanTitle,
+            bodyMd: editBody,
+            baseRevision: baseRevision,
+            silentToast: silent,
+            clearDraft: false
+        ) {
+            baseRevision = saved.revision
+            if editVersion == sentVersion {
+                dirty = false
+                recoveredDraft = false
+                store.clearReportDraft(reportId: report.id)
+                loadReport(saved)
+            } else {
+                // User kept typing during PATCH RTT — preserve new content & draft, reschedule next save!
+                store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
+                scheduleAutoSave(delayNs: 1_200_000_000)
+            }
         }
     }
 }

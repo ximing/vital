@@ -9,14 +9,20 @@ final class AccountStore {
     private let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.account-store", qos: .utility)
     private let lock = NSLock()
 
+    private enum CachedCalendarSelection {
+        case unrestricted
+        case restricted(Set<String>)
+    }
+
     private var directoryCache: [String: URL] = [:]
     private var taskDraftCache: [String: [String: TaskDraft]] = [:]
     private var reportDraftCache: [String: [String: ReportDraft]] = [:]
     private var syncCursorCache: [String: String] = [:]
     private var shownNotifsCache: [String: [String]] = [:]
     private var offlineQueueCache: [String: [OfflineOperation]] = [:]
-    private var selectedCalendarsCache: [String: Set<String>?] = [:]
+    private var selectedCalendarsCache: [String: CachedCalendarSelection] = [:]
     private var pendingWrites: [String: DispatchWorkItem] = [:]
+    private var pendingWriteIds: [String: UUID] = [:]
 
     private static func makeEncoder() -> JSONEncoder {
         let enc = JSONEncoder()
@@ -78,21 +84,22 @@ final class AccountStore {
         to url: URL,
         snapshot: @escaping () -> T
     ) {
+        let writeId = UUID()
         lock.lock()
         pendingWrites[key]?.cancel()
-        var itemRef: DispatchWorkItem!
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let value = snapshot()
             self.writeAtomicallyOnIOQueue(value, to: url)
             self.lock.lock()
-            if self.pendingWrites[key] === itemRef {
+            if self.pendingWriteIds[key] == writeId {
                 self.pendingWrites.removeValue(forKey: key)
+                self.pendingWriteIds.removeValue(forKey: key)
             }
             self.lock.unlock()
         }
-        itemRef = work
         pendingWrites[key] = work
+        pendingWriteIds[key] = writeId
         lock.unlock()
 
         if delay <= 0 {
@@ -107,6 +114,7 @@ final class AccountStore {
         lock.lock()
         let items = Array(pendingWrites.values)
         pendingWrites.removeAll()
+        pendingWriteIds.removeAll()
         lock.unlock()
         for item in items {
             item.cancel()
@@ -373,21 +381,29 @@ final class AccountStore {
         lock.lock()
         if let cached = selectedCalendarsCache[key] {
             lock.unlock()
-            return cached
+            switch cached {
+            case .unrestricted: return nil
+            case .restricted(let set): return set
+            }
         }
         lock.unlock()
         let loaded: Set<String>? = read([String].self, from: selectedCalendarsURL(origin: origin, userId: userId)).map(Set.init)
         lock.lock()
-        if selectedCalendarsCache[key] == nil { selectedCalendarsCache[key] = loaded }
-        let res = selectedCalendarsCache[key] ?? loaded
+        if selectedCalendarsCache[key] == nil {
+            selectedCalendarsCache[key] = loaded.map(CachedCalendarSelection.restricted) ?? .unrestricted
+        }
+        let resolved = selectedCalendarsCache[key]
         lock.unlock()
-        return res
+        switch resolved {
+        case .restricted(let set): return set
+        case .unrestricted, .none: return nil
+        }
     }
 
     func saveSelectedCalendarIds(_ ids: Set<String>?, origin: String, userId: String) {
         let key = accountKey(origin: origin, userId: userId)
         lock.lock()
-        selectedCalendarsCache[key] = ids
+        selectedCalendarsCache[key] = ids.map(CachedCalendarSelection.restricted) ?? .unrestricted
         lock.unlock()
         let url = selectedCalendarsURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in

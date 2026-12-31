@@ -45,6 +45,7 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
     private let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     private var dragStartMouse: CGPoint?
     private var dragStartOrigin: CGPoint?
+    private var lastDragTimestamp: TimeInterval = 0
 
     init(store: VitalStore) {
         self.store = store
@@ -99,6 +100,7 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
         store.showDesktopWidget = true
         store.widget.composeMode = true
         store.widget.statusMessage = nil
+        store.widget.composeFocusNonce += 1
         // Activate app FIRST, then elevate & make widget panel key so mainWindow doesn't steal key and trigger windowDidResignKey.
         NSApp.activate(ignoringOtherApps: true)
         panel.level = .floating
@@ -125,12 +127,15 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
 
     private func updateDrag() {
         let mouse = NSEvent.mouseLocation
-        // Guard against a previously cancelled drag gesture leaving stale anchor points.
-        if dragStartMouse == nil || NSApp.currentEvent?.type == .leftMouseDown {
+        let now = ProcessInfo.processInfo.systemUptime
+        // If a previous drag was cancelled by macOS without firing onEnded, the uptime gap resets the anchor cleanly.
+        if dragStartMouse == nil || (now - lastDragTimestamp) > 0.35 {
             dragStartMouse = mouse
             dragStartOrigin = panel.frame.origin
+            lastDragTimestamp = now
             return
         }
+        lastDragTimestamp = now
         guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
         let nextOrigin = CGPoint(
             x: startOrigin.x + (mouse.x - startMouse.x),
@@ -142,6 +147,7 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
     private func endDrag() {
         dragStartMouse = nil
         dragStartOrigin = nil
+        lastDragTimestamp = 0
         let clamped = VitalWidgetPlacement.resolveFrame(
             saved: VitalWidgetPlacement.encode(panel.frame),
             screens: NSScreen.screens.map(\.visibleFrame)
@@ -197,7 +203,7 @@ struct DesktopWidgetBodyView: View {
                 Spacer()
                 if widget.isAuthenticated {
                     Button {
-                        Task { await store.refreshToday() }
+                        Task { await store.refreshWidgetAll() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11, weight: .medium))
@@ -205,7 +211,7 @@ struct DesktopWidgetBodyView: View {
                             .frame(width: 22, height: 22)
                     }
                     .buttonStyle(.plain)
-                    .help("刷新今日待办")
+                    .help("刷新今日待办与日程")
 
                     Button {
                         if widget.composeMode {
@@ -231,7 +237,7 @@ struct DesktopWidgetBodyView: View {
 
                 Menu {
                     Button("打开主窗口 (⌘0)") { store.onOpenMainWindow?(.today) }
-                    Button("刷新今日待办") { Task { await store.refreshToday() } }
+                    Button("刷新今日待办与日程") { Task { await store.refreshWidgetAll() } }
                     Divider()
                     Button("移回主屏默认位置") { onResetPosition?() }
                     Button("隐藏桌面小组件 (⌥⌘W)") { store.showDesktopWidget = false }
@@ -301,6 +307,9 @@ struct DesktopWidgetBodyView: View {
                     .onAppear {
                         DispatchQueue.main.async { composeFieldFocused = true }
                     }
+                    .onChange(of: widget.composeFocusNonce) { _, _ in
+                        DispatchQueue.main.async { composeFieldFocused = true }
+                    }
 
                     if let msg = widget.statusMessage {
                         Text(msg)
@@ -329,25 +338,49 @@ struct DesktopWidgetBodyView: View {
                 .padding(14)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let next = widget.nextEvent {
+                    if let msg = widget.statusMessage {
                         HStack(spacing: 6) {
-                            Image(systemName: "clock")
+                            Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 11))
-                                .foregroundStyle(Theme.warning)
-                            if let dt = VitalDate.parseISO(next.occurrenceAt) {
-                                Text(VitalDate.shortTime(dt))
-                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(Theme.warning)
-                            }
-                            Text(next.title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.ink)
-                                .lineLimit(1)
+                                .foregroundStyle(Theme.accent)
+                            Text(msg)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.accent)
                             Spacer()
                         }
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.vertical, 5)
+                        .background(Theme.selected, in: RoundedRectangle(cornerRadius: 7))
+                    }
+
+                    if let next = widget.nextEvent {
+                        Button {
+                            if next.calendarKey != nil {
+                                store.openFromNotificationURL("/schedule")
+                            } else {
+                                store.openFromNotificationURL("/todos/lists/\(next.listId)?task=\(next.taskId)")
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.warning)
+                                if let dt = VitalDate.parseISO(next.occurrenceAt) {
+                                    Text(VitalDate.shortTime(dt))
+                                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(Theme.warning)
+                                }
+                                Text(next.title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     if widget.todayTasks.isEmpty {

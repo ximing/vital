@@ -40,11 +40,24 @@ struct QrLoginPollResponse: Codable, Equatable {
     let tokens: AuthTokens?
 }
 
+/// Matches `packages/dto/src/notifications.ts` (`notificationPrefsSchema`).
 struct NotificationPrefs: Codable, Equatable {
-    var enabled: Bool?
+    var taskRemind: Bool?
+    var taskDue: Bool?
+    var agentInsights: Bool?
+    var dayRemind: Bool?
+    var morningBrief: Bool?
+    var morningBriefTime: String?
+    var meetingPrep: Bool?
+    var weeklyObserve: Bool?
+    var agentErrand: Bool?
+    var scheduleSuggest: Bool?
+    var workHoursStart: String?
+    var workHoursEnd: String?
+    var scheduleDayCapMinutes: Int?
     var quietHoursStart: String?
     var quietHoursEnd: String?
-    var remindBeforeMinutes: Int?
+    var allDayNotifyTime: String?
 }
 
 struct UserProfile: Codable, Equatable, Identifiable {

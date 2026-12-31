@@ -194,13 +194,15 @@ final class WindowTests: XCTestCase {
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("today-dark.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: false, to: outDir?.appendingPathComponent("todos-light.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: true, to: outDir?.appendingPathComponent("todos-dark.png"))
+        try render(RootView(store: todosStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("todos-dark-940.png"))
         try render(RootView(store: scheduleStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("schedule-dark.png"))
         try render(RootView(store: inboxStore), size: CGSize(width: 1180, height: 760), dark: false, to: outDir?.appendingPathComponent("inbox-light.png"))
         try render(RootView(store: reportsStore), size: CGSize(width: 1180, height: 760), dark: true, to: outDir?.appendingPathComponent("reports-dark.png"))
+        try render(RootView(store: reportsStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("reports-dark-940.png"))
         try render(DesktopWidgetBodyView(store: todayStore), size: VitalWidgetPlacement.size, dark: false, to: outDir?.appendingPathComponent("widget-light.png"))
-        try render(StickyAlertBodyView(state: alertState, onOpen: { _ in }, onSnooze: { _ in }, onDismiss: { _ in }, onDismissAll: {}), size: StickyAlertController.panelSize, dark: true, to: outDir?.appendingPathComponent("sticky-alert-dark.png"))
-        try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 660), dark: false, to: outDir?.appendingPathComponent("settings-light.png"))
-        try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 660), dark: true, to: outDir?.appendingPathComponent("settings-dark.png"))
+        try render(StickyAlertBodyView(state: alertState, onOpen: { _ in }, onSnooze: { _ in }, onCompleteTask: { _, _ in }, onDismiss: { _ in }, onDismissAll: {}), size: StickyAlertController.panelSize, dark: true, to: outDir?.appendingPathComponent("sticky-alert-dark.png"))
+        try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 680), dark: false, to: outDir?.appendingPathComponent("settings-light.png"))
+        try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 680), dark: true, to: outDir?.appendingPathComponent("settings-dark.png"))
     }
 
     private func render<V: View>(_ view: V, size: CGSize, dark: Bool, to fileURL: URL?) throws {

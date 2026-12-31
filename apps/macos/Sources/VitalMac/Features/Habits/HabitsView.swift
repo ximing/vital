@@ -170,6 +170,22 @@ private struct HabitFormSheet: View {
 
     private var isEdit: Bool { editingHabit != nil }
 
+    private var windowValidationError: String? {
+        let ws = windowStart.trimmingCharacters(in: .whitespaces)
+        let we = windowEnd.trimmingCharacters(in: .whitespaces)
+        if ws.isEmpty && we.isEmpty { return nil }
+        if ws.isEmpty != we.isEmpty {
+            return "时间窗需同时填写开始和结束时间，或两者都留空"
+        }
+        guard let ns = VitalStore.normalizedHHMM(ws), let ne = VitalStore.normalizedHHMM(we) else {
+            return "请使用 HH:mm 格式（如 07:00 与 22:00）"
+        }
+        if ns >= ne {
+            return "结束时间窗必须晚于开始时间窗"
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(isEdit ? "编辑习惯" : "新建习惯")
@@ -207,6 +223,12 @@ private struct HabitFormSheet: View {
                 }
             }
 
+            if let err = windowValidationError {
+                Text(err)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.danger)
+            }
+
             VStack(alignment: .leading, spacing: 4) {
                 Text("关联线程")
                     .font(.system(size: 11.5))
@@ -216,6 +238,7 @@ private struct HabitFormSheet: View {
                         + store.outcomes.map { VitalMenuOption(value: $0.id, label: $0.name, icon: "point.3.connected.trianglepath.dotted") },
                     selection: $outcomeId,
                     placeholder: "无",
+                    fallbackLabel: "已关闭线程",
                     leadingIcon: "point.3.connected.trianglepath.dotted"
                 )
             }
@@ -230,7 +253,7 @@ private struct HabitFormSheet: View {
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 Button(isEdit ? "保存" : "创建") { submit() }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                    .disabled(submitting || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(submitting || name.trimmingCharacters(in: .whitespaces).isEmpty || windowValidationError != nil)
             }
         }
         .padding(20)

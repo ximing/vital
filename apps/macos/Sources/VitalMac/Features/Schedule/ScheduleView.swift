@@ -3,6 +3,9 @@ import SwiftUI
 struct ScheduleView: View {
     @ObservedObject var store: VitalStore
     @State private var draftSheetContext: NewEventContext?
+    @State private var expandedAllDayKey: String?
+    @State private var draggingBlockId: String?
+    @State private var dragDeltaMinutes: Int = 0
 
     private struct NewEventContext: Identifiable {
         let id = UUID()
@@ -77,8 +80,10 @@ struct ScheduleView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
-                Button(store.calendarSyncEnabled ? "立即同步" : "开启同步") {
-                    if !store.calendarSyncEnabled {
+                Button(store.calendarSyncEnabled ? "立即同步" : (store.calendarService.authorizationState == .denied ? "系统日历权限" : "开启同步")) {
+                    if store.calendarService.authorizationState == .denied {
+                        store.calendarService.openSystemCalendarPrivacySettings()
+                    } else if !store.calendarSyncEnabled {
                         store.calendarSyncEnabled = true
                     } else {
                         Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
@@ -154,10 +159,49 @@ struct ScheduleView: View {
                         .buttonStyle(.plain)
                     }
                     if allDayItems.count > 3 {
-                        Text("+\(allDayItems.count - 3) 更多")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Theme.tertiary)
-                            .padding(.horizontal, 4)
+                        let dayKey = VitalDate.ymd(day)
+                        Button("+\(allDayItems.count - 3) 更多") {
+                            expandedAllDayKey = dayKey
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 4)
+                        .popover(isPresented: Binding(
+                            get: { expandedAllDayKey == dayKey },
+                            set: { if !$0 { expandedAllDayKey = nil } }
+                        ), arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("\(VitalDate.dayHeader(day)) 全部全天日程（\(allDayItems.count)）")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundStyle(Theme.ink)
+                                ForEach(allDayItems) { item in
+                                    Button {
+                                        expandedAllDayKey = nil
+                                        openInstanceInTodos(item)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Circle()
+                                                .fill(item.calendarKey != nil ? Theme.warning : Theme.accent)
+                                                .frame(width: 6, height: 6)
+                                            Text(item.title)
+                                                .font(.system(size: 12.5))
+                                                .strikethrough(item.status == .done)
+                                                .foregroundStyle(item.status == .done ? Theme.muted : Theme.ink)
+                                                .lineLimit(2)
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(12)
+                            .frame(width: 248)
+                            .background(Theme.surface)
+                        }
                     }
                 }
                 .padding(6)
@@ -242,7 +286,7 @@ struct ScheduleView: View {
                     Rectangle().fill(Theme.hairline).frame(width: 1)
                 }
 
-                // Side-by-side non-overlapping timed event blocks
+                // Side-by-side non-overlapping timed event blocks (with 15m snap drag-to-reschedule)
                 let usableWidth = max(44, geo.size.width - 8)
                 ForEach(placements) { block in
                     let colWidth = usableWidth / CGFloat(block.columnCount)
@@ -250,10 +294,15 @@ struct ScheduleView: View {
                     let blockWidth = max(28, colWidth - (block.columnCount > 1 ? 3 : 0))
                     let topMinutes = block.start.timeIntervalSince(dayStart) / 60.0
                     let durationMinutes = max(25.0, block.end.timeIntervalSince(block.start) / 60.0)
-                    let y = CGFloat(topMinutes / 60.0) * hourHeight
+                    let isDraggingThis = (draggingBlockId == block.id)
+                    let dragOffsetY = isDraggingThis ? CGFloat(dragDeltaMinutes) / 60.0 * hourHeight : 0
+                    let y = CGFloat(topMinutes / 60.0) * hourHeight + dragOffsetY
                     let h = CGFloat(durationMinutes / 60.0) * hourHeight
                     let isCalendarMirror = (block.instance.calendarKey != nil)
+                    let isHabitBlock = (block.instance.habitId != nil)
                     let isDone = (block.instance.status == .done)
+                    let displayStart = isDraggingThis ? block.start.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.start
+                    let displayEnd = isDraggingThis ? block.end.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.end
 
                     Button {
                         openInstanceInTodos(block.instance)
@@ -271,10 +320,10 @@ struct ScheduleView: View {
                                     .foregroundStyle(isDone ? Theme.muted : Theme.ink)
                                     .lineLimit(h < 36 ? 1 : 2)
                             }
-                            if h >= 36 {
-                                Text("\(VitalDate.shortTime(block.start)) – \(VitalDate.shortTime(block.end))")
+                            if h >= 36 || isDraggingThis {
+                                Text("\(VitalDate.shortTime(displayStart)) – \(VitalDate.shortTime(displayEnd))")
                                     .font(.system(size: 10).monospacedDigit())
-                                    .foregroundStyle(Theme.muted)
+                                    .foregroundStyle(isDraggingThis ? Theme.accent : Theme.muted)
                                     .lineLimit(1)
                             }
                         }
@@ -282,12 +331,12 @@ struct ScheduleView: View {
                         .padding(.vertical, 4)
                         .frame(width: blockWidth, height: max(22, h - 2), alignment: .topLeading)
                         .background(
-                            (isCalendarMirror ? Theme.warningSoft : Theme.selected).opacity(isDone ? 0.55 : 1),
+                            (isCalendarMirror ? Theme.warningSoft : Theme.selected).opacity(isDone ? 0.55 : (isDraggingThis ? 0.92 : 1)),
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(isCalendarMirror ? Theme.warning.opacity(0.35) : Theme.accent.opacity(0.3), lineWidth: 0.75)
+                                .strokeBorder(isDraggingThis ? Theme.accent : (isCalendarMirror ? Theme.warning.opacity(0.35) : Theme.accent.opacity(0.3)), lineWidth: isDraggingThis ? 1.5 : 0.75)
                         )
                         .overlay(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 2)
@@ -295,18 +344,52 @@ struct ScheduleView: View {
                                 .frame(width: 3)
                                 .padding(.vertical, 3)
                         }
+                        .shadow(color: isDraggingThis ? .black.opacity(0.18) : .clear, radius: 6, y: 3)
                     }
                     .buttonStyle(.plain)
+                    .zIndex(isDraggingThis ? 10 : 1)
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 10)
+                            .onChanged { val in
+                                guard !isCalendarMirror else { return }
+                                draggingBlockId = block.id
+                                let rawMins = Double(val.translation.height / hourHeight) * 60.0
+                                let snapped = Int((rawMins / 15.0).rounded()) * 15
+                                dragDeltaMinutes = snapped
+                            }
+                            .onEnded { _ in
+                                guard draggingBlockId == block.id else { return }
+                                let delta = dragDeltaMinutes
+                                draggingBlockId = nil
+                                dragDeltaMinutes = 0
+                                if delta != 0 {
+                                    shiftInstance(block, bySeconds: TimeInterval(delta * 60))
+                                }
+                            }
+                    )
                     .contextMenu {
                         Button("在待办中查看详情") {
                             openInstanceInTodos(block.instance)
                         }
                         if !isCalendarMirror {
+                            Button(isDone ? "标记为未完成" : "标记为完成") {
+                                toggleInstanceCompletion(block.instance)
+                            }
+                            Divider()
+                            Button("提前 30 分钟") {
+                                shiftInstance(block, bySeconds: -1800)
+                            }
                             Button("推迟 30 分钟") {
                                 shiftInstance(block, bySeconds: 1800)
                             }
-                            Button("推迟到明天此时") {
-                                shiftInstance(block, bySeconds: 86_400)
+                            if !isHabitBlock {
+                                Button("推迟到明天此时") {
+                                    shiftInstance(block, bySeconds: 86_400)
+                                }
+                            }
+                            Divider()
+                            Button("删除日程", role: .destructive) {
+                                deleteInstance(block.instance)
                             }
                         } else {
                             Text("系统日历镜像（只读）")
@@ -347,17 +430,43 @@ struct ScheduleView: View {
                 store.showToast("重复日程请点击进入待办详情调整基准时间", isError: true)
                 return
             }
-            // Shift underlying real timestamps (never visually clamped `block.start`/`block.end`).
+            // Only shift fields that actually exist — never invent `dueAt` on a start-only task.
             var fields: [String: Any] = ["isAllDay": false]
+            var shiftedAny = false
             if let origStart = VitalDate.parseISO(existing.startAt) {
                 fields["startAt"] = VitalDate.formatISO(origStart.addingTimeInterval(bySeconds))
+                shiftedAny = true
             }
             if let origDue = VitalDate.parseISO(existing.dueAt) {
                 fields["dueAt"] = VitalDate.formatISO(origDue.addingTimeInterval(bySeconds))
-            } else if let rawStart = VitalDate.parseISO(block.instance.occurrenceAt) {
+                shiftedAny = true
+            }
+            if !shiftedAny, let rawStart = VitalDate.parseISO(block.instance.occurrenceAt) {
                 fields["dueAt"] = VitalDate.formatISO(rawStart.addingTimeInterval(bySeconds))
             }
             _ = await store.updateTask(existing, fields: fields)
+            await store.refreshSchedule()
+            await store.refreshTodaySchedule()
+        }
+    }
+
+    private func toggleInstanceCompletion(_ inst: CalendarInstance) {
+        Task {
+            var task = store.tasks.first(where: { $0.id == inst.taskId })
+            if task == nil { task = await store.fetchTaskReadOnly(id: inst.taskId) }
+            guard let task else { return }
+            await store.toggleTaskCompletion(task)
+            await store.refreshSchedule()
+            await store.refreshTodaySchedule()
+        }
+    }
+
+    private func deleteInstance(_ inst: CalendarInstance) {
+        Task {
+            var task = store.tasks.first(where: { $0.id == inst.taskId })
+            if task == nil { task = await store.fetchTaskReadOnly(id: inst.taskId) }
+            guard let task else { return }
+            await store.deleteTask(task)
             await store.refreshSchedule()
             await store.refreshTodaySchedule()
         }

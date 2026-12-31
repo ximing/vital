@@ -1,6 +1,22 @@
 import AppKit
 import SwiftUI
 
+/// ScrollView subclass that keeps the embedded `NSTextView` at least as tall as the visible viewport,
+/// ensuring clicks in empty space below short text focus the editor and multiline placeholders are never clipped.
+private final class VitalTextScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        guard let tv = documentView as? NSTextView else { return }
+        let targetHeight = max(contentSize.height, 44)
+        if abs(tv.minSize.height - targetHeight) > 0.5 {
+            tv.minSize = NSSize(width: 0, height: targetHeight)
+        }
+        if tv.frame.height < targetHeight {
+            tv.frame.size.height = targetHeight
+        }
+    }
+}
+
 /// AppKit NSTextView wrapper with IME-safe editing, wrapped placeholder, Cmd+Return commit, and file drop.
 struct NativeTextEditor: NSViewRepresentable {
     @Binding var text: String
@@ -15,7 +31,7 @@ struct NativeTextEditor: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = VitalTextScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.drawsBackground = false
@@ -37,7 +53,7 @@ struct NativeTextEditor: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.font = NSFont.systemFont(ofSize: fontSize)
         textView.textColor = NSColor.labelColor
-        textView.insertionPointColor = NSColor.controlAccentColor
+        textView.insertionPointColor = NSColor(Theme.accent)
         textView.drawsBackground = false
         textView.textContainerInset = NSSize(width: 4, height: 8)
         textView.isVerticallyResizable = true
@@ -47,6 +63,7 @@ struct NativeTextEditor: NSViewRepresentable {
         textView.placeholderText = placeholder
         textView.onCommit = onCommit
         textView.onDropFiles = onDropFiles
+        context.coordinator.wasEmpty = text.isEmpty
 
         scrollView.documentView = textView
         if autoFocus {
@@ -63,6 +80,7 @@ struct NativeTextEditor: NSViewRepresentable {
         textView.onCommit = onCommit
         textView.onDropFiles = onDropFiles
         textView.placeholderText = placeholder
+        textView.insertionPointColor = NSColor(Theme.accent)
         if textView.font?.pointSize != fontSize {
             textView.font = NSFont.systemFont(ofSize: fontSize)
         }
@@ -86,6 +104,7 @@ struct NativeTextEditor: NSViewRepresentable {
                 textView.string = text
             }
             textView.selectedRanges = clamped.isEmpty ? [NSValue(range: NSRange(location: maxLen, length: 0))] : clamped
+            context.coordinator.wasEmpty = text.isEmpty
             textView.needsDisplay = true
         }
     }
@@ -93,6 +112,7 @@ struct NativeTextEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativeTextEditor
         var isApplyingExternalUpdate: Bool = false
+        var wasEmpty: Bool = true
         init(_ parent: NativeTextEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
@@ -101,7 +121,11 @@ struct NativeTextEditor: NSViewRepresentable {
             if !tv.hasMarkedText() && parent.text != tv.string {
                 parent.text = tv.string
             }
-            tv.needsDisplay = true
+            let nowEmpty = tv.string.isEmpty
+            if nowEmpty != wasEmpty || tv.hasMarkedText() {
+                wasEmpty = nowEmpty
+                tv.needsDisplay = true
+            }
         }
     }
 }
@@ -134,15 +158,16 @@ final class VitalNSTextView: NSTextView {
             ]
             let x = textContainerInset.width + 5
             let y = textContainerInset.height
-            let rect = NSRect(x: x, y: y, width: max(40, bounds.width - x * 2), height: max(24, bounds.height - y * 2))
+            let rect = NSRect(x: x, y: y, width: max(40, bounds.width - x * 2), height: max(44, bounds.height - y * 2))
             (placeholderText as NSString).draw(in: rect, withAttributes: attrs)
         }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if (event.keyCode == 36 || event.keyCode == 76),
-           event.modifierFlags.contains(.command),
-           !hasMarkedText() {
+           event.modifierFlags.contains(.command) {
+            // Swallow Cmd+Return while IME composition is active so outer SwiftUI shortcuts never submit uncommitted text.
+            if hasMarkedText() { return true }
             onCommit?()
             return true
         }

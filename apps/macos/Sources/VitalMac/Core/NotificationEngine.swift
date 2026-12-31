@@ -87,14 +87,46 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         return nil
     }
 
-    /// Scans locally cached open tasks for `custom`, `offset`, and `due` reminders within the last 10 minutes.
+    /// Returns true if `now` falls inside the configured `[quietHoursStart, quietHoursEnd)` HH:mm window
+    /// (supporting overnight ranges such as `22:00` – `07:00`).
+    static func isInQuietHours(prefs: NotificationPrefs?, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard let startStr = prefs?.quietHoursStart,
+              let endStr = prefs?.quietHoursEnd,
+              let startMins = parseHHMMToMinutes(startStr),
+              let endMins = parseHHMMToMinutes(endStr),
+              startMins != endMins else {
+            return false
+        }
+        let comps = calendar.dateComponents([.hour, .minute], from: now)
+        let cur = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        if startMins < endMins {
+            return cur >= startMins && cur < endMins
+        }
+        // Overnight window (e.g., 22:00 -> 07:00)
+        return cur >= startMins || cur < endMins
+    }
+
+    private static func parseHHMMToMinutes(_ raw: String) -> Int? {
+        let parts = raw.split(separator: ":")
+        guard parts.count == 2,
+              let h = Int(parts[0]), let m = Int(parts[1]),
+              (0...23).contains(h), (0...59).contains(m) else { return nil }
+        return h * 60 + m
+    }
+
+    /// Scans locally cached open tasks for `custom`, `offset`, and `due` reminders within the last 10 minutes,
+    /// honoring server `NotificationPrefs` quiet hours and `taskRemind`/`taskDue` toggles.
     func scanDueTasks(
         _ tasks: [VitalTask],
         now: Date = Date(),
         stickyEnabled: Bool,
-        systemNotificationsEnabled: Bool
+        systemNotificationsEnabled: Bool,
+        prefs: NotificationPrefs? = nil
     ) -> [StickyAlertItem] {
         guard stickyEnabled || systemNotificationsEnabled else { return [] }
+        guard !Self.isInQuietHours(prefs: prefs, now: now) else { return [] }
+        let allowRemind = prefs?.taskRemind ?? true
+        let allowDue = prefs?.taskDue ?? true
         var fired: [StickyAlertItem] = []
         let lookback: TimeInterval = 10 * 60
 
@@ -103,7 +135,7 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
             let url = "/todos/lists/\(task.listId)?task=\(task.id)"
 
             // 1. Explicit custom reminder timestamp
-            if let remindAt = VitalDate.parseISO(task.reminderAt) {
+            if allowRemind, let remindAt = VitalDate.parseISO(task.reminderAt) {
                 let delta = now.timeIntervalSince(remindAt)
                 if delta >= 0 && delta <= lookback {
                     let key = "local:remind:\(task.id):\(task.reminderAt ?? "")"
@@ -116,7 +148,8 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
             }
 
             // 2. Offset reminder (server keeps `reminderAt == nil` and stores `reminderMode == "offset"` + `reminderOffsetMinutes`)
-            if !task.isAllDay,
+            if allowRemind,
+               !task.isAllDay,
                task.reminderMode == "offset",
                let offsetMins = task.reminderOffsetMinutes, offsetMins > 0,
                let due = VitalDate.parseISO(task.dueAt) {
@@ -134,7 +167,8 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
             }
 
             // 3. Due instant reminder (ONLY when reminderMode is unset or "due" — never for "none", "offset", or "custom")
-            if !task.isAllDay,
+            if allowDue,
+               !task.isAllDay,
                (task.reminderMode == nil || task.reminderMode == "due"),
                let due = VitalDate.parseISO(task.dueAt) {
                 let delta = now.timeIntervalSince(due)

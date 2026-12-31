@@ -8,9 +8,8 @@ struct InboxView: View {
     @State private var searchText: String = ""
     @State private var isDropTargeted: Bool = false
     @State private var editingMode: Bool = false
-    @State private var editTitle: String = ""
-    @State private var editBody: String = ""
     @State private var showTagPicker: Bool = false
+    @FocusState private var searchFocused: Bool
 
     private var selectedItem: InboxItem? {
         if let detail = store.selectedInboxDetail, detail.id == store.selectedInboxId {
@@ -33,7 +32,7 @@ struct InboxView: View {
     var body: some View {
         HStack(spacing: 0) {
             inboxListColumn
-                .frame(minWidth: 290, maxWidth: 360)
+                .frame(minWidth: 260, idealWidth: 300, maxWidth: 350)
                 .background(Theme.canvas)
 
             Divider().overlay(Theme.hairline)
@@ -41,6 +40,9 @@ struct InboxView: View {
             inboxReaderColumn
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.surface)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vitalFocusLocalSearch)) { _ in
+            searchFocused = true
         }
         .overlay {
             if isDropTargeted {
@@ -57,7 +59,7 @@ struct InboxView: View {
                     .padding(12)
             }
         }
-        .onDrop(of: [.fileURL, .url, .utf8PlainText, .png], isTargeted: $isDropTargeted) { providers in
+        .onDrop(of: [.fileURL, .url, .utf8PlainText, .png, .jpeg, .tiff, .image], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
             return true
         }
@@ -89,9 +91,10 @@ struct InboxView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.tertiary)
-                    TextField("筛选收集条目…", text: $searchText)
+                    TextField("筛选收集条目…（⌘F）", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
+                        .focused($searchFocused)
                     if !searchText.isEmpty {
                         Button { searchText = "" } label: {
                             Image(systemName: "xmark.circle.fill")
@@ -288,13 +291,7 @@ struct InboxView: View {
                     }
 
                     Button {
-                        if editingMode {
-                            editingMode = false
-                        } else {
-                            editTitle = item.title
-                            editBody = store.selectedInboxMarkdown.isEmpty ? (item.extractedText ?? "") : store.selectedInboxMarkdown
-                            editingMode = true
-                        }
+                        editingMode.toggle()
                     } label: {
                         Label(editingMode ? "取消编辑" : "编辑", systemImage: "pencil")
                     }
@@ -312,29 +309,34 @@ struct InboxView: View {
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     .disabled(store.uploadingInboxAsset)
 
-                    if let rawURL = item.originalUrl, let safe = VitalProtocol.externalSafeURL(rawURL) {
-                        Button {
-                            NSWorkspace.shared.open(safe)
-                        } label: {
-                            Image(systemName: "safari")
+                    Spacer(minLength: 4)
+
+                    Menu {
+                        if let rawURL = item.originalUrl, let safe = VitalProtocol.externalSafeURL(rawURL) {
+                            Button {
+                                NSWorkspace.shared.open(safe)
+                            } label: {
+                                Label("在浏览器打开原文", systemImage: "safari")
+                            }
+                            Divider()
                         }
-                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                        .help("在浏览器打开原文")
+                        Button("增大字号 (A+)") { fontSize = min(20, fontSize + 1) }
+                        Button("减小字号 (A-)") { fontSize = max(12, fontSize - 1) }
+                        Divider()
+                        Button("删除收集条目", role: .destructive) {
+                            Task { await store.deleteInboxItem(item) }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 28, height: 26)
+                            .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
-
-                    Spacer()
-
-                    HStack(spacing: 3) {
-                        Button("A-") { fontSize = max(12, fontSize - 1) }
-                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                        Button("A+") { fontSize = min(20, fontSize + 1) }
-                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    }
-
-                    Button("删除") {
-                        Task { await store.deleteInboxItem(item) }
-                    }
-                    .buttonStyle(VitalDangerButtonStyle(compact: true))
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -424,32 +426,13 @@ struct InboxView: View {
                 Divider().overlay(Theme.hairline)
 
                 if editingMode {
-                    VStack(alignment: .leading, spacing: 12) {
-                        TextField("标题", text: $editTitle)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(Theme.ink)
-                        NativeTextEditor(
-                            text: $editBody,
-                            fontSize: 14,
-                            placeholder: "编辑 Markdown 正文（⌘↵ 保存）…",
-                            onCommit: { saveEdits(item) }
-                        )
-                        .id(item.id)
-                        .padding(8)
-                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 1))
-                        HStack {
-                            Spacer()
-                            Button("取消") { editingMode = false }
-                                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                            Button("保存修改 (⌘↵)") { saveEdits(item) }
-                                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                                .keyboardShortcut(.return, modifiers: .command)
-                                .disabled(editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                    .padding(20)
+                    InboxEditorPane(
+                        item: item,
+                        initialBody: store.selectedInboxMarkdown.isEmpty ? (item.extractedText ?? "") : store.selectedInboxMarkdown,
+                        store: store,
+                        onClose: { editingMode = false }
+                    )
+                    .id(item.id)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -580,43 +563,33 @@ struct InboxView: View {
         .buttonStyle(.plain)
     }
 
-    private func saveEdits(_ item: InboxItem) {
-        let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty else { return }
-        editingMode = false
-        Task {
-            await store.updateInboxItem(item, fields: [
-                "title": cleanTitle,
-                "markdown": editBody,
-            ])
-        }
-    }
-
     private func pickAndUploadAsset() {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.image, .mpeg4Movie, .quickTimeMovie]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard let mime = VitalStore.mimeType(for: url), VitalStore.supportedInboxAssetMimes.contains(mime) else {
-            store.showToast("收集箱附件仅支持图片或视频（MP4/WebM/MOV）", isError: true)
-            return
-        }
-        let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard fileSize > 0 && fileSize <= 25 * 1024 * 1024 else {
-            store.showToast("附件大小须在 25MB 以内", isError: true)
-            return
-        }
-        let filename = url.lastPathComponent
-        Task {
-            let loaded: Data? = await Task.detached(priority: .userInitiated) {
-                try? Data(contentsOf: url)
-            }.value
-            guard let data = loaded else {
-                store.showToast("读取附件失败", isError: true)
-                return
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        for url in panel.urls {
+            guard let mime = VitalStore.mimeType(for: url), VitalStore.supportedInboxAssetMimes.contains(mime) else {
+                store.showToast("跳过「\(url.lastPathComponent)」：收集箱附件仅支持图片或视频（MP4/WebM/MOV）", isError: true)
+                continue
             }
-            await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
+            let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard fileSize > 0 && fileSize <= 25 * 1024 * 1024 else {
+                store.showToast("跳过「\(url.lastPathComponent)」：附件大小须在 25MB 以内", isError: true)
+                continue
+            }
+            let filename = url.lastPathComponent
+            Task {
+                let loaded: Data? = await Task.detached(priority: .userInitiated) {
+                    try? Data(contentsOf: url)
+                }.value
+                guard let data = loaded else {
+                    store.showToast("读取「\(filename)」失败", isError: true)
+                    return
+                }
+                await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
+            }
         }
     }
 
@@ -631,6 +604,7 @@ struct InboxView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) {
+        // Process EVERY dropped provider instead of stopping after the first one.
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
@@ -657,7 +631,7 @@ struct InboxView: View {
                         }
                     }
                 }
-                return
+                continue
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
@@ -667,7 +641,34 @@ struct InboxView: View {
                         await store.captureInbox(title: "", url: url.absoluteString, markdown: nil)
                     }
                 }
-                return
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
+                loadDroppedImage(provider, type: .png, mime: "image/png", ext: "png")
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.jpeg.identifier) {
+                loadDroppedImage(provider, type: .jpeg, mime: "image/jpeg", ext: "jpg")
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.tiff.identifier) { data, _ in
+                    guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return }
+                    Task.detached(priority: .userInitiated) {
+                        guard let rep = NSBitmapImageRep(data: data),
+                              let png = rep.representation(using: .png, properties: [:]),
+                              png.count <= 25 * 1024 * 1024 else { return }
+                        let filename = "drop-\(Int(Date().timeIntervalSince1970)).png"
+                        await MainActor.run {
+                            if selectedItem != nil {
+                                Task { await store.uploadAssetToSelectedInbox(data: png, mime: "image/png", filename: filename) }
+                            } else {
+                                store.handleSystemServiceCapture(text: nil, fileURLs: [], imageData: (png, "image/png", filename))
+                            }
+                        }
+                    }
+                }
+                continue
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.utf8PlainText.identifier, options: nil) { item, _ in
@@ -677,21 +678,94 @@ struct InboxView: View {
                         store.handleSystemServiceCapture(text: str, fileURLs: [])
                     }
                 }
-                return
+                continue
             }
-            if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.png.identifier) { data, _ in
-                    guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return }
-                    let filename = "drop-\(Int(Date().timeIntervalSince1970)).png"
-                    Task { @MainActor in
-                        if selectedItem != nil {
-                            await store.uploadAssetToSelectedInbox(data: data, mime: "image/png", filename: filename)
-                        } else {
-                            store.handleSystemServiceCapture(text: nil, fileURLs: [], imageData: (data, "image/png", filename))
-                        }
-                    }
+        }
+    }
+
+    private func loadDroppedImage(_ provider: NSItemProvider, type: UTType, mime: String, ext: String) {
+        provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+            guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return }
+            let filename = "drop-\(Int(Date().timeIntervalSince1970))-\(Int.random(in: 100...999)).\(ext)"
+            Task { @MainActor in
+                if selectedItem != nil {
+                    await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
+                } else {
+                    store.handleSystemServiceCapture(text: nil, fileURLs: [], imageData: (data, mime, filename))
                 }
-                return
+            }
+        }
+    }
+}
+
+/// Isolated inbox article editor so typing never re-renders the sidebar list,
+/// and stays in edit mode if the PATCH fails so user edits are never lost.
+private struct InboxEditorPane: View {
+    let item: InboxItem
+    let initialBody: String
+    @ObservedObject var store: VitalStore
+    let onClose: () -> Void
+
+    @State private var editTitle: String
+    @State private var editBody: String
+    @State private var saving: Bool = false
+
+    init(item: InboxItem, initialBody: String, store: VitalStore, onClose: @escaping () -> Void) {
+        self.item = item
+        self.initialBody = initialBody
+        self.store = store
+        self.onClose = onClose
+        self._editTitle = State(initialValue: item.title)
+        self._editBody = State(initialValue: initialBody)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField("标题", text: $editTitle)
+                .textFieldStyle(.plain)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Theme.ink)
+            NativeTextEditor(
+                text: $editBody,
+                fontSize: 14,
+                placeholder: "编辑 Markdown 正文（⌘↵ 保存）…",
+                onCommit: { commit() }
+            )
+            .id(item.id)
+            .padding(8)
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 1))
+            HStack {
+                Spacer()
+                Button("取消") { onClose() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .disabled(saving)
+                Button {
+                    commit()
+                } label: {
+                    if saving { ProgressView().controlSize(.small).tint(Theme.onAccent) }
+                    else { Text("保存修改 (⌘↵)") }
+                }
+                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(saving || editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+    }
+
+    private func commit() {
+        let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            let ok = await store.updateInboxItem(item, fields: [
+                "title": cleanTitle,
+                "markdown": editBody,
+            ])
+            if ok {
+                onClose()
             }
         }
     }

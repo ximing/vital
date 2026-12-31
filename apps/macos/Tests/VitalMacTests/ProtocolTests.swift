@@ -205,4 +205,42 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(VitalStore.normalizedWebURL("   "))
         XCTAssertNil(VitalStore.normalizedWebURL("just plain text"))
     }
+
+    @MainActor
+    func testVitalTimeOptionsAndReschedulePreservePrecision() {
+        let with37 = VitalTimeOptions.minuteChoices(including: 37)
+        XCTAssertTrue(with37.contains(37))
+        XCTAssertEqual(with37, with37.sorted())
+        XCTAssertEqual(VitalTimeOptions.minuteChoices(including: 15).count, 12)
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let start = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 14, minute: 30))!
+        let due = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 15, minute: 15))!
+        let nextDay = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 9, minute: 0))!
+        let timedTask = VitalTask(
+            id: "t-timed", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "评审会", notes: "", status: .todo, priority: 1, pinned: false,
+            estimateMinutes: 45, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: VitalDate.formatISO(due, timeZone: cal.timeZone),
+            startAt: VitalDate.formatISO(start, timeZone: cal.timeZone),
+            reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: "2026-12-31T08:00:00Z", updatedAt: "2026-12-31T08:00:00Z"
+        )
+        let fields = TodosView.rescheduleFields(for: timedTask, targetDay: nextDay, calendar: cal)
+        XCTAssertEqual(fields["isAllDay"] as? Bool, false)
+        let newDue = VitalDate.parseISO(fields["dueAt"] as? String)
+        let newStart = VitalDate.parseISO(fields["startAt"] as? String)
+        XCTAssertNotNil(newDue)
+        XCTAssertNotNil(newStart)
+        if let newDue, let newStart {
+            XCTAssertEqual(cal.component(.hour, from: newDue), 15)
+            XCTAssertEqual(cal.component(.minute, from: newDue), 15)
+            XCTAssertEqual(cal.component(.hour, from: newStart), 14)
+            XCTAssertEqual(cal.component(.minute, from: newStart), 30)
+        }
+    }
 }

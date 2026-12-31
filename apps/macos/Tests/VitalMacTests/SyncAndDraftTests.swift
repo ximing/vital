@@ -213,4 +213,48 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(fired.count, 0)
         XCTAssertEqual(triggered.count, 0)
     }
+
+    func testNotificationEngineHonorsQuietHoursAndServerPrefs() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let overnightPrefs = NotificationPrefs(
+            taskRemind: true,
+            taskDue: true,
+            quietHoursStart: "22:00",
+            quietHoursEnd: "07:00"
+        )
+        let lateNight = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 23, minute: 30))!
+        let earlyMorning = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 6, minute: 15))!
+        let midday = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 12, minute: 0))!
+
+        XCTAssertTrue(NotificationEngine.isInQuietHours(prefs: overnightPrefs, now: lateNight, calendar: cal))
+        XCTAssertTrue(NotificationEngine.isInQuietHours(prefs: overnightPrefs, now: earlyMorning, calendar: cal))
+        XCTAssertFalse(NotificationEngine.isInQuietHours(prefs: overnightPrefs, now: midday, calendar: cal))
+
+        let engine = NotificationEngine()
+        let twoMinutesBeforeMidday = VitalDate.formatISOUTC(midday.addingTimeInterval(-120))
+        let dueTask = VitalTask(
+            id: "task-due-pref", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "到期任务", notes: "", status: .todo, priority: 2, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: twoMinutesBeforeMidday, startAt: nil, reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: twoMinutesBeforeMidday, updatedAt: twoMinutesBeforeMidday
+        )
+        let mutedDuePrefs = NotificationPrefs(taskRemind: true, taskDue: false)
+        let blockedByPref = engine.scanDueTasks([dueTask], now: midday, stickyEnabled: true, systemNotificationsEnabled: false, prefs: mutedDuePrefs)
+        XCTAssertEqual(blockedByPref.count, 0)
+
+        let allowed = engine.scanDueTasks([dueTask], now: midday, stickyEnabled: true, systemNotificationsEnabled: false, prefs: overnightPrefs)
+        XCTAssertEqual(allowed.count, 1)
+    }
+
+    func testOpenInboxItemDeepLinkSwitchesSection() async {
+        let store = VitalStore(persistPreferences: false)
+        store.activeSection = .today
+        await store.openInboxItemDeepLink(itemId: "inb-demo-1")
+        XCTAssertEqual(store.activeSection, .inbox)
+    }
 }
