@@ -242,8 +242,7 @@ struct CommandPaletteView: View {
                         searchTask?.cancel()
                         let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty, store.online else {
-                            store.quickSearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
-                            store.fullSearchHits = []
+                            clearRemoteSearchResultsIfNeeded()
                             return
                         }
                         searchTask = Task {
@@ -301,14 +300,23 @@ struct CommandPaletteView: View {
         .background(Theme.surface)
         .tint(Theme.accent)
         .onAppear {
-            store.quickSearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
-            store.fullSearchHits = []
+            clearRemoteSearchResultsIfNeeded()
             selectedIndex = 0
             DispatchQueue.main.async { queryFocused = true }
         }
         .onDisappear {
             searchTask?.cancel()
+            clearRemoteSearchResultsIfNeeded()
+        }
+    }
+
+    private func clearRemoteSearchResultsIfNeeded() {
+        if !store.quickSearchResults.tasks.isEmpty
+            || !store.quickSearchResults.outcomes.isEmpty
+            || !store.quickSearchResults.inbox.isEmpty {
             store.quickSearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
+        }
+        if !store.fullSearchHits.isEmpty {
             store.fullSearchHits = []
         }
     }

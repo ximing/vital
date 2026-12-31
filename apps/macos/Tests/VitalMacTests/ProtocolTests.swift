@@ -266,4 +266,16 @@ final class ProtocolTests: XCTestCase {
         )
         XCTAssertEqual(VitalDate.startOfWeekYMD(for: jan01, weekStartsOn: 1, timeZone: tz), "2026-12-28")
     }
+
+    @MainActor
+    func testSettingsNotificationTimeValidation() {
+        XCTAssertNil(SettingsView.validateNotificationTimeInputs(quietStart: "", quietEnd: "", allDayNotifyTime: "09:00"))
+        XCTAssertNil(SettingsView.validateNotificationTimeInputs(quietStart: "22:30", quietEnd: "07:30", allDayNotifyTime: "09:00"))
+        XCTAssertNil(SettingsView.validateNotificationTimeInputs(quietStart: "22：30", quietEnd: "7:30", allDayNotifyTime: "9:00"))
+        XCTAssertNotNil(SettingsView.validateNotificationTimeInputs(quietStart: "22:30", quietEnd: "", allDayNotifyTime: "09:00"))
+        XCTAssertNotNil(SettingsView.validateNotificationTimeInputs(quietStart: "", quietEnd: "07:30", allDayNotifyTime: "09:00"))
+        XCTAssertNotNil(SettingsView.validateNotificationTimeInputs(quietStart: "25:00", quietEnd: "07:30", allDayNotifyTime: "09:00"))
+        XCTAssertNotNil(SettingsView.validateNotificationTimeInputs(quietStart: "", quietEnd: "", allDayNotifyTime: ""))
+        XCTAssertNotNil(SettingsView.validateNotificationTimeInputs(quietStart: "", quietEnd: "", allDayNotifyTime: "24:00"))
+    }
 }

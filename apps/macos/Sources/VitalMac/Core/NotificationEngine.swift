@@ -84,9 +84,7 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
     private func crossChannelDedupKey(for alert: StickyAlertItem) -> String? {
         guard let taskId = extractTaskId(from: alert.url) else { return nil }
         let stage: String
-        if alert.id.hasPrefix("local:offset:") || alert.body.contains("还有") || alert.body.contains("提前") {
-            stage = "offset"
-        } else if alert.id.hasPrefix("local:due:") || alert.body.contains("已到期") || alert.body.contains("到期") {
+        if alert.id.hasPrefix("local:due:") || (!alert.id.hasPrefix("local:") && alert.title == "任务到期") {
             stage = "due"
         } else {
             stage = "remind"
@@ -234,7 +232,8 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
                 }
                 let delta = now.timeIntervalSince(anchor)
                 if delta >= 0 && delta <= lookback {
-                    let key = "local:due:\(task.id):\(task.dueAt ?? ""):\(task.isAllDay ? allDayTime : "")"
+                    let keyPrefix = (isExplicitDue && allowRemind) ? "local:remind:due" : "local:due"
+                    let key = "\(keyPrefix):\(task.id):\(task.dueAt ?? ""):\(task.isAllDay ? allDayTime : "")"
                     let bodyText = task.isAllDay ? "今日任务提醒" : "任务已到期"
                     let item = StickyAlertItem(id: key, title: task.title, body: bodyText, url: url)
                     if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled, now: now) {

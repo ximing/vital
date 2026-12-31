@@ -4,13 +4,15 @@ import SwiftUI
 struct ReportsView: View {
     @ObservedObject var store: VitalStore
     @State private var showReviewSidebar: Bool = true
+    @State private var showReviewPopover: Bool = false
     @State private var pendingInsertToken: (nonce: UUID, token: String)?
 
     var body: some View {
         GeometryReader { geo in
             // Require >= 960pt content width before showing the 236pt review pane so the center editor never
             // gets crushed when the outer rail expands at 1040pt.
-            let canShowReviewPane = showReviewSidebar && geo.size.width >= 960
+            let inlineReviewAvailable = geo.size.width >= 960
+            let canShowReviewPane = showReviewSidebar && inlineReviewAvailable
             let editorWidth = geo.size.width - 210 - (canShowReviewPane ? 236 : 0)
             HStack(spacing: 0) {
                 leftListColumn
@@ -24,8 +26,13 @@ struct ReportsView: View {
                         report: report,
                         store: store,
                         compactToolbar: editorWidth < 520,
+                        inlineReviewAvailable: inlineReviewAvailable,
                         showReviewSidebar: $showReviewSidebar,
-                        pendingInsertToken: $pendingInsertToken
+                        showReviewPopover: $showReviewPopover,
+                        pendingInsertToken: $pendingInsertToken,
+                        reviewContent: { review in
+                            reviewSidebar(review)
+                        }
                     )
                     .id(report.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -298,12 +305,15 @@ struct ReportsView: View {
 /// Isolated report editor subview keyed by `.id(report.id)`:
 /// - Typing never re-renders the 50-row report list or review sidebar
 /// - Each report gets a clean `NativeTextEditor` UndoManager so `⌘Z` can never overwrite another report
-private struct ReportEditorPane: View {
+private struct ReportEditorPane<ReviewContent: View>: View {
     let report: VitalReport
     @ObservedObject var store: VitalStore
     var compactToolbar: Bool = false
+    var inlineReviewAvailable: Bool = true
     @Binding var showReviewSidebar: Bool
+    @Binding var showReviewPopover: Bool
     @Binding var pendingInsertToken: (nonce: UUID, token: String)?
+    @ViewBuilder var reviewContent: (ReportReview) -> ReviewContent
 
     @State private var editTitle: String = ""
     @State private var editBody: String = ""
@@ -311,6 +321,7 @@ private struct ReportEditorPane: View {
     @State private var previewMode: Bool = false
     @State private var saving: Bool = false
     @State private var pendingSaveAfterInFlight: Bool = false
+    @State private var pendingSaveSilent: Bool = true
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
@@ -396,14 +407,33 @@ private struct ReportEditorPane: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
 
+                let reviewButtonActive = (inlineReviewAvailable && showReviewSidebar) || (!inlineReviewAvailable && showReviewPopover)
                 Button {
-                    showReviewSidebar.toggle()
+                    if inlineReviewAvailable {
+                        showReviewSidebar.toggle()
+                    } else {
+                        showReviewPopover.toggle()
+                    }
                 } label: {
                     Image(systemName: "sidebar.right")
-                        .foregroundStyle(showReviewSidebar ? Theme.accent : Theme.muted)
+                        .foregroundStyle(reviewButtonActive ? Theme.accent : Theme.muted)
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 .help("切换本期回顾与引用面板")
+                .popover(isPresented: $showReviewPopover, arrowEdge: .bottom) {
+                    if let review = store.selectedReportReview {
+                        reviewContent(review)
+                            .frame(width: 280, height: 420)
+                            .background(Theme.canvas)
+                    } else {
+                        Text("正在加载本期回顾…")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.muted)
+                            .padding(16)
+                            .frame(width: 240)
+                            .background(Theme.canvas)
+                    }
+                }
 
                 Button {
                     Task { await save(silent: false) }
@@ -514,6 +544,11 @@ private struct ReportEditorPane: View {
                 scheduleAutoSave(delayNs: 600_000_000)
             }
         }
+        .onChange(of: inlineReviewAvailable) { _, available in
+            if available && showReviewPopover {
+                showReviewPopover = false
+            }
+        }
         .onChange(of: pendingInsertToken?.nonce) { _, _ in
             guard let req = pendingInsertToken else { return }
             pendingInsertToken = nil
@@ -589,15 +624,26 @@ private struct ReportEditorPane: View {
     private func runFillSummary() {
         Task {
             autoSaveTask?.cancel()
+            let sentVersion = editVersion
             saving = true
             defer { saving = false }
-            if let updated = await store.fillCurrentReport(
+            let (updated, didFill) = await store.fillCurrentReport(
                 report,
                 dirtyTitle: dirty ? editTitle : nil,
                 dirtyBody: dirty ? editBody : nil,
                 baseRevision: baseRevision
-            ) {
+            )
+            if didFill, let updated {
                 loadReport(updated)
+            } else if let preSaved = updated {
+                baseRevision = preSaved.revision
+                if editVersion == sentVersion && store.reportConflictMessage == nil {
+                    dirty = false
+                    recoveredDraft = false
+                    store.clearReportDraft(reportId: report.id)
+                } else if dirty {
+                    store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
+                }
             }
         }
     }
@@ -652,6 +698,7 @@ private struct ReportEditorPane: View {
     private func save(silent: Bool) async {
         if saving {
             pendingSaveAfterInFlight = true
+            pendingSaveSilent = pendingSaveSilent && silent
             return
         }
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -681,16 +728,19 @@ private struct ReportEditorPane: View {
                 store.clearReportDraft(reportId: report.id)
             } else {
                 let runImmediately = pendingSaveAfterInFlight
+                let nextSilent = pendingSaveSilent
                 pendingSaveAfterInFlight = false
+                pendingSaveSilent = true
                 store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
                 if runImmediately && store.reportConflictMessage == nil {
-                    await save(silent: true)
+                    await save(silent: nextSilent)
                 } else {
                     scheduleAutoSave(delayNs: 1_000_000_000)
                 }
             }
         } else {
             pendingSaveAfterInFlight = false
+            pendingSaveSilent = true
         }
     }
 }

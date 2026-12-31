@@ -30,7 +30,7 @@ final class StickyAlertController: NSObject {
     let state = StickyAlertState()
     private var panel: VitalFloatingAlertPanel?
     private var attentionRequestId: Int?
-    private var snoozeTasks: [String: Task<Void, Never>] = [:]
+    private var snoozeTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private let onOpenURL: (String) -> Void
     private let onCompleteTask: ((String) -> Void)?
     private let shouldStillPresent: ((StickyAlertItem) async -> Bool)?
@@ -47,7 +47,7 @@ final class StickyAlertController: NSObject {
     }
 
     func enqueue(_ item: StickyAlertItem) {
-        snoozeTasks.removeValue(forKey: item.id)?.cancel()
+        snoozeTasks.removeValue(forKey: item.id)?.task.cancel()
         state.push(item)
         presentPanel()
         if let prev = attentionRequestId {
@@ -59,22 +59,32 @@ final class StickyAlertController: NSObject {
     func snooze(_ item: StickyAlertItem, minutes: Int = 10) {
         state.dismiss(id: item.id)
         closeIfEmpty()
-        snoozeTasks.removeValue(forKey: item.id)?.cancel()
-        snoozeTasks[item.id] = Task { [weak self] in
+        snoozeTasks.removeValue(forKey: item.id)?.task.cancel()
+        let token = UUID()
+        let task = Task { [weak self] in
+            defer {
+                if let self, self.snoozeTasks[item.id]?.token == token {
+                    self.snoozeTasks.removeValue(forKey: item.id)
+                }
+            }
             try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
             guard !Task.isCancelled, let self else { return }
-            self.snoozeTasks.removeValue(forKey: item.id)
             if let check = self.shouldStillPresent {
                 let stillValid = await check(item)
                 guard !Task.isCancelled, stillValid else { return }
             }
+            guard !Task.isCancelled else { return }
+            if self.snoozeTasks[item.id]?.token == token {
+                self.snoozeTasks.removeValue(forKey: item.id)
+            }
             self.enqueue(item)
         }
+        snoozeTasks[item.id] = (token, task)
     }
 
     /// Immediately cancels all pending snoozes, clears visible alerts, and dismisses the panel (called on sign-out / 401).
     func clearAll() {
-        snoozeTasks.values.forEach { $0.cancel() }
+        snoozeTasks.values.forEach { $0.task.cancel() }
         snoozeTasks.removeAll()
         state.clearAll()
         closeIfEmpty()
@@ -111,7 +121,7 @@ final class StickyAlertController: NSObject {
             let hosting = NSHostingView(rootView: StickyAlertBodyView(
                 state: state,
                 onOpen: { [weak self] item in
-                    self?.snoozeTasks.removeValue(forKey: item.id)?.cancel()
+                    self?.snoozeTasks.removeValue(forKey: item.id)?.task.cancel()
                     self?.state.dismiss(id: item.id)
                     self?.closeIfEmpty()
                     self?.onOpenURL(item.url)
@@ -120,13 +130,13 @@ final class StickyAlertController: NSObject {
                     self?.snooze(item, minutes: 10)
                 },
                 onCompleteTask: { [weak self] item, taskId in
-                    self?.snoozeTasks.removeValue(forKey: item.id)?.cancel()
+                    self?.snoozeTasks.removeValue(forKey: item.id)?.task.cancel()
                     self?.state.dismiss(id: item.id)
                     self?.closeIfEmpty()
                     self?.onCompleteTask?(taskId)
                 },
                 onDismiss: { [weak self] id in
-                    self?.snoozeTasks.removeValue(forKey: id)?.cancel()
+                    self?.snoozeTasks.removeValue(forKey: id)?.task.cancel()
                     self?.state.dismiss(id: id)
                     self?.closeIfEmpty()
                 },

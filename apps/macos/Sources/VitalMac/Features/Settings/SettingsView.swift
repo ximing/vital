@@ -26,16 +26,28 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                accountSection
-                appearanceAndGeneralSection
-                notificationsSection
-                calendarSection
-                updateSection
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    accountSection
+                    appearanceAndGeneralSection
+                    notificationsSection
+                    calendarSection
+                    updateSection
+                }
+                .padding(20)
             }
-            .padding(20)
+
+            if let toast = store.toast {
+                ToastBannerView(toast: toast) {
+                    store.toast = nil
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.easeOut(duration: 0.18), value: store.toast)
         .frame(width: 560, height: 680)
         .background(Theme.canvas)
         .tint(Theme.accent)
@@ -287,6 +299,16 @@ struct SettingsView: View {
                     .frame(width: 92)
                 }
 
+                if let validationError = quietTimeValidationError {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 11))
+                        Text(validationError)
+                            .font(.system(size: 11.5))
+                    }
+                    .foregroundStyle(Theme.danger)
+                }
+
                 Text("提示：免打扰起止相同或均留空表示关闭；支持跨午夜时段（如 22:30 – 07:30）。")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.tertiary)
@@ -298,6 +320,8 @@ struct SettingsView: View {
                         saveServerNotificationPrefs()
                     }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .disabled(quietTimeValidationError != nil)
+                    .opacity(quietTimeValidationError == nil ? 1.0 : 0.45)
                 }
                 Spacer()
                 Button("发送一条测试强提醒") {
@@ -312,6 +336,35 @@ struct SettingsView: View {
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
             }
         }
+    }
+
+    @MainActor
+    static func validateNotificationTimeInputs(
+        quietStart: String,
+        quietEnd: String,
+        allDayNotifyTime: String
+    ) -> String? {
+        let qs = quietStart.trimmingCharacters(in: .whitespacesAndNewlines)
+        let qe = quietEnd.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ad = allDayNotifyTime.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !(qs.isEmpty && qe.isEmpty) {
+            if VitalStore.normalizedHHMM(qs) == nil || VitalStore.normalizedHHMM(qe) == nil {
+                return "免打扰时段需成对填写有效 HH:mm（或均留空关闭）"
+            }
+        }
+        if VitalStore.normalizedHHMM(ad) == nil {
+            return "全天提醒时间请使用 HH:mm 格式（如 09:00）"
+        }
+        return nil
+    }
+
+    private var quietTimeValidationError: String? {
+        Self.validateNotificationTimeInputs(
+            quietStart: quietStartInput,
+            quietEnd: quietEndInput,
+            allDayNotifyTime: allDayNotifyTimeInput
+        )
     }
 
     private func saveServerNotificationPrefs() {

@@ -36,6 +36,10 @@ struct ScheduleView: View {
             timelineGrid
         }
         .background(Theme.canvas)
+        .onDisappear {
+            draggingBlockId = nil
+            dragDeltaMinutes = 0
+        }
         .sheet(item: $draftSheetContext) { ctx in
             NewScheduleEventSheet(store: store, initialStart: ctx.start, initialAllDay: ctx.allDay)
         }
@@ -154,19 +158,20 @@ struct ScheduleView: View {
                         .font(.system(size: 12, weight: isToday ? .bold : .medium))
                         .foregroundStyle(isToday ? Theme.accent : Theme.muted)
                     ForEach(allDayItems.prefix(3)) { item in
+                        let isClosed = (item.status == .done || item.status == .canceled)
                         Button {
                             openInstanceInTodos(item)
                         } label: {
                             Text(item.title)
                                 .font(.system(size: 11.5, weight: .medium))
-                                .strikethrough(item.status == .done)
-                                .foregroundStyle(item.status == .done ? Theme.muted : Theme.ink)
+                                .strikethrough(isClosed)
+                                .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
                                 .lineLimit(1)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2.5)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
-                                    (item.calendarKey != nil ? Theme.warningSoft : Theme.selected).opacity(item.status == .done ? 0.55 : 1),
+                                    (item.calendarKey != nil ? Theme.warningSoft : Theme.selected).opacity(isClosed ? 0.55 : 1),
                                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 )
                         }
@@ -190,6 +195,7 @@ struct ScheduleView: View {
                                     .font(.system(size: 12.5, weight: .bold))
                                     .foregroundStyle(Theme.ink)
                                 ForEach(allDayItems) { item in
+                                    let isClosed = (item.status == .done || item.status == .canceled)
                                     Button {
                                         expandedAllDayKey = nil
                                         openInstanceInTodos(item)
@@ -200,8 +206,8 @@ struct ScheduleView: View {
                                                 .frame(width: 6, height: 6)
                                             Text(item.title)
                                                 .font(.system(size: 12.5))
-                                                .strikethrough(item.status == .done)
-                                                .foregroundStyle(item.status == .done ? Theme.muted : Theme.ink)
+                                                .strikethrough(isClosed)
+                                                .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
                                                 .lineLimit(2)
                                             Spacer()
                                         }
@@ -271,6 +277,10 @@ struct ScheduleView: View {
                 let targetHour = max(7, min(18, currentHour - 2))
                 proxy.scrollTo("hour-\(targetHour)", anchor: .top)
             }
+            .onDisappear {
+                draggingBlockId = nil
+                dragDeltaMinutes = 0
+            }
         }
     }
 
@@ -317,6 +327,8 @@ struct ScheduleView: View {
                     let isCalendarMirror = (block.instance.calendarKey != nil)
                     let isHabitBlock = (block.instance.habitId != nil)
                     let isDone = (block.instance.status == .done)
+                    let isCanceled = (block.instance.status == .canceled)
+                    let isClosed = isDone || isCanceled
                     let displayStart = isDraggingThis ? block.start.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.start
                     let displayEnd = isDraggingThis ? block.end.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.end
 
@@ -329,11 +341,15 @@ struct ScheduleView: View {
                                     Image(systemName: "checkmark.circle.fill")
                                         .font(.system(size: 10))
                                         .foregroundStyle(Theme.accent)
+                                } else if isCanceled {
+                                    Image(systemName: "xmark.circle")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Theme.tertiary)
                                 }
                                 Text(block.instance.title)
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .strikethrough(isDone)
-                                    .foregroundStyle(isDone ? Theme.muted : Theme.ink)
+                                    .strikethrough(isClosed)
+                                    .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
                                     .lineLimit(h < 36 ? 1 : 2)
                             }
                             if h >= 36 || isDraggingThis {
@@ -347,7 +363,7 @@ struct ScheduleView: View {
                         .padding(.vertical, 4)
                         .frame(width: blockWidth, height: max(22, h - 2), alignment: .topLeading)
                         .background(
-                            (isCalendarMirror ? Theme.warningSoft : Theme.selected).opacity(isDone ? 0.55 : (isDraggingThis ? 0.92 : 1)),
+                            (isCalendarMirror ? Theme.warningSoft : Theme.selected).opacity(isClosed ? 0.55 : (isDraggingThis ? 0.92 : 1)),
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                         )
                         .overlay(
@@ -369,12 +385,15 @@ struct ScheduleView: View {
                             .onChanged { val in
                                 // Never drag read-only system calendar mirrors or habit blocks (habits belong to a fixed date key).
                                 guard !isCalendarMirror && !isHabitBlock else { return }
-                                draggingBlockId = block.id
                                 let rawMins = Double(val.translation.height / hourHeight) * 60.0
                                 let snapped = Int((rawMins / 15.0).rounded()) * 15
                                 let minDelta = -Int(floor(topMinutes / 15.0)) * 15
                                 let maxDelta = Int(floor((24.0 * 60.0 - topMinutes - 15.0) / 15.0)) * 15
-                                dragDeltaMinutes = max(minDelta, min(maxDelta, snapped))
+                                let clamped = max(minDelta, min(maxDelta, snapped))
+                                if clamped != dragDeltaMinutes || draggingBlockId != block.id {
+                                    draggingBlockId = block.id
+                                    dragDeltaMinutes = clamped
+                                }
                             }
                             .onEnded { _ in
                                 guard draggingBlockId == block.id else { return }
@@ -391,7 +410,7 @@ struct ScheduleView: View {
                             openInstanceInTodos(block.instance)
                         }
                         if !isCalendarMirror {
-                            Button(isDone ? "标记为未完成" : "标记为完成") {
+                            Button(isDone ? "标记为未完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
                                 toggleInstanceCompletion(block.instance)
                             }
                             Divider()
@@ -578,15 +597,22 @@ private struct NewScheduleEventSheet: View {
         Task {
             defer { saving = false }
             let finalEnd = max(eventEnd, eventStart.addingTimeInterval(900))
-            _ = await store.createTaskQuick(
+            let res = await store.createTaskQuickWithResult(
                 title: t,
                 dueYmd: eventAllDay ? VitalDate.ymd(eventStart) : nil,
                 dueAt: eventAllDay ? nil : finalEnd,
                 startAt: eventAllDay ? nil : eventStart,
                 isAllDay: eventAllDay
             )
-            await store.refreshSchedule()
-            dismiss()
+            switch res {
+            case .created:
+                await store.refreshSchedule()
+                dismiss()
+            case .queuedOffline:
+                dismiss()
+            case .failed:
+                break
+            }
         }
     }
 }

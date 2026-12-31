@@ -46,6 +46,7 @@ final class SyncSocketClient {
     nonisolated(unsafe) private var receiveTask: Task<Void, Never>?
     nonisolated(unsafe) private var handshakeTask: Task<Void, Never>?
     nonisolated(unsafe) private var pingTask: Task<Void, Never>?
+    nonisolated(unsafe) private var probeTask: Task<Void, Never>?
     private var attempt = 0
     private var stopped = true
     private var sleeping = false
@@ -59,6 +60,7 @@ final class SyncSocketClient {
         receiveTask?.cancel()
         handshakeTask?.cancel()
         pingTask?.cancel()
+        probeTask?.cancel()
         task?.cancel(with: .goingAway, reason: nil)
         session?.invalidateAndCancel()
     }
@@ -102,15 +104,31 @@ final class SyncSocketClient {
         reconnectIfNeeded(force: true)
     }
 
-    func setOnline(_ isOnline: Bool) {
+    func setOnline(_ isOnline: Bool, autoReconnect: Bool = true) {
         online = isOnline
         guard !stopped else { return }
         if !isOnline {
             reconnectTask?.cancel()
             reconnectTask = nil
             teardownSocketOnly()
-        } else if !sleeping {
+        } else if autoReconnect && !sleeping {
             reconnectIfNeeded(force: false)
+        }
+    }
+
+    /// Immediately probes the active WebSocket with a short 5s ping timeout (e.g. after network interface churn)
+    /// so dead half-open sockets reconnect promptly instead of waiting up to 45s for the periodic keepalive.
+    func probeConnectionNow() {
+        guard !stopped, !sleeping, online, state == .connected, let ws = self.task else { return }
+        probeTask?.cancel()
+        probeTask = Task { [weak self] in
+            guard let self else { return }
+            let alive = await self.sendPingWithTimeout(ws: ws, timeoutSeconds: 5)
+            guard !Task.isCancelled, self.task === ws else { return }
+            self.probeTask = nil
+            if !alive {
+                self.handleDisconnect(ws: ws, closeCode: nil)
+            }
         }
     }
 
@@ -142,6 +160,8 @@ final class SyncSocketClient {
         handshakeTask = nil
         pingTask?.cancel()
         pingTask = nil
+        probeTask?.cancel()
+        probeTask = nil
         delegateProxy = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil

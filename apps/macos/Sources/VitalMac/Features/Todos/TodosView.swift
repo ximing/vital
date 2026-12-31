@@ -529,9 +529,9 @@ struct TodosView: View {
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 Task { await store.toggleTaskCompletion(task) }
             } label: {
-                Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
+                Image(systemName: task.status == .done ? "checkmark.circle.fill" : (task.status == .canceled ? "xmark.circle" : "circle"))
                     .font(.system(size: 16))
-                    .foregroundStyle(task.status == .done ? Theme.accent : Theme.priorityColor(task.priority))
+                    .foregroundStyle(task.status == .done ? Theme.accent : (task.status == .canceled ? Theme.tertiary : Theme.priorityColor(task.priority)))
                     .padding(.top, 1)
             }
             .buttonStyle(.plain)
@@ -550,8 +550,8 @@ struct TodosView: View {
                     }
                     Text(task.title)
                         .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                        .strikethrough(task.status == .done)
-                        .foregroundStyle(task.status == .done ? Theme.muted : Theme.ink)
+                        .strikethrough(task.status == .done || task.status == .canceled)
+                        .foregroundStyle((task.status == .done || task.status == .canceled) ? Theme.muted : Theme.ink)
                         .lineLimit(2)
                     if hasDraft {
                         Text("草稿")
@@ -567,7 +567,7 @@ struct TodosView: View {
                     if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
                         Text(due.text)
                             .font(.system(size: 11.5).monospacedDigit())
-                            .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
+                            .foregroundStyle(due.overdue && task.status != .done && task.status != .canceled ? Theme.danger : Theme.muted)
                     }
                     if let mins = task.estimateMinutes, mins > 0 {
                         Text("\(mins)m")
@@ -594,37 +594,36 @@ struct TodosView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             NSApp.keyWindow?.makeFirstResponder(nil)
-            store.selectedTaskId = task.id
-            store.taskConflictMessage = nil
+            store.selectTask(task.id)
         }
         .contextMenu {
-            Button(task.status == .done ? "标记为未完成" : "标记为完成") {
+            Button(task.status == .done ? "标记为未完成" : (task.status == .canceled ? "重新打开为待办" : "标记为完成")) {
                 Task { await store.toggleTaskCompletion(task) }
             }
             if task.parentId == nil {
                 Button(task.pinned ? "取消置顶" : "置顶任务") {
-                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned]) }
+                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned], clearDraft: false) }
                 }
             }
             Menu("改期") {
                 Button("今天") {
                     let fields = Self.rescheduleFields(for: task, targetDay: Date())
-                    Task { _ = await store.updateTask(task, fields: fields) }
+                    Task { _ = await store.updateTask(task, fields: fields, clearDraft: false) }
                 }
                 Button("明天") {
                     let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
                     let fields = Self.rescheduleFields(for: task, targetDay: tmr)
-                    Task { _ = await store.updateTask(task, fields: fields) }
+                    Task { _ = await store.updateTask(task, fields: fields, clearDraft: false) }
                 }
                 Button("清除日期") {
                     let clearFields = Self.clearDueFields(for: task)
-                    Task { _ = await store.updateTask(task, fields: clearFields) }
+                    Task { _ = await store.updateTask(task, fields: clearFields, clearDraft: false) }
                 }
             }
             Menu("优先级") {
                 ForEach([0, 1, 2, 3], id: \.self) { p in
                     Button(Theme.priorityLabel(p)) {
-                        Task { _ = await store.updateTask(task, fields: ["priority": p]) }
+                        Task { _ = await store.updateTask(task, fields: ["priority": p], clearDraft: false) }
                     }
                 }
             }
@@ -718,6 +717,8 @@ private struct TaskDetailEditor: View {
     @State private var baseUpdatedAt: String = ""
     @State private var saving: Bool = false
     @State private var pendingSaveAfterInFlight: Bool = false
+    @State private var pendingSaveEnforceVersion: Bool = true
+    @State private var pendingSaveSilent: Bool = true
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
@@ -726,6 +727,10 @@ private struct TaskDetailEditor: View {
     @State private var newSubtaskTitle: String = ""
     @State private var showNewTagInput: Bool = false
     @State private var newTagName: String = ""
+
+    private var currentServerTask: VitalTask {
+        store.tasks.first(where: { $0.id == task.id }) ?? task
+    }
 
     private var subtasks: [VitalTask] {
         store.tasks.filter { $0.parentId == task.id }
@@ -781,7 +786,10 @@ private struct TaskDetailEditor: View {
                 Button {
                     Task { await toggleCompletionFromEditor() }
                 } label: {
-                    Label(task.status == .done ? "已完成" : "完成任务", systemImage: task.status == .done ? "checkmark.circle.fill" : "circle")
+                    Label(
+                        task.status == .done ? "已完成" : (task.status == .canceled ? "重新打开" : "完成任务"),
+                        systemImage: task.status == .done ? "checkmark.circle.fill" : (task.status == .canceled ? "arrow.uturn.backward.circle" : "circle")
+                    )
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 .disabled(saving)
@@ -1175,7 +1183,12 @@ private struct TaskDetailEditor: View {
                                 .foregroundStyle(Theme.muted)
                             Spacer()
                             Button("查看所属父任务") {
-                                Task { await store.openTaskDeepLink(listId: task.listId, taskId: parentId) }
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                if store.tasks.contains(where: { $0.id == parentId }) {
+                                    store.selectTask(parentId)
+                                } else {
+                                    Task { await store.openTaskDeepLink(listId: task.listId, taskId: parentId) }
+                                }
                             }
                             .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                         }
@@ -1192,20 +1205,19 @@ private struct TaskDetailEditor: View {
                                     Button {
                                         Task { await store.toggleTaskCompletion(sub) }
                                     } label: {
-                                        Image(systemName: sub.status == .done ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(sub.status == .done ? Theme.accent : Theme.muted)
+                                        Image(systemName: sub.status == .done ? "checkmark.circle.fill" : (sub.status == .canceled ? "xmark.circle" : "circle"))
+                                            .foregroundStyle(sub.status == .done ? Theme.accent : (sub.status == .canceled ? Theme.tertiary : Theme.muted))
                                     }
                                     .buttonStyle(.plain)
                                     Button {
                                         NSApp.keyWindow?.makeFirstResponder(nil)
-                                        store.selectedTaskId = sub.id
-                                        store.taskConflictMessage = nil
+                                        store.selectTask(sub.id)
                                     } label: {
                                         HStack(spacing: 6) {
                                             Text(sub.title)
                                                 .font(.system(size: 13))
-                                                .strikethrough(sub.status == .done)
-                                                .foregroundStyle(sub.status == .done ? Theme.muted : Theme.ink)
+                                                .strikethrough(sub.status == .done || sub.status == .canceled)
+                                                .foregroundStyle((sub.status == .done || sub.status == .canceled) ? Theme.muted : Theme.ink)
                                                 .lineLimit(1)
                                             Spacer()
                                             Image(systemName: "chevron.right")
@@ -1273,11 +1285,12 @@ private struct TaskDetailEditor: View {
     }
 
     private func currentDraftSnapshot() -> TaskDraft {
-        TaskDraft(
-            taskId: task.id,
+        let baseline = currentServerTask
+        return TaskDraft(
+            taskId: baseline.id,
             title: title,
             notes: notes,
-            baseUpdatedAt: baseUpdatedAt.isEmpty ? task.updatedAt : baseUpdatedAt,
+            baseUpdatedAt: baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt,
             savedAt: Date(),
             status: status,
             priority: priority,
@@ -1405,34 +1418,36 @@ private struct TaskDetailEditor: View {
         }
     }
 
-    /// Computes ONLY the fields that actually differ from `task` so concurrent edits on unrelated fields stay clean.
+    /// Computes ONLY the fields that actually differ from `currentServerTask` so concurrent edits on unrelated fields
+    /// and sequential self-saves never diff against a stale SwiftUI value snapshot.
     private func buildDiffFields() -> [String: Any] {
+        let baseline = currentServerTask
         var fields: [String: Any] = [:]
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanTitle.isEmpty && cleanTitle != task.title { fields["title"] = cleanTitle }
-        if notes != task.notes { fields["notes"] = notes }
-        if task.status != .done && status != task.status { fields["status"] = status.rawValue }
-        if priority != task.priority { fields["priority"] = priority }
-        if task.parentId == nil && pinned != task.pinned { fields["pinned"] = pinned }
-        let effectiveDelegable = (task.status == .done || task.status == .canceled || status == .canceled) ? false : delegable
+        if !cleanTitle.isEmpty && cleanTitle != baseline.title { fields["title"] = cleanTitle }
+        if notes != baseline.notes { fields["notes"] = notes }
+        if baseline.status != .done && status != baseline.status { fields["status"] = status.rawValue }
+        if priority != baseline.priority { fields["priority"] = priority }
+        if baseline.parentId == nil && pinned != baseline.pinned { fields["pinned"] = pinned }
+        let effectiveDelegable = (baseline.status == .done || baseline.status == .canceled || status == .canceled) ? false : delegable
         let effectiveMilestone = outcomeId.isEmpty ? false : isMilestone
         let effectiveReminder = hasDueDate ? reminderMode : "none"
         let effectiveRecurrence = hasDueDate ? recurrenceKind : ""
 
-        if effectiveDelegable != (task.delegable ?? false) { fields["delegable"] = effectiveDelegable }
-        if effectiveMilestone != (task.isMilestone ?? false) { fields["isMilestone"] = effectiveMilestone }
-        let origEst = task.estimateMinutes ?? 0
+        if effectiveDelegable != (baseline.delegable ?? false) { fields["delegable"] = effectiveDelegable }
+        if effectiveMilestone != (baseline.isMilestone ?? false) { fields["isMilestone"] = effectiveMilestone }
+        let origEst = baseline.estimateMinutes ?? 0
         if estimateMinutes != origEst { fields["estimateMinutes"] = estimateMinutes > 0 ? estimateMinutes : NSNull() }
-        if task.parentId == nil && !listId.isEmpty && !listId.hasPrefix("smart:") && listId != task.listId { fields["listId"] = listId }
-        if outcomeId != (task.outcomeId ?? "") { fields["outcomeId"] = outcomeId.isEmpty ? NSNull() : outcomeId }
-        if Set(task.tagIds) != selectedTagIds { fields["tagIds"] = Array(selectedTagIds) }
+        if baseline.parentId == nil && !listId.isEmpty && !listId.hasPrefix("smart:") && listId != baseline.listId { fields["listId"] = listId }
+        if outcomeId != (baseline.outcomeId ?? "") { fields["outcomeId"] = outcomeId.isEmpty ? NSNull() : outcomeId }
+        if Set(baseline.tagIds) != selectedTagIds { fields["tagIds"] = Array(selectedTagIds) }
 
-        let origHasDue = (task.dueAt != nil)
-        let origDueDate = VitalDate.parseISO(task.dueAt)
+        let origHasDue = (baseline.dueAt != nil)
+        let origDueDate = VitalDate.parseISO(baseline.dueAt)
         let dueChanged: Bool = {
             if hasDueDate != origHasDue { return true }
             if !hasDueDate { return false }
-            if isAllDay != task.isAllDay { return true }
+            if isAllDay != baseline.isAllDay { return true }
             guard let origDueDate else { return true }
             if isAllDay {
                 return VitalDate.ymd(dueDate, timeZone: store.userTimeZone) != VitalDate.ymd(origDueDate, timeZone: store.userTimeZone)
@@ -1440,13 +1455,13 @@ private struct TaskDetailEditor: View {
             return !VitalDate.sameMinute(dueDate, origDueDate)
         }()
 
-        let origRecurrenceToken = task.recurrenceKind ?? (task.recurrence != nil ? Self.customRecurrenceSentinel : "")
+        let origRecurrenceToken = baseline.recurrenceKind ?? (baseline.recurrence != nil ? Self.customRecurrenceSentinel : "")
         if hasDueDate && effectiveRecurrence != origRecurrenceToken {
             if effectiveRecurrence.isEmpty {
                 // Server forbids sending both `recurrence` and `recurrenceKind`; clear whichever is currently set.
-                if task.recurrenceKind != nil {
+                if baseline.recurrenceKind != nil {
                     fields["recurrenceKind"] = NSNull()
-                } else if task.recurrence != nil {
+                } else if baseline.recurrence != nil {
                     fields["recurrence"] = NSNull()
                 }
             } else if effectiveRecurrence != Self.customRecurrenceSentinel {
@@ -1454,9 +1469,9 @@ private struct TaskDetailEditor: View {
             }
         }
 
-        let origReminder = task.reminderMode ?? "none"
-        let origOffset = task.reminderOffsetMinutes ?? 15
-        let origCustomAt = VitalDate.parseISO(task.reminderAt)
+        let origReminder = baseline.reminderMode ?? "none"
+        let origOffset = baseline.reminderOffsetMinutes ?? 15
+        let origCustomAt = VitalDate.parseISO(baseline.reminderAt)
         let customReminderChanged: Bool = {
             guard effectiveReminder == "custom" else { return false }
             guard let origCustomAt else { return true }
@@ -1481,7 +1496,7 @@ private struct TaskDetailEditor: View {
         }
 
         // Independent `isAllDay` check so start-only tasks (`hasStartDate && !hasDueDate`) can toggle all-day cleanly!
-        let allDayChanged = (hasDueDate || hasStartDate) && (isAllDay != task.isAllDay)
+        let allDayChanged = (hasDueDate || hasStartDate) && (isAllDay != baseline.isAllDay)
         if allDayChanged {
             fields["isAllDay"] = isAllDay
         }
@@ -1495,14 +1510,14 @@ private struct TaskDetailEditor: View {
                     fields["dueAt"] = VitalDate.formatISO(dueDate)
                 }
             } else {
-                for (k, v) in TodosView.clearDueFields(for: task) {
+                for (k, v) in TodosView.clearDueFields(for: baseline) {
                     fields[k] = v
                 }
             }
         }
 
-        let origHasStart = (task.startAt != nil)
-        let origStartDate = VitalDate.parseISO(task.startAt)
+        let origHasStart = (baseline.startAt != nil)
+        let origStartDate = VitalDate.parseISO(baseline.startAt)
         let startChanged: Bool = {
             if hasStartDate != origHasStart { return true }
             if !hasStartDate { return false }
@@ -1545,11 +1560,11 @@ private struct TaskDetailEditor: View {
         autoSaveTask?.cancel()
         if dirty {
             await saveChanges(enforceVersion: true, silent: true)
-            guard store.taskConflictMessage == nil else { return }
+            guard !dirty, store.taskConflictMessage == nil else { return }
         }
         saving = true
         defer { saving = false }
-        let target = store.tasks.first(where: { $0.id == task.id }) ?? task
+        let target = currentServerTask
         await store.toggleTaskCompletion(target)
         // Reload entire server state (including rolled-forward `dueDate`/`startDate` on recurring tasks!).
         if let fresh = store.tasks.first(where: { $0.id == task.id }) {
@@ -1559,7 +1574,14 @@ private struct TaskDetailEditor: View {
 
     private func saveChanges(enforceVersion: Bool, silent: Bool) async {
         if saving {
-            pendingSaveAfterInFlight = true
+            if pendingSaveAfterInFlight {
+                pendingSaveEnforceVersion = pendingSaveEnforceVersion && enforceVersion
+                pendingSaveSilent = pendingSaveSilent && silent
+            } else {
+                pendingSaveAfterInFlight = true
+                pendingSaveEnforceVersion = enforceVersion
+                pendingSaveSilent = silent
+            }
             return
         }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1568,20 +1590,25 @@ private struct TaskDetailEditor: View {
             return
         }
         autoSaveTask?.cancel()
+        let baseline = currentServerTask
         let fields = buildDiffFields()
         guard !fields.isEmpty else {
+            let wasDirty = dirty
             dirty = false
             recoveredDraft = false
-            store.clearTaskDraft(taskId: task.id)
+            store.clearTaskDraft(taskId: baseline.id)
+            if wasDirty && !silent {
+                store.showToast("任务已保存")
+            }
             return
         }
         let sentVersion = editVersion
         saving = true
         let updated = await store.updateTask(
-            task,
+            baseline,
             fields: fields,
             enforceVersion: enforceVersion,
-            expectedUpdatedAt: baseUpdatedAt.isEmpty ? task.updatedAt : baseUpdatedAt,
+            expectedUpdatedAt: baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt,
             silentToast: silent,
             clearDraft: false,
             keepSelectedInPlace: silent
@@ -1594,20 +1621,31 @@ private struct TaskDetailEditor: View {
                 // Do NOT call `loadFrom` on self-save — avoids flipping `isHydrating` and swallowing rapid typing.
                 dirty = false
                 recoveredDraft = false
-                store.clearTaskDraft(taskId: task.id)
+                store.clearTaskDraft(taskId: baseline.id)
             } else {
-                // Newer edits arrived while PATCH was in flight — preserve them & flush promptly!
+                // Newer edits or an explicit follow-up save arrived while PATCH was in flight — preserve them & flush promptly!
                 let runImmediately = pendingSaveAfterInFlight
+                let nextEnforceVersion = pendingSaveEnforceVersion
+                let nextSilent = pendingSaveSilent
                 pendingSaveAfterInFlight = false
+                pendingSaveEnforceVersion = true
+                pendingSaveSilent = true
                 store.saveTaskDraft(currentDraftSnapshot(), immediate: false)
-                if runImmediately && store.taskConflictMessage == nil {
-                    await saveChanges(enforceVersion: true, silent: true)
+                if runImmediately && (store.taskConflictMessage == nil || !nextEnforceVersion) {
+                    await saveChanges(enforceVersion: nextEnforceVersion, silent: nextSilent)
                 } else {
                     scheduleAutoSave(delayNs: 900_000_000)
                 }
             }
         } else {
+            let runForceOverride = pendingSaveAfterInFlight && !pendingSaveEnforceVersion
+            let nextSilent = pendingSaveSilent
             pendingSaveAfterInFlight = false
+            pendingSaveEnforceVersion = true
+            pendingSaveSilent = true
+            if runForceOverride {
+                await saveChanges(enforceVersion: false, silent: nextSilent)
+            }
         }
     }
 }

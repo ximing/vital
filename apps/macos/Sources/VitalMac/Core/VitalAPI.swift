@@ -619,6 +619,10 @@ final class VitalAPI: @unchecked Sendable {
         try? await requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
     }
 
+    func discardUpload(id: String) async {
+        try? await requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+    }
+
     func uploadFile(data: Data, mime: String, filename: String) async throws -> UploadCompleteResponse {
         guard !data.isEmpty else {
             throw VitalError.server(status: 400, code: nil, message: "附件内容为空")

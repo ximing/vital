@@ -3,6 +3,225 @@ import CryptoKit
 import ImageIO
 import SwiftUI
 
+/// Non-isolated streaming image downloader & decoder running completely off `@MainActor`.
+/// Enforces a hard 16 MB limit in both `didReceive response:` and chunked `didReceive data:`,
+/// cancels immediately on Swift `Task` cancellation, and decodes to `CGImage` on a background executor.
+private final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let shared = BoundedImageDownloader()
+    static let maxBytes = 16 * 1024 * 1024
+
+    private final class ActiveDownload {
+        let maxBytes: Int
+        var data = Data()
+        var continuation: CheckedContinuation<Data?, Never>?
+        var finished = false
+
+        init(maxBytes: Int, continuation: CheckedContinuation<Data?, Never>) {
+            self.maxBytes = maxBytes
+            self.continuation = continuation
+        }
+    }
+
+    private final class CancellationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var task: URLSessionDataTask?
+
+        func attach(_ task: URLSessionDataTask) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if cancelled { return false }
+            self.task = task
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = task
+            task = nil
+            lock.unlock()
+            current?.cancel()
+        }
+    }
+
+    private let lock = NSLock()
+    private var downloads: [Int: ActiveDownload] = [:]
+    private var _session: URLSession?
+    private let delegateQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "plus.aimo.vital.mac.image-downloader"
+        q.qualityOfService = .utility
+        q.maxConcurrentOperationCount = 2
+        return q
+    }()
+
+    private func getSession() -> URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = _session { return existing }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        let created = URLSession(configuration: cfg, delegate: self, delegateQueue: delegateQueue)
+        _session = created
+        return created
+    }
+
+    func fetchAndDecodeCGImage(url: URL, maxBytes: Int = BoundedImageDownloader.maxBytes) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        guard let data = await downloadData(url: url, maxBytes: maxBytes),
+              !Task.isCancelled,
+              !data.isEmpty else {
+            return nil
+        }
+        return decodeCGImage(from: data)
+    }
+
+    private func decodeCGImage(from data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1600,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
+    }
+
+    private func downloadData(url: URL, maxBytes: Int) async -> Data? {
+        if Task.isCancelled { return nil }
+        let cancelBox = CancellationBox()
+        let session = getSession()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let task = session.dataTask(with: URLRequest(url: url))
+                let taskId = task.taskIdentifier
+                let entry = ActiveDownload(maxBytes: maxBytes, continuation: continuation)
+
+                lock.lock()
+                downloads[taskId] = entry
+                lock.unlock()
+
+                if !cancelBox.attach(task) {
+                    finishDownload(taskId: taskId, result: nil)
+                    task.cancel()
+                    return
+                }
+                task.resume()
+            }
+        } onCancel: {
+            cancelBox.cancel()
+        }
+    }
+
+    private func finishDownload(taskId: Int, result: Data?) {
+        let continuation: CheckedContinuation<Data?, Never>?
+        lock.lock()
+        if let entry = downloads.removeValue(forKey: taskId), !entry.finished {
+            entry.finished = true
+            continuation = entry.continuation
+            entry.continuation = nil
+        } else {
+            continuation = nil
+        }
+        lock.unlock()
+        continuation?.resume(returning: result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url,
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"),
+           !(url.host ?? "").isEmpty {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let taskId = dataTask.taskIdentifier
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            completionHandler(.cancel)
+            finishDownload(taskId: taskId, result: nil)
+            return
+        }
+        var shouldCancel = false
+        lock.lock()
+        if let entry = downloads[taskId], !entry.finished {
+            if http.expectedContentLength > Int64(entry.maxBytes) {
+                shouldCancel = true
+            } else if http.expectedContentLength > 0 {
+                entry.data.reserveCapacity(min(entry.maxBytes, Int(http.expectedContentLength)))
+            }
+        } else {
+            shouldCancel = true
+        }
+        lock.unlock()
+        if shouldCancel {
+            completionHandler(.cancel)
+            finishDownload(taskId: taskId, result: nil)
+        } else {
+            completionHandler(.allow)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let taskId = dataTask.taskIdentifier
+        var exceeded = false
+        lock.lock()
+        if let entry = downloads[taskId], !entry.finished {
+            if entry.data.count + data.count > entry.maxBytes {
+                entry.data.removeAll(keepingCapacity: false)
+                exceeded = true
+            } else {
+                entry.data.append(data)
+            }
+        } else {
+            exceeded = true
+        }
+        lock.unlock()
+        if exceeded {
+            dataTask.cancel()
+            finishDownload(taskId: taskId, result: nil)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let taskId = task.taskIdentifier
+        let continuation: CheckedContinuation<Data?, Never>?
+        let resultData: Data?
+        lock.lock()
+        if let entry = downloads.removeValue(forKey: taskId), !entry.finished {
+            entry.finished = true
+            continuation = entry.continuation
+            entry.continuation = nil
+            resultData = (error == nil && !entry.data.isEmpty) ? entry.data : nil
+        } else {
+            continuation = nil
+            resultData = nil
+        }
+        lock.unlock()
+        continuation?.resume(returning: resultData)
+    }
+}
+
 /// Bounded in-memory image cache for Inbox reader & attachment galleries (auto-purged when window closes).
 /// Costs are estimated from decoded bitmap dimensions (`w * h * 4`) to bound real RAM accurately.
 @MainActor
@@ -13,15 +232,6 @@ final class RemoteImageCache {
         c.countLimit = 60
         c.totalCostLimit = 48 * 1024 * 1024
         return c
-    }()
-
-    static let imageSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.httpShouldSetCookies = false
-        cfg.httpCookieAcceptPolicy = .never
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 30
-        return URLSession(configuration: cfg)
     }()
 
     func image(for key: String) -> NSImage? {
@@ -114,50 +324,14 @@ struct CachedRemoteImageView: View {
     }
 
     private func fetchAndCache(url: URL, key: String) async -> Bool {
-        let maxBytes = 16 * 1024 * 1024
-        do {
-            let (bytes, resp) = try await RemoteImageCache.imageSession.bytes(from: url)
-            if Task.isCancelled { return false }
-            guard let http = resp as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                return false
-            }
-            if http.expectedContentLength > Int64(maxBytes) {
-                return false
-            }
-            var data = Data()
-            if http.expectedContentLength > 0 {
-                data.reserveCapacity(min(maxBytes, Int(http.expectedContentLength)))
-            }
-            for try await byte in bytes {
-                if Task.isCancelled { return false }
-                data.append(byte)
-                if data.count > maxBytes {
-                    return false
-                }
-            }
-            guard !data.isEmpty else { return false }
-            let captured = data
-            let decodedCG: CGImage? = await Task.detached(priority: .utility) {
-                guard let src = CGImageSourceCreateWithData(captured as CFData, nil) else { return nil }
-                let opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 1600,
-                ]
-                return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
-                    ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
-            }.value
-            if Task.isCancelled { return false }
-            guard let cg = decodedCG else { return false }
-            let decoded = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            RemoteImageCache.shared.store(decoded, for: key)
-            self.image = decoded
-            return true
-        } catch {
+        guard let cg = await BoundedImageDownloader.shared.fetchAndDecodeCGImage(url: url),
+              !Task.isCancelled else {
             return false
         }
+        let decoded = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        RemoteImageCache.shared.store(decoded, for: key)
+        self.image = decoded
+        return true
     }
 }
 

@@ -279,6 +279,98 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertTrue(engine.deliver(alert: dueAlert, stickyEnabled: false, systemNotificationsEnabled: false, now: midday.addingTimeInterval(300)))
     }
 
+    func testWSNotifyCrossChannelStageDeduplication() {
+        let engine = NotificationEngine()
+        var triggered: [StickyAlertItem] = []
+        engine.onTriggerStickyAlert = { triggered.append($0) }
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 12, minute: 0))!
+        let createdEarlier = VitalDate.formatISOUTC(now.addingTimeInterval(-3600))
+
+        // 1. Task title itself contains "到期": WS `notify` ("任务提醒") must still deduplicate with local offset reminder.
+        let dueIn13m = VitalDate.formatISOUTC(now.addingTimeInterval(13 * 60))
+        let passportOffsetTask = VitalTask(
+            id: "task-passport-1", listId: "list-1", parentId: nil, outcomeId: nil,
+            title: "办理护照到期换发", notes: "", status: .todo, priority: 2, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: dueIn13m, startAt: nil, reminderMode: "offset", reminderOffsetMinutes: 15, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: createdEarlier, updatedAt: createdEarlier
+        )
+        let firedOffset = engine.scanDueTasks([passportOffsetTask], now: now, stickyEnabled: true, systemNotificationsEnabled: false, timeZone: cal.timeZone)
+        XCTAssertEqual(firedOffset.count, 1)
+        XCTAssertEqual(triggered.count, 1)
+
+        let wsRemindPassport = StickyAlertItem(
+            id: "ws-notif-passport-remind",
+            title: "任务提醒",
+            body: "「办理护照到期换发」提醒到了（2026-12-31 12:00）",
+            url: "/todos/lists/list-1?task=task-passport-1"
+        )
+        XCTAssertFalse(
+            engine.deliver(alert: wsRemindPassport, stickyEnabled: true, systemNotificationsEnabled: false, now: now.addingTimeInterval(30))
+        )
+        XCTAssertEqual(triggered.count, 1)
+
+        // 2. Explicit `reminderMode == "due"` local reminder must deduplicate with WS `notify` ("任务提醒").
+        let twoMinutesAgo = VitalDate.formatISOUTC(now.addingTimeInterval(-120))
+        let explicitDueTask = VitalTask(
+            id: "task-mode-due-1", listId: "list-1", parentId: nil, outcomeId: nil,
+            title: "提交月度预算", notes: "", status: .todo, priority: 2, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: twoMinutesAgo, startAt: nil, reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 1, tagIds: [], deletedAt: nil,
+            createdAt: createdEarlier, updatedAt: createdEarlier
+        )
+        let firedDueMode = engine.scanDueTasks([explicitDueTask], now: now, stickyEnabled: true, systemNotificationsEnabled: false, timeZone: cal.timeZone)
+        XCTAssertEqual(firedDueMode.count, 1)
+        XCTAssertEqual(triggered.count, 2)
+
+        let wsRemindForDueMode = StickyAlertItem(
+            id: "ws-notif-mode-due-remind",
+            title: "任务提醒",
+            body: "「提交月度预算」提醒到了（2026-12-31 11:58）",
+            url: "/todos/lists/list-1?task=task-mode-due-1"
+        )
+        XCTAssertFalse(
+            engine.deliver(alert: wsRemindForDueMode, stickyEnabled: true, systemNotificationsEnabled: false, now: now.addingTimeInterval(30))
+        )
+        XCTAssertEqual(triggered.count, 2)
+
+        // 3. WS `notify` ("任务到期") 5 minutes after a local offset reminder belongs to "due" vs "remind" stage and must NOT be swallowed.
+        let dueIn5m = VitalDate.formatISOUTC(now.addingTimeInterval(5 * 60))
+        let stageTask = VitalTask(
+            id: "task-stage-sep-1", listId: "list-1", parentId: nil, outcomeId: nil,
+            title: "站会同步", notes: "", status: .todo, priority: 2, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: dueIn5m, startAt: nil, reminderMode: "offset", reminderOffsetMinutes: 5, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 2, tagIds: [], deletedAt: nil,
+            createdAt: createdEarlier, updatedAt: createdEarlier
+        )
+        let firedStageOffset = engine.scanDueTasks([stageTask], now: now, stickyEnabled: true, systemNotificationsEnabled: false, timeZone: cal.timeZone)
+        XCTAssertEqual(firedStageOffset.count, 1)
+        XCTAssertEqual(triggered.count, 3)
+
+        let wsDueFiveMinutesLater = StickyAlertItem(
+            id: "ws-notif-stage-due",
+            title: "任务到期",
+            body: "「站会同步」到期（2026-12-31 12:05）",
+            url: "/todos/lists/list-1?task=task-stage-sep-1"
+        )
+        XCTAssertTrue(
+            engine.deliver(alert: wsDueFiveMinutesLater, stickyEnabled: true, systemNotificationsEnabled: false, now: now.addingTimeInterval(5 * 60))
+        )
+        XCTAssertEqual(triggered.count, 4)
+    }
+
     func testOpenInboxItemDeepLinkSwitchesSection() async {
         let store = VitalStore(persistPreferences: false)
         store.activeSection = .today

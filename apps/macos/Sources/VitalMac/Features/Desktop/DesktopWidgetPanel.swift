@@ -43,6 +43,8 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
     private let panel: VitalDesktopPanel
     private let hostingView: NSHostingView<DesktopWidgetBodyView>
     private let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    private let desktopCollectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+    private let composeCollectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
     private var dragStartMouse: CGPoint?
     private var dragStartOrigin: CGPoint?
     private var lastDragTimestamp: TimeInterval = 0
@@ -64,7 +66,7 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
         panel.hidesOnDeactivate = false
         panel.hasShadow = true
         panel.level = desktopLevel
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        panel.collectionBehavior = desktopCollectionBehavior
         panel.animationBehavior = .none
         panel.isMovableByWindowBackground = false
         panel.delegate = self
@@ -84,6 +86,11 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         restoreDesktopLevel()
+        if store.widget.composeMode
+            && !store.widget.saving
+            && store.widget.quickInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.widget.composeMode = false
+        }
     }
 
     func setVisible(_ visible: Bool) {
@@ -103,14 +110,22 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
         store.widget.composeMode = true
         store.widget.statusMessage = nil
         store.widget.composeFocusNonce += 1
-        // `.nonactivatingPanel` accepts keyboard input via `makeKeyAndOrderFront` without dragging a
-        // background main window over the user's current foreground application!
+        // Temporarily elevate to floating + `.fullScreenAuxiliary` and activate the process without
+        // `.activateAllWindows` so keyboard input arrives from other apps without pulling the main window forward.
+        if panel.collectionBehavior != composeCollectionBehavior {
+            panel.collectionBehavior = composeCollectionBehavior
+        }
         panel.level = .floating
+        _ = NSRunningApplication.current.activate(options: [])
         reposition()
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+        panel.makeKey()
     }
 
     private func restoreDesktopLevel() {
+        if panel.collectionBehavior != desktopCollectionBehavior {
+            panel.collectionBehavior = desktopCollectionBehavior
+        }
         if panel.level != desktopLevel {
             panel.level = desktopLevel
         }

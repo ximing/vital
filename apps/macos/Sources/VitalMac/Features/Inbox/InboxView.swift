@@ -646,16 +646,7 @@ struct InboxView: View {
         }
 
         for provider in providers where !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
-                    let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                    guard let url, !url.isFileURL else { return }
-                    Task { @MainActor in
-                        await store.captureInbox(title: "", url: url.absoluteString, markdown: nil)
-                    }
-                }
-                continue
-            }
+            // Prioritize image representations over `.url` because browsers attach both when dragging web images.
             if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
                 loadDroppedImage(provider, type: .png, mime: "image/png", ext: "png")
                 continue
@@ -680,6 +671,16 @@ struct InboxView: View {
                                 store.showQuickCreateInbox = true
                             }
                         }
+                    }
+                }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
+                    let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                    guard let url, !url.isFileURL else { return }
+                    Task { @MainActor in
+                        await store.captureInbox(title: "", url: url.absoluteString, markdown: nil)
                     }
                 }
                 continue
@@ -794,8 +795,10 @@ private struct ConvertInboxSheet: View {
         let listId = targetListId.isEmpty ? nil : targetListId
         Task {
             defer { saving = false }
-            await store.convertInboxToTask(item, listId: listId, title: clean)
-            dismiss()
+            let ok = await store.convertInboxToTask(item, listId: listId, title: clean)
+            if ok {
+                dismiss()
+            }
         }
     }
 }

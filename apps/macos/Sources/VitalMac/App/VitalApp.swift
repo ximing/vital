@@ -110,17 +110,20 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         },
         shouldStillPresent: { [weak self] item in
             guard let self, self.store.isAuthenticated else { return false }
+            let gen = self.store.sessionGeneration
             if case let .todos(_, taskId?) = VitalProtocol.parseAppRoute(from: item.url) {
-                var target = self.store.tasks.first(where: { $0.id == taskId })
-                    ?? self.store.todayDashboard?.tasks.first(where: { $0.id == taskId })
-                if target == nil {
-                    target = await self.store.fetchTaskReadOnly(id: taskId)
+                let presence = await self.store.checkTaskPresence(id: taskId)
+                guard self.store.isAuthenticated && self.store.sessionGeneration == gen else {
+                    return false
                 }
-                if let target {
-                    return target.deletedAt == nil && (target.status == .todo || target.status == .doing)
+                switch presence {
+                case .closedOrDeleted:
+                    return false
+                case .open, .unavailable:
+                    return true
                 }
             }
-            return true
+            return self.store.isAuthenticated && self.store.sessionGeneration == gen
         }
     )
     private let globalHotKey = GlobalHotKeyManager()
@@ -128,6 +131,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var lastNetworkInterfaces: [String] = []
     private var tickTimer: Timer?
     private var wakeDelayTask: Task<Void, Never>?
+    private var hiddenCloseFallbackTask: Task<Void, Never>?
     private var keyDownMonitor: Any?
 
     private func ensureWidgetController() -> DesktopWidgetController {
@@ -193,6 +197,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             // and rely on `windowWillClose` for single-pass memory trimming.
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.store.windowVisible, !self.store.hasUnsavedWork, let win = self.mainWindow else { return }
+                self.hiddenCloseFallbackTask?.cancel()
+                self.hiddenCloseFallbackTask = nil
                 win.close()
             }
         }
@@ -246,12 +252,19 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 let statusChanged = (self.store.online != isOnline)
                 let ifaceChanged = (!self.lastNetworkInterfaces.isEmpty && self.lastNetworkInterfaces != ifaces)
                 self.lastNetworkInterfaces = ifaces
-                self.store.online = isOnline
-                self.store.syncSocket.setOnline(isOnline)
+                if statusChanged {
+                    self.store.online = isOnline
+                }
                 // Only force-reconnect on interface churn when WS is actually disconnected (never abort an in-flight `.connecting`).
-                if isOnline && !self.store.asleep && (statusChanged || (ifaceChanged && self.store.wsState == .disconnected)) {
+                let willCallWakeReconnect = isOnline && !self.store.asleep && (statusChanged || (ifaceChanged && self.store.wsState == .disconnected))
+                if willCallWakeReconnect {
                     self.wakeDelayTask?.cancel()
                     self.store.handleWakeOrReconnect()
+                } else {
+                    self.store.syncSocket.setOnline(isOnline)
+                    if isOnline && !self.store.asleep && !statusChanged && ifaceChanged && self.store.wsState == .connected {
+                        self.store.syncSocket.probeConnectionNow()
+                    }
                 }
             }
         }
@@ -290,6 +303,10 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             keyDownMonitor = nil
         }
         store.flushDraftsSync()
+        hiddenCloseFallbackTask?.cancel()
+        hiddenCloseFallbackTask = nil
+        wakeDelayTask?.cancel()
+        wakeDelayTask = nil
         globalHotKey.unregister()
         pathMonitor.cancel()
         tickTimer?.invalidate()
@@ -525,6 +542,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     // MARK: - Window Lifecycle (Low-Memory Release on Close)
 
     func presentMainWindow(section: AppSection) {
+        hiddenCloseFallbackTask?.cancel()
+        hiddenCloseFallbackTask = nil
         store.activeSection = section
         if mainWindow == nil {
             let hosting = NSHostingController(rootView: RootView(store: store))
@@ -555,9 +574,20 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if sender === mainWindow && store.hasUnsavedWork {
+        if sender === mainWindow
+            && store.online
+            && store.hasUnsavedWork
+            && store.taskConflictMessage == nil
+            && store.reportConflictMessage == nil {
             sender.orderOut(nil)
             store.windowVisible = false
+            hiddenCloseFallbackTask?.cancel()
+            hiddenCloseFallbackTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, let self, !self.store.windowVisible, let win = self.mainWindow else { return }
+                self.hiddenCloseFallbackTask = nil
+                win.close()
+            }
             return false
         }
         return true
@@ -566,6 +596,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     func windowWillClose(_ notification: Notification) {
         guard let closed = notification.object as? NSWindow else { return }
         if closed === mainWindow {
+            hiddenCloseFallbackTask?.cancel()
+            hiddenCloseFallbackTask = nil
             store.windowVisible = false
             store.oidcAuthenticator.anchorWindow = nil
             mainWindow = nil

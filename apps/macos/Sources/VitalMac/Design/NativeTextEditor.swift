@@ -133,12 +133,19 @@ struct NativeTextEditor: NSViewRepresentable {
 final class VitalNSTextView: NSTextView {
     var placeholderText: String = ""
     var onCommit: (() -> Void)?
+    private var fileDropRegistered = false
     var onDropFiles: (([URL]) -> Void)? {
         didSet {
-            if onDropFiles != nil {
-                registerForDraggedTypes([.fileURL])
+            let wantsFileDrop = (onDropFiles != nil)
+            guard wantsFileDrop != fileDropRegistered else { return }
+            fileDropRegistered = wantsFileDrop
+            if wantsFileDrop {
+                if !registeredDraggedTypes.contains(.fileURL) {
+                    registerForDraggedTypes(registeredDraggedTypes + [.fileURL])
+                }
             } else {
-                unregisterDraggedTypes()
+                let remaining = registeredDraggedTypes.filter { $0 != .fileURL }
+                registerForDraggedTypes(remaining)
             }
         }
     }

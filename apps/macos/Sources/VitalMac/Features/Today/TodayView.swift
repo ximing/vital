@@ -19,10 +19,15 @@ struct TodayView: View {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = store.userTimeZone
         let todayStart = cal.startOfDay(for: now)
+        let todayKey = VitalDate.ymd(now, timeZone: store.userTimeZone)
         var overdue: [VitalTask] = []
         var regular: [VitalTask] = []
         var doneMap: [String: VitalTask] = Dictionary(
-            store.todayCompletedTasks.filter { $0.habitId == nil && $0.deletedAt == nil }.map { ($0.id, $0) },
+            store.todayCompletedTasks.filter { task in
+                guard task.habitId == nil && task.deletedAt == nil else { return false }
+                guard let compAt = VitalDate.parseISO(task.completedAt) else { return false }
+                return VitalDate.ymd(compAt, timeZone: store.userTimeZone) == todayKey
+            }.map { ($0.id, $0) },
             uniquingKeysWith: { _, latest in latest }
         )
         for t in all {
@@ -337,13 +342,13 @@ struct TodayView: View {
             }
             if task.parentId == nil {
                 Button(task.pinned ? "取消置顶" : "置顶任务") {
-                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned]) }
+                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned], clearDraft: false) }
                 }
             }
             Button("推迟到明天") {
                 let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
                 let fields = TodosView.rescheduleFields(for: task, targetDay: tmr)
-                Task { _ = await store.updateTask(task, fields: fields) }
+                Task { _ = await store.updateTask(task, fields: fields, clearDraft: false) }
             }
             Button("在待办中编辑") {
                 store.activeSection = .todos
@@ -806,15 +811,16 @@ private struct OutcomeDetailSheet: View {
                                 Button {
                                     Task {
                                         await store.toggleTaskCompletion(task)
-                                        await store.openOutcomeDetail(detail.outcome.id)
+                                        await store.openOutcomeDetail(detail.outcome.id, onlyIfOpen: true)
                                     }
                                 } label: {
-                                    Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(task.status == .done ? Theme.accent : Theme.priorityColor(task.priority))
+                                    Image(systemName: task.status == .done ? "checkmark.circle.fill" : (task.status == .canceled ? "xmark.circle" : "circle"))
+                                        .foregroundStyle(task.status == .done ? Theme.accent : (task.status == .canceled ? Theme.tertiary : Theme.priorityColor(task.priority)))
                                 }
                                 .buttonStyle(.plain)
 
                                 Button {
+                                    store.selectedOutcomeDetail = nil
                                     dismiss()
                                     store.activeSection = .todos
                                     Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
@@ -822,8 +828,8 @@ private struct OutcomeDetailSheet: View {
                                     HStack {
                                         Text(task.title)
                                             .font(.system(size: 13.5))
-                                            .strikethrough(task.status == .done)
-                                            .foregroundStyle(task.status == .done ? Theme.muted : Theme.ink)
+                                            .strikethrough(task.status == .done || task.status == .canceled)
+                                            .foregroundStyle((task.status == .done || task.status == .canceled) ? Theme.muted : Theme.ink)
                                             .lineLimit(1)
                                         Spacer()
                                         Image(systemName: "chevron.right")
@@ -850,7 +856,7 @@ private struct OutcomeDetailSheet: View {
                                 Button {
                                     Task {
                                         await store.tickHabit(habit)
-                                        await store.openOutcomeDetail(detail.outcome.id)
+                                        await store.openOutcomeDetail(detail.outcome.id, onlyIfOpen: true)
                                     }
                                 } label: {
                                     Image(systemName: done ? "checkmark.circle.fill" : "plus.circle")
@@ -878,6 +884,7 @@ private struct OutcomeDetailSheet: View {
                             .foregroundStyle(Theme.ink)
                         ForEach(detail.materials) { mat in
                             Button {
+                                store.selectedOutcomeDetail = nil
                                 dismiss()
                                 Task { await store.openInboxItemDeepLink(itemId: mat.id) }
                             } label: {
