@@ -146,6 +146,34 @@ final class VitalAPI: @unchecked Sendable {
         return .server(status: status, code: code, message: msg)
     }
 
+    /// Proactively refreshes the access token using the same single-flight lock (used by WS 4401 recovery).
+    func forceRefreshSession() async throws -> AuthResponse {
+        guard !refreshToken.isEmpty else { throw VitalError.unauthorized }
+        do {
+            return try await refresher.refresh { [self] in
+                let rt = self.refreshToken
+                guard !rt.isEmpty else { throw VitalError.unauthorized }
+                let payload = try JSONSerialization.data(withJSONObject: ["refreshToken": rt])
+                let (rData, rHttp) = try await self.rawRequest(
+                    method: "POST",
+                    path: "/api/v1/auth/refresh",
+                    body: payload,
+                    auth: false
+                )
+                guard (200..<300).contains(rHttp.statusCode) else {
+                    throw self.decodeError(status: rHttp.statusCode, data: rData)
+                }
+                let decoded = try JSONDecoder().decode(AuthResponse.self, from: rData)
+                self.updateTokens(access: decoded.tokens.accessToken, refresh: decoded.tokens.refreshToken)
+                self.onSessionRefreshed?(decoded)
+                return decoded
+            }
+        } catch {
+            onAuthInvalidated?()
+            throw VitalError.unauthorized
+        }
+    }
+
     private func performWithRefresh(
         method: String,
         path: String,
@@ -163,38 +191,15 @@ final class VitalAPI: @unchecked Sendable {
             extraHeaders: extraHeaders
         )
         if http.statusCode == 401 && auth && !refreshToken.isEmpty {
-            do {
-                let refreshed = try await refresher.refresh { [self] in
-                    let rt = self.refreshToken
-                    guard !rt.isEmpty else { throw VitalError.unauthorized }
-                    let payload = try JSONSerialization.data(withJSONObject: ["refreshToken": rt])
-                    let (rData, rHttp) = try await self.rawRequest(
-                        method: "POST",
-                        path: "/api/v1/auth/refresh",
-                        body: payload,
-                        auth: false
-                    )
-                    guard (200..<300).contains(rHttp.statusCode) else {
-                        throw self.decodeError(status: rHttp.statusCode, data: rData)
-                    }
-                    let decoded = try JSONDecoder().decode(AuthResponse.self, from: rData)
-                    self.updateTokens(access: decoded.tokens.accessToken, refresh: decoded.tokens.refreshToken)
-                    self.onSessionRefreshed?(decoded)
-                    return decoded
-                }
-                _ = refreshed
-                return try await rawRequest(
-                    method: method,
-                    path: path,
-                    query: query,
-                    body: body,
-                    auth: true,
-                    extraHeaders: extraHeaders
-                )
-            } catch {
-                onAuthInvalidated?()
-                throw VitalError.unauthorized
-            }
+            _ = try await forceRefreshSession()
+            return try await rawRequest(
+                method: method,
+                path: path,
+                query: query,
+                body: body,
+                auth: true,
+                extraHeaders: extraHeaders
+            )
         }
         return (data, http)
     }
@@ -322,6 +327,10 @@ final class VitalAPI: @unchecked Sendable {
 
     func me() async throws -> UserProfile {
         try await request(path: "/api/v1/auth/me")
+    }
+
+    func updateMe(body: [String: Any]) async throws -> UserProfile {
+        try await request(method: "PATCH", path: "/api/v1/auth/me", bodyDict: body)
     }
 
     func logout(refreshToken: String) async throws {
@@ -489,6 +498,62 @@ final class VitalAPI: @unchecked Sendable {
         try await request(method: "PATCH", path: "/api/v1/inbox/\(id)", bodyDict: body)
     }
 
+    func patchInboxAssets(id: String, assets: [[String: Any]]) async throws -> InboxItem {
+        try await request(method: "PATCH", path: "/api/v1/inbox/\(id)/assets", bodyDict: ["assets": assets])
+    }
+
+    // MARK: - Uploads (Multipart Presign)
+
+    func uploadFile(data: Data, mime: String, filename: String) async throws -> UploadCompleteResponse {
+        let initResp: UploadInitResponse = try await request(
+            method: "POST",
+            path: "/api/v1/uploads",
+            bodyDict: ["mime": mime, "size": data.count, "filename": filename]
+        )
+        var completedParts: [[String: Any]] = []
+        for partNumber in 1...max(1, initResp.totalParts) {
+            let start = (partNumber - 1) * initResp.partSize
+            let end = min(partNumber * initResp.partSize, data.count)
+            let chunk = data.subdata(in: start..<end)
+            let presigned: PartPresignResponse = try await request(
+                method: "POST",
+                path: "/api/v1/uploads/\(initResp.id)/parts/\(partNumber)",
+                bodyDict: [:]
+            )
+            guard let putURL = URL(string: presigned.url) else { throw VitalError.invalidURL }
+            var putReq = URLRequest(url: putURL)
+            putReq.httpMethod = "PUT"
+            putReq.setValue(mime, forHTTPHeaderField: "Content-Type")
+            putReq.httpBody = chunk
+            let (_, resp) = try await transport.data(for: putReq)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw VitalError.network("附件上传失败")
+            }
+            let etag = http.value(forHTTPHeaderField: "ETag") ?? http.value(forHTTPHeaderField: "Etag") ?? ""
+            guard !etag.isEmpty else {
+                throw VitalError.network("对象存储未返回 ETag")
+            }
+            completedParts.append(["partNumber": partNumber, "etag": etag])
+        }
+        return try await request(
+            method: "POST",
+            path: "/api/v1/uploads/\(initResp.id)/complete",
+            bodyDict: ["parts": completedParts]
+        )
+    }
+
+    func bindUpload(id: String, ownerType: String, ownerId: String) async throws {
+        try await requestVoid(
+            method: "POST",
+            path: "/api/v1/uploads/\(id)/bind",
+            bodyDict: ["ownerType": ownerType, "ownerId": ownerId]
+        )
+    }
+
+    func getUploadUrl(id: String) async throws -> UploadUrlResponse {
+        try await request(path: "/api/v1/uploads/\(id)/url")
+    }
+
     func deleteInbox(id: String) async throws {
         try await requestVoid(method: "DELETE", path: "/api/v1/inbox/\(id)")
     }
@@ -566,6 +631,10 @@ final class VitalAPI: @unchecked Sendable {
 
     func getReport(id: String) async throws -> VitalReport {
         try await request(path: "/api/v1/reports/\(id)")
+    }
+
+    func getReportReview(id: String) async throws -> ReportReview {
+        try await request(path: "/api/v1/reports/\(id)/review")
     }
 
     func patchReport(id: String, revision: Int, title: String?, bodyMd: String?) async throws -> VitalReport {

@@ -273,6 +273,7 @@ struct QuickCreateInboxSheet: View {
     @State private var title: String = ""
     @State private var url: String = ""
     @State private var bodyText: String = ""
+    @State private var pendingAttachment: (data: Data, mime: String, filename: String)?
     @State private var saving: Bool = false
 
     var body: some View {
@@ -286,6 +287,22 @@ struct QuickCreateInboxSheet: View {
 
             TextField("标题（若已填链接可留空自动提取）", text: $title)
                 .textFieldStyle(.roundedBorder)
+
+            if let att = pendingAttachment {
+                HStack(spacing: 8) {
+                    Image(systemName: att.mime.hasPrefix("image/") ? "photo" : "paperclip")
+                        .foregroundStyle(Theme.accent)
+                    Text("\(att.filename)（\(ByteCountFormatter.string(fromByteCount: Int64(att.data.count), countStyle: .file))）")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("移除") { pendingAttachment = nil }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                }
+                .padding(8)
+                .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+            }
 
             NativeTextEditor(
                 text: $bodyText,
@@ -309,20 +326,27 @@ struct QuickCreateInboxSheet: View {
                     else { Text("存入收集箱 (⌘↵)") }
                 }
                 .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                .disabled(saving || (title.trimmingCharacters(in: .whitespaces).isEmpty && url.trimmingCharacters(in: .whitespaces).isEmpty && bodyText.trimmingCharacters(in: .whitespaces).isEmpty))
+                .disabled(saving || (title.trimmingCharacters(in: .whitespaces).isEmpty && url.trimmingCharacters(in: .whitespaces).isEmpty && bodyText.trimmingCharacters(in: .whitespaces).isEmpty && pendingAttachment == nil))
             }
         }
         .padding(20)
         .frame(width: 480)
         .background(Theme.surface)
         .onAppear {
+            if let media = store.quickCreatePendingMedia {
+                pendingAttachment = media
+                store.quickCreatePendingMedia = nil
+                if title.isEmpty { title = media.filename }
+            }
             let initial = store.quickCreateInitialText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !initial.isEmpty {
                 if initial.hasPrefix("http://") || initial.hasPrefix("https://"), !initial.contains("\n"), !initial.contains(" ") {
                     url = initial
                 } else {
                     bodyText = initial
-                    title = String(initial.split(separator: "\n").first?.prefix(60) ?? "剪贴收集")
+                    if title.isEmpty {
+                        title = String(initial.split(separator: "\n").first?.prefix(60) ?? "剪贴收集")
+                    }
                 }
                 store.quickCreateInitialText = ""
             }
@@ -334,7 +358,7 @@ struct QuickCreateInboxSheet: View {
         saving = true
         Task {
             defer { saving = false }
-            await store.captureInbox(title: title, url: url, markdown: bodyText)
+            await store.captureInbox(title: title, url: url, markdown: bodyText, attachment: pendingAttachment)
             dismiss()
         }
     }

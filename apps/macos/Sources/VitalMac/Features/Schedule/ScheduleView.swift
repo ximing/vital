@@ -5,6 +5,7 @@ struct ScheduleView: View {
     @State private var showNewEventSheet: Bool = false
     @State private var eventTitle: String = ""
     @State private var eventStart: Date = Date()
+    @State private var eventEnd: Date = Date().addingTimeInterval(3600)
     @State private var eventAllDay: Bool = false
 
     private let hourHeight: CGFloat = 54
@@ -15,10 +16,10 @@ struct ScheduleView: View {
             return [cal.startOfDay(for: store.scheduleAnchorDate)]
         }
         let weekday = cal.component(.weekday, from: store.scheduleAnchorDate)
-        let mondayOffset = (weekday + 5) % 7
-        let monday = cal.date(byAdding: .day, value: -mondayOffset, to: cal.startOfDay(for: store.scheduleAnchorDate))
+        let offset = store.weekStartsOnMonday ? ((weekday + 5) % 7) : (weekday - 1)
+        let firstDay = cal.date(byAdding: .day, value: -offset, to: cal.startOfDay(for: store.scheduleAnchorDate))
             ?? cal.startOfDay(for: store.scheduleAnchorDate)
-        return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: monday) }
+        return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: firstDay) }
     }
 
     var body: some View {
@@ -37,6 +38,14 @@ struct ScheduleView: View {
                 TextField("日程标题", text: $eventTitle)
                     .textFieldStyle(.roundedBorder)
                 DatePicker("开始时间", selection: $eventStart, displayedComponents: eventAllDay ? [.date] : [.date, .hourAndMinute])
+                    .onChange(of: eventStart) { _, next in
+                        if eventEnd <= next {
+                            eventEnd = next.addingTimeInterval(3600)
+                        }
+                    }
+                if !eventAllDay {
+                    DatePicker("结束时间", selection: $eventEnd, in: eventStart..., displayedComponents: [.date, .hourAndMinute])
+                }
                 Toggle("全天日程", isOn: $eventAllDay)
                     .toggleStyle(.checkbox)
                 HStack {
@@ -52,7 +61,8 @@ struct ScheduleView: View {
                             _ = await store.createTaskQuick(
                                 title: t,
                                 dueYmd: eventAllDay ? VitalDate.ymd(eventStart) : nil,
-                                dueAt: eventAllDay ? nil : eventStart,
+                                dueAt: eventAllDay ? nil : eventEnd,
+                                startAt: eventAllDay ? nil : eventStart,
                                 isAllDay: eventAllDay
                             )
                             await store.refreshSchedule()
@@ -63,7 +73,7 @@ struct ScheduleView: View {
                 }
             }
             .padding(20)
-            .frame(width: 360)
+            .frame(width: 380)
         }
     }
 
@@ -74,11 +84,8 @@ struct ScheduleView: View {
                 .foregroundStyle(Theme.ink)
 
             HStack(spacing: 4) {
-                Button {
-                    shiftPeriod(-1)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .frame(width: 24, height: 24)
+                Button { shiftPeriod(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 24, height: 24)
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
 
@@ -88,11 +95,8 @@ struct ScheduleView: View {
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
 
-                Button {
-                    shiftPeriod(1)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .frame(width: 24, height: 24)
+                Button { shiftPeriod(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 24, height: 24)
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
             }
@@ -105,7 +109,6 @@ struct ScheduleView: View {
 
             Spacer()
 
-            // Native macOS EventKit sync pill
             HStack(spacing: 6) {
                 Image(systemName: store.calendarSyncEnabled ? "calendar.badge.checkmark" : "calendar")
                     .foregroundStyle(store.calendarSyncEnabled ? Theme.accent : Theme.muted)
@@ -136,8 +139,7 @@ struct ScheduleView: View {
             }
 
             Button {
-                eventStart = Date()
-                showNewEventSheet = true
+                openCreateSheet(at: Date(), allDay: false)
             } label: {
                 Label("新建日程", systemImage: "plus")
             }
@@ -187,6 +189,10 @@ struct ScheduleView: View {
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    openCreateSheet(at: day, allDay: true)
+                }
                 .overlay(alignment: .leading) {
                     Rectangle().fill(Theme.hairline).frame(width: 1)
                 }
@@ -196,120 +202,179 @@ struct ScheduleView: View {
     }
 
     private var timelineGrid: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                ZStack(alignment: .topLeading) {
-                    // Hour lines
-                    VStack(spacing: 0) {
-                        ForEach(0..<24, id: \.self) { hour in
-                            HStack(alignment: .top, spacing: 0) {
-                                Text(String(format: "%02d:00", hour))
-                                    .font(.system(size: 11).monospacedDigit())
-                                    .foregroundStyle(Theme.tertiary)
-                                    .frame(width: 56, alignment: .trailing)
-                                    .padding(.trailing, 8)
-                                    .offset(y: -6)
-                                VStack {
-                                    Divider().overlay(Theme.hairline)
-                                    Spacer()
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    ZStack(alignment: .topLeading) {
+                        // Hour rows
+                        VStack(spacing: 0) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                HStack(alignment: .top, spacing: 0) {
+                                    Text(String(format: "%02d:00", hour))
+                                        .font(.system(size: 11).monospacedDigit())
+                                        .foregroundStyle(Theme.tertiary)
+                                        .frame(width: 56, alignment: .trailing)
+                                        .padding(.trailing, 8)
+                                        .offset(y: -6)
+                                    VStack {
+                                        Divider().overlay(Theme.hairline)
+                                        Spacer()
+                                    }
                                 }
+                                .frame(height: hourHeight)
+                                .id("hour-\(hour)")
                             }
-                            .frame(height: hourHeight)
-                            .id("hour-\(hour)")
                         }
-                    }
 
-                    // Day columns with timed event blocks
-                    HStack(spacing: 0) {
-                        Color.clear.frame(width: 64)
-                        ForEach(visibleDays, id: \.self) { day in
-                            dayTimelineColumn(day)
+                        // Day columns with click-to-create slots and non-overlapping column blocks
+                        HStack(spacing: 0) {
+                            Color.clear.frame(width: 64)
+                            ForEach(visibleDays, id: \.self) { day in
+                                dayTimelineColumn(day, now: context.date)
+                            }
                         }
                     }
+                    .padding(.vertical, 10)
                 }
-                .padding(.vertical, 10)
-            }
-            .onAppear {
-                let currentHour = Calendar.current.component(.hour, from: Date())
-                let targetHour = max(7, min(18, currentHour - 2))
-                proxy.scrollTo("hour-\(targetHour)", anchor: .top)
+                .onAppear {
+                    let currentHour = Calendar.current.component(.hour, from: Date())
+                    let targetHour = max(7, min(18, currentHour - 2))
+                    proxy.scrollTo("hour-\(targetHour)", anchor: .top)
+                }
             }
         }
     }
 
-    private func dayTimelineColumn(_ day: Date) -> some View {
+    private func dayTimelineColumn(_ day: Date, now: Date) -> some View {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: day)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
-        let isToday = VitalDate.ymd(day) == VitalDate.ymd()
-
-        let timed = store.calendarInstances.filter { inst in
-            guard !inst.isAllDay, let start = VitalDate.parseISO(inst.occurrenceAt) else { return false }
-            let end = VitalDate.parseISO(inst.endsAt) ?? start.addingTimeInterval(1800)
-            return start < dayEnd && end > dayStart
-        }
+        let isToday = VitalDate.ymd(day) == VitalDate.ymd(now)
+        let placements = ScheduleLayout.layoutDayEvents(store.calendarInstances, dayStart: dayStart, dayEnd: dayEnd)
 
         return GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(Color.clear)
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(Theme.hairline).frame(width: 1)
+                // Clickable empty hour slots
+                VStack(spacing: 0) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Color.clear
+                            .frame(height: hourHeight)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if let slot = cal.date(byAdding: .hour, value: hour, to: dayStart) {
+                                    openCreateSheet(at: slot, allDay: false)
+                                }
+                            }
                     }
+                }
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Theme.hairline).frame(width: 1)
+                }
 
-                ForEach(timed) { item in
-                    let start = max(VitalDate.parseISO(item.occurrenceAt) ?? dayStart, dayStart)
-                    let rawEnd = VitalDate.parseISO(item.endsAt) ?? start.addingTimeInterval(3600)
-                    let end = min(max(rawEnd, start.addingTimeInterval(1500)), dayEnd)
-                    let topMinutes = start.timeIntervalSince(dayStart) / 60.0
-                    let durationMinutes = max(25.0, end.timeIntervalSince(start) / 60.0)
+                // Side-by-side non-overlapping timed event blocks
+                let usableWidth = max(44, geo.size.width - 8)
+                ForEach(placements) { block in
+                    let colWidth = usableWidth / CGFloat(block.columnCount)
+                    let xOffset = 4 + CGFloat(block.column) * colWidth
+                    let blockWidth = max(28, colWidth - (block.columnCount > 1 ? 3 : 0))
+                    let topMinutes = block.start.timeIntervalSince(dayStart) / 60.0
+                    let durationMinutes = max(25.0, block.end.timeIntervalSince(block.start) / 60.0)
                     let y = CGFloat(topMinutes / 60.0) * hourHeight
                     let h = CGFloat(durationMinutes / 60.0) * hourHeight
+                    let isCalendarMirror = (block.instance.calendarKey != nil)
 
                     Button {
-                        openInstanceInTodos(item)
+                        openInstanceInTodos(block.instance)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title)
-                                .font(.system(size: 12, weight: .semibold))
+                            Text(block.instance.title)
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(Theme.ink)
-                                .lineLimit(h < 34 ? 1 : 2)
+                                .lineLimit(h < 36 ? 1 : 2)
                             if h >= 36 {
-                                Text("\(VitalDate.shortTime(start)) – \(VitalDate.shortTime(end))")
-                                    .font(.system(size: 10.5).monospacedDigit())
+                                Text("\(VitalDate.shortTime(block.start)) – \(VitalDate.shortTime(block.end))")
+                                    .font(.system(size: 10).monospacedDigit())
                                     .foregroundStyle(Theme.muted)
+                                    .lineLimit(1)
                             }
                         }
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 4)
-                        .frame(width: max(40, geo.size.width - 8), height: max(22, h - 2), alignment: .topLeading)
+                        .frame(width: blockWidth, height: max(22, h - 2), alignment: .topLeading)
                         .background(
-                            (item.calendarKey != nil ? Theme.warningSoft : Theme.selected),
+                            (isCalendarMirror ? Theme.warningSoft : Theme.selected),
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(isCalendarMirror ? Theme.warning.opacity(0.35) : Theme.accent.opacity(0.3), lineWidth: 0.75)
                         )
                         .overlay(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(item.calendarKey != nil ? Theme.warning : Theme.accent)
+                                .fill(isCalendarMirror ? Theme.warning : Theme.accent)
                                 .frame(width: 3)
                                 .padding(.vertical, 3)
                         }
                     }
                     .buttonStyle(.plain)
-                    .offset(x: 4, y: y)
+                    .contextMenu {
+                        Button("在待办中查看详情") {
+                            openInstanceInTodos(block.instance)
+                        }
+                        if !isCalendarMirror {
+                            Button("推迟 30 分钟") {
+                                shiftInstance(block, bySeconds: 1800)
+                            }
+                            Button("推迟到明天此时") {
+                                shiftInstance(block, bySeconds: 86_400)
+                            }
+                        } else {
+                            Text("系统日历镜像（只读）")
+                        }
+                    }
+                    .offset(x: xOffset, y: y)
                 }
 
                 if isToday {
-                    let mins = Date().timeIntervalSince(dayStart) / 60.0
+                    let mins = now.timeIntervalSince(dayStart) / 60.0
                     let nowY = CGFloat(mins / 60.0) * hourHeight
                     HStack(spacing: 0) {
                         Circle().fill(Theme.danger).frame(width: 7, height: 7)
                         Rectangle().fill(Theme.danger).frame(height: 1.5)
                     }
+                    .allowsHitTesting(false)
                     .offset(x: -3, y: nowY - 3)
                 }
             }
         }
         .frame(maxWidth: .infinity, minHeight: hourHeight * 24)
+    }
+
+    private func openCreateSheet(at start: Date, allDay: Bool) {
+        eventTitle = ""
+        eventStart = start
+        eventEnd = start.addingTimeInterval(3600)
+        eventAllDay = allDay
+        showNewEventSheet = true
+    }
+
+    private func shiftInstance(_ block: ScheduleBlockPlacement, bySeconds: TimeInterval) {
+        let newStart = block.start.addingTimeInterval(bySeconds)
+        let newEnd = block.end.addingTimeInterval(bySeconds)
+        Task {
+            var target = store.tasks.first(where: { $0.id == block.instance.taskId })
+            if target == nil {
+                target = await store.reloadSingleTask(id: block.instance.taskId)
+            }
+            if let existing = target {
+                _ = await store.updateTask(existing, fields: [
+                    "startAt": VitalDate.formatISO(newStart),
+                    "dueAt": VitalDate.formatISO(newEnd),
+                    "isAllDay": false,
+                ])
+                await store.refreshSchedule()
+            }
+        }
     }
 
     private func shiftPeriod(_ delta: Int) {

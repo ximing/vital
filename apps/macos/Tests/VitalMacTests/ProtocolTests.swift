@@ -105,4 +105,39 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(kept.origin.x, 100)
         XCTAssertEqual(kept.origin.y, 120)
     }
+
+    func testScheduleOverlapLayoutDistributesColumns() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let dayStart = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 0, minute: 0))!
+        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
+
+        func makeEvent(_ id: String, startH: Int, endH: Int) -> CalendarInstance {
+            let s = cal.date(byAdding: .hour, value: startH, to: dayStart)!
+            let e = cal.date(byAdding: .hour, value: endH, to: dayStart)!
+            return CalendarInstance(
+                taskId: id, listId: "l1", title: id,
+                occurrenceAt: VitalDate.formatISO(s, timeZone: cal.timeZone),
+                endsAt: VitalDate.formatISO(e, timeZone: cal.timeZone),
+                habitId: nil, calendarKey: nil, isAllDay: false, status: .todo, priority: 0, pinned: false
+            )
+        }
+
+        // a (09-11) overlaps b (10-12); c (14-15) is isolated
+        let placed = ScheduleLayout.layoutDayEvents([
+            makeEvent("a", startH: 9, endH: 11),
+            makeEvent("b", startH: 10, endH: 12),
+            makeEvent("c", startH: 14, endH: 15),
+        ], dayStart: dayStart, dayEnd: dayEnd)
+
+        XCTAssertEqual(placed.count, 3)
+        let pa = placed.first(where: { $0.instance.taskId == "a" })
+        let pb = placed.first(where: { $0.instance.taskId == "b" })
+        let pc = placed.first(where: { $0.instance.taskId == "c" })
+        XCTAssertEqual(pa?.columnCount, 2)
+        XCTAssertEqual(pb?.columnCount, 2)
+        XCTAssertTrue(pa?.column != pb?.column)
+        XCTAssertEqual(pc?.columnCount, 1)
+        XCTAssertEqual(pc?.column, 0)
+    }
 }

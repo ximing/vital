@@ -148,6 +148,17 @@ struct DesktopWidgetBodyView: View {
                 Spacer()
                 if widget.isAuthenticated {
                     Button {
+                        Task { await store.refreshToday() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help("刷新今日待办")
+
+                    Button {
                         widget.composeMode.toggle()
                         widget.statusMessage = nil
                     } label: {
@@ -158,7 +169,7 @@ struct DesktopWidgetBodyView: View {
                             .background(Theme.selected, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(widget.composeMode ? "返回今日清单" : "快速新建任务")
+                    .help(widget.composeMode ? "返回今日清单" : "快速新建任务或收集")
                 }
 
                 Menu {
@@ -211,10 +222,21 @@ struct DesktopWidgetBodyView: View {
                 .padding(14)
             } else if widget.composeMode {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("快速添加到今天（回车保存）…", text: $widget.quickTaskTitle)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13.5))
-                        .onSubmit { Task { await store.submitWidgetQuickTask() } }
+                    Picker("", selection: $widget.captureTarget) {
+                        ForEach(VitalWidgetState.CaptureTarget.allCases) { target in
+                            Text(target.rawValue).tag(target)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    TextField(
+                        widget.captureTarget == .task ? "快速添加到今天（回车保存）…" : "输入链接或随手收集内容（回车保存）…",
+                        text: $widget.quickInputText
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13.5))
+                    .onSubmit { Task { await store.submitWidgetQuickCapture() } }
 
                     if let msg = widget.statusMessage {
                         Text(msg)
@@ -226,9 +248,9 @@ struct DesktopWidgetBodyView: View {
                         Button("返回") { widget.composeMode = false }
                             .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                         Spacer()
-                        Button("保存") { Task { await store.submitWidgetQuickTask() } }
+                        Button("保存") { Task { await store.submitWidgetQuickCapture() } }
                             .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                            .disabled(widget.saving || widget.quickTaskTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(widget.saving || widget.quickInputText.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
                 .padding(14)
@@ -279,11 +301,19 @@ struct DesktopWidgetBodyView: View {
                                         Button {
                                             store.openFromNotificationURL("/todos/lists/\(task.listId)?task=\(task.id)")
                                         } label: {
-                                            Text(task.title)
-                                                .font(.system(size: 12.5))
-                                                .foregroundStyle(Theme.ink)
-                                                .lineLimit(1)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                            HStack(spacing: 6) {
+                                                Text(task.title)
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundStyle(Theme.ink)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                                if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay), due.overdue {
+                                                    Text(due.text)
+                                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                                        .foregroundStyle(Theme.danger)
+                                                }
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                         .buttonStyle(.plain)
                                     }

@@ -82,6 +82,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let globalHotKey = GlobalHotKeyManager()
     private let pathMonitor = NWPathMonitor()
     private var tickTimer: Timer?
+    private var keyDownMonitor: Any?
 
     static func main() {
         let app = NSApplication.shared
@@ -113,6 +114,9 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         store.onMenuBarVisibilityChanged = { [weak self] visible in
             self?.updateMenuBarItem(visible: visible)
         }
+        store.onGlobalHotKeyChanged = { [weak self] enabled in
+            self?.applyGlobalHotKey(enabled: enabled)
+        }
         store.onOpenMainWindow = { [weak self] section in
             self?.presentMainWindow(section: section)
         }
@@ -129,9 +133,11 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         store.restoreSessionOnLaunch()
         widgetController.setVisible(store.showDesktopWidget)
         updateMenuBarItem(visible: store.showMenuBarIcon)
+        applyGlobalHotKey(enabled: store.globalHotKeyEnabled)
 
-        globalHotKey.registerQuickCapture { [weak self] in
-            self?.triggerGlobalQuickCreate()
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleLocalKeyDown(event)
         }
 
         let wsCenter = NSWorkspace.shared.notificationCenter
@@ -191,10 +197,60 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = keyDownMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyDownMonitor = nil
+        }
+        store.flushDraftsSync()
         globalHotKey.unregister()
         pathMonitor.cancel()
         tickTimer?.invalidate()
         store.syncSocket.stop()
+    }
+
+    private func applyGlobalHotKey(enabled: Bool) {
+        if enabled {
+            globalHotKey.registerQuickCapture { [weak self] in
+                self?.triggerGlobalQuickCreate()
+            }
+        } else {
+            globalHotKey.unregister()
+        }
+    }
+
+    private func handleLocalKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard let mainWindow,
+              NSApp.keyWindow === mainWindow,
+              mainWindow.attachedSheet == nil,
+              !(mainWindow.firstResponder is NSTextView),
+              store.isAuthenticated,
+              store.activeSection == .todos,
+              !store.showCommandPalette,
+              !store.showQuickCreateTask,
+              !store.showQuickCreateInbox else {
+            return event
+        }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // Up / Down arrows navigate tasks
+        if mods.isEmpty && (event.keyCode == 126 || event.keyCode == 125) {
+            store.selectAdjacentTask(delta: event.keyCode == 126 ? -1 : 1)
+            return nil
+        }
+        // Space toggles completion on selected task
+        if mods.isEmpty && event.keyCode == 49,
+           let id = store.selectedTaskId,
+           let task = store.tasks.first(where: { $0.id == id }) {
+            Task { await store.toggleTaskCompletion(task) }
+            return nil
+        }
+        // Cmd+Delete deletes selected task
+        if mods == [.command] && event.keyCode == 51,
+           let id = store.selectedTaskId,
+           let task = store.tasks.first(where: { $0.id == id }) {
+            Task { await store.deleteTask(task) }
+            return nil
+        }
+        return event
     }
 
     // MARK: - Badges & Menu Bar Status Item
@@ -321,9 +377,19 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL])?.filter(\.isFileURL) ?? []
+        var imageTuple: (Data, String, String)? = nil
+        if urls.isEmpty {
+            if let png = pboard.data(forType: .png) {
+                imageTuple = (png, "image/png", "service-\(Int(Date().timeIntervalSince1970)).png")
+            } else if let tiff = pboard.data(forType: .tiff),
+                      let rep = NSBitmapImageRep(data: tiff),
+                      let png = rep.representation(using: .png, properties: [:]) {
+                imageTuple = (png, "image/png", "service-\(Int(Date().timeIntervalSince1970)).png")
+            }
+        }
         presentMainWindow(section: .inbox)
         if store.isAuthenticated {
-            store.handleSystemServiceCapture(text: text, fileURLs: urls)
+            store.handleSystemServiceCapture(text: text, fileURLs: urls, imageData: imageTuple)
         }
     }
 

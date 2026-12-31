@@ -590,6 +590,138 @@ struct ReportGenerateTrigger: Codable, Equatable {
     let jobId: String?
 }
 
+struct ReportReviewTask: Codable, Equatable, Identifiable {
+    let taskId: String
+    let title: String
+    let priority: Int
+    let status: TaskStatus
+    let dueAt: String?
+    let completedAt: String?
+    let completionId: String?
+    let listId: String
+    var id: String { taskId }
+}
+
+struct ReportCarriedTask: Codable, Equatable, Identifiable {
+    let taskId: String
+    let title: String
+    let priority: Int
+    let dueAt: String?
+    let listId: String
+    let status: TaskStatus
+    let completedAt: String?
+    let completionId: String?
+    let deleted: Bool
+    var id: String { taskId }
+}
+
+struct ReportReviewInbox: Codable, Equatable, Identifiable {
+    let inboxId: String
+    let title: String
+    let status: String
+    let capturedAt: String
+    var id: String { inboxId }
+}
+
+struct ReviewHabitProgress: Codable, Equatable, Identifiable {
+    let habitId: String
+    let title: String
+    let done: Int
+    let target: Int?
+    var id: String { habitId }
+}
+
+struct ReportReview: Codable, Equatable {
+    let reportId: String
+    let type: ReportPeriodType
+    let periodStart: String
+    let periodEnd: String
+    let completed: [ReportReviewTask]
+    let carried: [ReportCarriedTask]
+    let captured: [ReportReviewInbox]
+    let habitProgress: [ReviewHabitProgress]
+}
+
+// MARK: - Uploads
+
+struct UploadedPartInfo: Codable, Equatable {
+    let partNumber: Int
+    let size: Int
+    let etag: String
+}
+
+struct UploadInitResponse: Codable, Equatable {
+    let id: String
+    let uploadId: String
+    let partSize: Int
+    let totalParts: Int
+    let parts: [UploadedPartInfo]
+}
+
+struct PartPresignResponse: Codable, Equatable {
+    let url: String
+    let expiresIn: Int
+}
+
+struct UploadCompleteResponse: Codable, Equatable {
+    let id: String
+    let status: String
+    let mime: String
+    let size: Int
+    let ownerType: String
+}
+
+struct UploadUrlResponse: Codable, Equatable {
+    let url: String
+    let expiresIn: Int
+}
+
+// MARK: - Calendar Source Filter
+
+struct CalendarSourceInfo: Equatable, Identifiable {
+    let id: String
+    let title: String
+    let sourceTitle: String
+    let isSubscribed: Bool
+}
+
+// MARK: - Offline Write Queue
+
+struct OfflineOperation: Codable, Equatable, Identifiable {
+    enum Kind: String, Codable {
+        case createTask
+        case completeTask
+        case uncompleteTask
+        case tickHabit
+        case createInbox
+    }
+    let id: String
+    let kind: Kind
+    let targetId: String?
+    let payload: [String: String]
+    let createdAt: Date
+    var attempts: Int
+    var lastError: String?
+
+    init(
+        id: String = UUID().uuidString,
+        kind: Kind,
+        targetId: String? = nil,
+        payload: [String: String] = [:],
+        createdAt: Date = Date(),
+        attempts: Int = 0,
+        lastError: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.targetId = targetId
+        self.payload = payload
+        self.createdAt = createdAt
+        self.attempts = attempts
+        self.lastError = lastError
+    }
+}
+
 // MARK: - Search
 
 struct SearchResultTask: Codable, Equatable, Identifiable {
@@ -679,6 +811,21 @@ struct TaskDraft: Codable, Equatable {
     var notes: String
     var baseUpdatedAt: String
     var savedAt: Date
+    var status: TaskStatus?
+    var priority: Int?
+    var pinned: Bool?
+    var delegable: Bool?
+    var isMilestone: Bool?
+    var estimateMinutes: Int?
+    var listId: String?
+    var outcomeId: String?
+    var tagIds: [String]?
+    var dueAtISO: String?
+    var startAtISO: String?
+    var isAllDay: Bool?
+    var reminderMode: String?
+    var reminderOffsetMinutes: Int?
+    var recurrenceKind: String?
 }
 
 struct ReportDraft: Codable, Equatable {

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var store: VitalStore
+    @State private var displayNameInput: String = ""
+    @State private var weekStartsOnInput: Int = 1
 
     var body: some View {
         ScrollView {
@@ -15,8 +17,15 @@ struct SettingsView: View {
             }
             .padding(20)
         }
-        .frame(width: 540, height: 610)
+        .frame(width: 560, height: 660)
         .background(Theme.canvas)
+        .onAppear {
+            if let user = store.session?.user {
+                displayNameInput = user.displayName
+                weekStartsOnInput = user.weekStartsOn
+            }
+            Task { await store.refreshAvailableCalendars() }
+        }
     }
 
     private var accountSection: some View {
@@ -41,10 +50,43 @@ struct SettingsView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    Button("打开 Web 版") {
+                        store.openWebInBrowser()
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+
                     Button("退出登录") {
                         Task { await store.signOut() }
                     }
                     .buttonStyle(VitalDangerButtonStyle(compact: true))
+                }
+
+                Divider().overlay(Theme.hairline)
+
+                HStack(spacing: 10) {
+                    Text("昵称")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 56, alignment: .leading)
+                    TextField("显示名称", text: $displayNameInput)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                    Picker("每周起始", selection: $weekStartsOnInput) {
+                        Text("周一").tag(1)
+                        Text("周日").tag(0)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 108)
+                    Button("保存偏好") {
+                        Task {
+                            await store.updateUserPreferences(
+                                displayName: displayNameInput,
+                                weekStartsOn: weekStartsOnInput
+                            )
+                        }
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 }
 
                 Divider().overlay(Theme.hairline)
@@ -63,6 +105,20 @@ struct SettingsView: View {
                             .foregroundStyle(Theme.muted)
                     }
                 }
+
+                if !store.offlineQueue.isEmpty {
+                    HStack {
+                        Label("待补传离线操作：\(store.offlineQueue.count) 条", systemImage: "icloud.and.arrow.up")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.warning)
+                        Spacer()
+                        Button(store.flushingOfflineQueue ? "同步中…" : "立即同步") {
+                            Task { await store.flushOfflineQueue() }
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .disabled(store.flushingOfflineQueue)
+                    }
+                }
             } else {
                 Text("尚未登录，请在主窗口完成统一账号、邮箱或扫码登录。")
                     .font(.system(size: 13))
@@ -73,9 +129,9 @@ struct SettingsView: View {
 
     private var wsStateText: String {
         switch store.wsState {
-        case .connected: return "WebSocket 已连接"
+        case .connected: return "WebSocket 已连接（自动心跳保活）"
         case .connecting: return "连接中…"
-        case .disconnected: return "离线 / 重连中"
+        case .disconnected: return "离线 / 自动重连中"
         }
     }
 
@@ -107,20 +163,19 @@ struct SettingsView: View {
             Toggle("在顶部菜单栏显示 Vital 图标与今日计数", isOn: $store.showMenuBarIcon)
                 .font(.system(size: 13))
 
-            Toggle("显示桌面常驻小组件（今日待办 & 快速新建，⌥⌘W）", isOn: $store.showDesktopWidget)
+            Toggle("显示桌面常驻小组件（今日待办 & 速记，⌥⌘W）", isOn: $store.showDesktopWidget)
                 .font(.system(size: 13))
 
             HStack {
-                Text("全局快速新建热键")
+                Toggle("启用全局快速新建热键（⌃⌥⌘V）", isOn: $store.globalHotKeyEnabled)
                     .font(.system(size: 13))
-                    .foregroundStyle(Theme.ink)
                 Spacer()
                 Text("⌃⌥⌘V")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Theme.accent)
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(store.globalHotKeyEnabled ? Theme.accent : Theme.tertiary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Theme.selected, in: RoundedRectangle(cornerRadius: 6))
+                    .background(store.globalHotKeyEnabled ? Theme.selected : Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 6))
             }
         }
     }
@@ -177,6 +232,37 @@ struct SettingsView: View {
                     store.calendarService.openSystemCalendarPrivacySettings()
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            }
+
+            if !store.availableCalendars.isEmpty {
+                Divider().overlay(Theme.hairline)
+                Text("选择需要同步的日历源（默认排除节假日与订阅日历，避免超 200 条上限）")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.muted)
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(store.availableCalendars) { cal in
+                        let checked: Bool = {
+                            if let selected = store.selectedCalendarIds {
+                                return selected.contains(cal.id)
+                            }
+                            return !cal.isSubscribed
+                        }()
+                        Toggle(isOn: Binding(
+                            get: { checked },
+                            set: { _ in store.toggleCalendarSelection(cal.id) }
+                        )) {
+                            HStack(spacing: 6) {
+                                Text(cal.title)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Theme.ink)
+                                Text("(\(cal.sourceTitle)\(cal.isSubscribed ? " · 订阅" : ""))")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.tertiary)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                }
             }
         }
     }

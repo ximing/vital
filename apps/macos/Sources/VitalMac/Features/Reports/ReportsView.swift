@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ReportsView: View {
@@ -5,15 +6,17 @@ struct ReportsView: View {
     @State private var editTitle: String = ""
     @State private var editBody: String = ""
     @State private var previewMode: Bool = false
+    @State private var showReviewSidebar: Bool = true
     @State private var saving: Bool = false
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
+    @State private var autoSaveTask: Task<Void, Never>?
 
     var body: some View {
         HStack(spacing: 0) {
             leftListColumn
-                .frame(width: 268)
+                .frame(width: 220)
                 .background(Theme.canvas)
 
             Divider().overlay(Theme.hairline)
@@ -21,6 +24,13 @@ struct ReportsView: View {
             editorColumn
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.surface)
+
+            if showReviewSidebar, let review = store.selectedReportReview {
+                Divider().overlay(Theme.hairline)
+                reviewSidebar(review)
+                    .frame(width: 248)
+                    .background(Theme.canvas)
+            }
         }
         .onChange(of: store.selectedReport?.id) { _, _ in
             if let rep = store.selectedReport {
@@ -32,14 +42,23 @@ struct ReportsView: View {
                 loadReport(rep)
             }
         }
+        .onDisappear {
+            autoSaveTask?.cancel()
+            if dirty, let rep = store.selectedReport {
+                store.saveReportDraft(reportId: rep.id, title: editTitle, bodyMd: editBody, baseRevision: rep.revision, immediate: true)
+            }
+        }
     }
 
     private var leftListColumn: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("回顾与复盘")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(Theme.ink)
+                HStack {
+                    Text("回顾与复盘")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(Theme.ink)
+                    Spacer()
+                }
 
                 Picker("周期", selection: $store.reportPeriodType) {
                     ForEach(ReportPeriodType.allCases) { period in
@@ -49,7 +68,27 @@ struct ReportsView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .onChange(of: store.reportPeriodType) { _, _ in
+                    store.reportAnchorDate = Date()
                     Task { await store.refreshReports() }
+                }
+
+                // Period prev / current / next navigation
+                HStack(spacing: 6) {
+                    Button { store.shiftReportPeriod(-1) } label: {
+                        Image(systemName: "chevron.left").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+
+                    Button("本期") {
+                        store.reportAnchorDate = Date()
+                        Task { await store.refreshReports() }
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+
+                    Button { store.shiftReportPeriod(1) } label: {
+                        Image(systemName: "chevron.right").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 }
 
                 if let ov = store.reportOverview {
@@ -92,9 +131,10 @@ struct ReportsView: View {
                                         .font(.system(size: 13.5, weight: active ? .semibold : .regular))
                                         .foregroundStyle(active ? Theme.accent : Theme.ink)
                                         .lineLimit(1)
-                                    Text("\(item.periodStart) ~ \(item.periodEnd)")
+                                    Text(item.periodStart == item.periodEnd ? item.periodStart : "\(item.periodStart) ~ \(item.periodEnd)")
                                         .font(.system(size: 11).monospacedDigit())
                                         .foregroundStyle(Theme.tertiary)
+                                        .lineLimit(1)
                                 }
                                 Spacer()
                                 if hasDraft {
@@ -131,35 +171,47 @@ struct ReportsView: View {
     private var editorColumn: some View {
         if let report = store.selectedReport {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(report.type.label) · v\(report.revision)")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.accent)
-                        Text("\(report.periodStart) 至 \(report.periodEnd)")
+                            .lineLimit(1)
+                        Text(report.periodStart == report.periodEnd ? report.periodStart : "\(report.periodStart) ~ \(report.periodEnd)")
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
 
                     if recoveredDraft {
-                        Text("已恢复本机草稿")
-                            .font(.system(size: 11.5, weight: .medium))
+                        Text("已恢复草稿")
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Theme.warning)
+                            .lineLimit(1)
+                    } else if saving {
+                        Text("保存中…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
                     } else if dirty {
                         Text("未保存")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11))
                             .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
-                    Button("填充本期汇总") {
+                    Button("填充汇总") {
                         Task {
                             await store.fillCurrentReport(report)
                             if let updated = store.selectedReport { loadReport(updated) }
                         }
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                     Button {
                         Task { await store.generateCurrentReportAI(report) }
@@ -167,36 +219,59 @@ struct ReportsView: View {
                         Label("AI 生成", systemImage: "sparkles")
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
-                    Button(previewMode ? "继续编辑" : "预览") {
+                    Button(previewMode ? "编辑" : "预览") {
                         previewMode.toggle()
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                     Button {
-                        Task { await save(report) }
+                        showReviewSidebar.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                            .foregroundStyle(showReviewSidebar ? Theme.accent : Theme.muted)
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .help("切换本期回顾与引用面板")
+
+                    Button {
+                        Task { await save(report, silent: false) }
                     } label: {
                         if saving {
                             ProgressView().controlSize(.small).tint(Theme.onAccent)
                         } else {
-                            Text("保存 (⌘↵)")
+                            Text("保存")
                         }
                     }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("立即保存 (⌘↩)")
                     .disabled(saving)
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 12)
 
                 if let conflict = store.reportConflictMessage {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.danger)
                         Text("版本冲突：\(conflict)")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(Theme.danger)
+                            .lineLimit(2)
                         Spacer()
-                        Button("重新加载服务端版本") {
+                        Button("复制本机内容") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(editBody, forType: .string)
+                            store.showToast("已将本机草稿复制到剪贴板")
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        Button("加载服务端版") {
                             Task {
                                 await store.openReport(id: report.id)
                                 if let fresh = store.selectedReport {
@@ -205,9 +280,9 @@ struct ReportsView: View {
                                 }
                             }
                         }
-                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .buttonStyle(VitalDangerButtonStyle(compact: true))
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(Theme.dangerSoft)
                 }
@@ -219,29 +294,40 @@ struct ReportsView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(Theme.ink)
-                        .onChange(of: editTitle) { _, _ in cacheDraft(for: report) }
+                        .onChange(of: editTitle) { _, _ in onBodyOrTitleEdited(for: report) }
 
                     if previewMode {
                         ScrollView {
-                            MarkdownDocumentView(markdown: editBody, fontSize: 14.5)
-                                .padding(.vertical, 6)
+                            MarkdownDocumentView(
+                                markdown: editBody,
+                                fontSize: 14.5,
+                                embeds: report.embeds,
+                                onOpenEntity: { kind, id in
+                                    if kind == "task" {
+                                        store.openFromNotificationURL("/todos/lists/smart:today?task=\(id)")
+                                    } else if kind == "inbox" {
+                                        store.openFromNotificationURL("/inbox/\(id)")
+                                    }
+                                }
+                            )
+                            .padding(.vertical, 6)
                         }
                     } else {
                         NativeTextEditor(
                             text: $editBody,
                             fontSize: 14,
-                            placeholder: "写下本期的完成情况、反思与下阶段计划…（支持 Markdown，⌘↵ 保存）",
+                            placeholder: "写下本期的完成情况、反思与下阶段计划…（停输自动保存，或从右侧插入任务/收集引用）",
                             onCommit: {
-                                Task { await save(report) }
+                                Task { await save(report, silent: false) }
                             }
                         )
                         .padding(8)
                         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-                        .onChange(of: editBody) { _, _ in cacheDraft(for: report) }
+                        .onChange(of: editBody) { _, _ in onBodyOrTitleEdited(for: report) }
                     }
                 }
-                .padding(20)
+                .padding(18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
@@ -259,6 +345,118 @@ struct ReportsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func reviewSidebar(_ review: ReportReview) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("本期回顾与引用")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(Theme.ink)
+
+                if !review.completed.isEmpty {
+                    reviewGroupHeader("已完成任务（\(review.completed.count)）")
+                    ForEach(review.completed.prefix(15)) { t in
+                        reviewInsertRow(icon: "checkmark.circle.fill", color: Theme.accent, title: t.title) {
+                            insertEntityToken(kind: "task", id: t.taskId)
+                        }
+                    }
+                }
+
+                if !review.carried.isEmpty {
+                    reviewGroupHeader("顺延 / 待推进（\(review.carried.count)）")
+                    ForEach(review.carried.prefix(10)) { t in
+                        reviewInsertRow(icon: "arrow.uturn.right.circle", color: Theme.warning, title: t.title) {
+                            insertEntityToken(kind: "task", id: t.taskId)
+                        }
+                    }
+                }
+
+                if !review.captured.isEmpty {
+                    reviewGroupHeader("本期收集（\(review.captured.count)）")
+                    ForEach(review.captured.prefix(10)) { item in
+                        reviewInsertRow(icon: "doc.text", color: Theme.muted, title: item.title) {
+                            insertEntityToken(kind: "inbox", id: item.inboxId)
+                        }
+                    }
+                }
+
+                if !review.habitProgress.isEmpty {
+                    reviewGroupHeader("习惯进度")
+                    ForEach(review.habitProgress) { h in
+                        HStack {
+                            Text(h.title)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(h.target.map { "\(h.done)/\($0)" } ?? "\(h.done) 次")
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+
+                if review.completed.isEmpty && review.carried.isEmpty && review.captured.isEmpty && review.habitProgress.isEmpty {
+                    Text("本期尚无已完成任务或收集记录。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private func reviewGroupHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(Theme.tertiary)
+            .padding(.top, 2)
+    }
+
+    private func reviewInsertRow(icon: String, color: Color, title: String, onInsert: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 12))
+                .foregroundStyle(color)
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button("+ 引用") { onInsert() }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Theme.selected, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .padding(7)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private func insertEntityToken(kind: String, id: String) {
+        let token = "[[\(kind):\(id)]]"
+        if editBody.contains(token) {
+            store.showToast("正文中已包含该引用")
+            return
+        }
+        if editBody.isEmpty {
+            editBody = token + "\n"
+        } else if editBody.hasSuffix("\n") {
+            editBody += token + "\n"
+        } else {
+            editBody += "\n" + token + "\n"
+        }
+        if let report = store.selectedReport {
+            onBodyOrTitleEdited(for: report)
+        }
+        store.showToast("已插入引用到复盘正文")
     }
 
     private func loadReport(_ report: VitalReport) {
@@ -279,17 +477,29 @@ struct ReportsView: View {
         }
     }
 
-    private func cacheDraft(for report: VitalReport) {
+    private func onBodyOrTitleEdited(for report: VitalReport) {
         guard !isHydrating else { return }
-        if editTitle == report.title && editBody == report.bodyMd { return }
+        if editTitle == report.title && editBody == report.bodyMd {
+            dirty = false
+            store.clearReportDraft(reportId: report.id)
+            return
+        }
         dirty = true
-        store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: report.revision)
+        store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: report.revision, immediate: false)
+        autoSaveTask?.cancel()
+        autoSaveTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, dirty, !saving, store.reportConflictMessage == nil,
+                  let current = store.selectedReport, current.id == report.id else { return }
+            await save(current, silent: true)
+        }
     }
 
-    private func save(_ report: VitalReport) async {
+    private func save(_ report: VitalReport, silent: Bool) async {
+        autoSaveTask?.cancel()
         saving = true
         defer { saving = false }
-        if let saved = await store.saveReport(report, title: editTitle, bodyMd: editBody) {
+        if let saved = await store.saveReport(report, title: editTitle, bodyMd: editBody, silentToast: silent) {
             dirty = false
             recoveredDraft = false
             loadReport(saved)

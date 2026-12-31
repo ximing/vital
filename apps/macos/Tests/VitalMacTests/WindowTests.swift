@@ -96,8 +96,14 @@ final class WindowTests: XCTestCase {
             CalendarInstance(
                 taskId: t1.id, listId: t1.listId, title: t1.title,
                 occurrenceAt: VitalDate.formatISO(Date()),
-                endsAt: VitalDate.formatISO(Date().addingTimeInterval(3600)),
+                endsAt: VitalDate.formatISO(Date().addingTimeInterval(5400)),
                 habitId: nil, calendarKey: nil, isAllDay: false, status: .doing, priority: 3, pinned: true
+            ),
+            CalendarInstance(
+                taskId: "t-overlap", listId: t1.listId, title: "并行评审会议（重叠分列）",
+                occurrenceAt: VitalDate.formatISO(Date().addingTimeInterval(1800)),
+                endsAt: VitalDate.formatISO(Date().addingTimeInterval(5400)),
+                habitId: nil, calendarKey: "mac:cal-overlap-1", isAllDay: false, status: .todo, priority: 2, pinned: false
             ),
             CalendarInstance(
                 taskId: t2.id, listId: t2.listId, title: "团队同步例会（系统日历）",
@@ -132,6 +138,17 @@ final class WindowTests: XCTestCase {
             bodyMd: "## 今日推进\n- 完成 Vital macOS 原生 Swift 客户端一期工程\n- 保留 Tauri 三端构建并新增独立原生 DMG 打包",
             embeds: nil
         )
+        store.selectedReportReview = ReportReview(
+            reportId: "rep-1", type: .daily, periodStart: "2026-12-31", periodEnd: "2026-12-31",
+            completed: [ReportReviewTask(taskId: t1.id, title: t1.title, priority: 3, status: .done, dueAt: nowISO, completedAt: nowISO, completionId: "c1", listId: t1.listId)],
+            carried: [ReportCarriedTask(taskId: t2.id, title: t2.title, priority: 1, dueAt: nowISO, listId: t2.listId, status: .todo, completedAt: nil, completionId: nil, deleted: false)],
+            captured: [ReportReviewInbox(inboxId: inb1.id, title: inb1.title, status: "unread", capturedAt: nowISO)],
+            habitProgress: [ReviewHabitProgress(habitId: "h-1", title: "晨间喝水 8 杯", done: 5, target: 8)]
+        )
+        store.availableCalendars = [
+            CalendarSourceInfo(id: "cal-work", title: "工作日程", sourceTitle: "iCloud", isSubscribed: false),
+            CalendarSourceInfo(id: "cal-holiday", title: "中国大陆节假日", sourceTitle: "已订阅", isSubscribed: true),
+        ]
         store.syncWidgetAndBadge()
         return store
     }

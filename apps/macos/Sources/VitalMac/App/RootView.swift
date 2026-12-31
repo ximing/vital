@@ -86,6 +86,21 @@ struct RootView: View {
 
             // Bottom utility rail
             VStack(spacing: 4) {
+                if !store.offlineQueue.isEmpty {
+                    railItem(
+                        icon: "icloud.and.arrow.up",
+                        title: "待补传 (\(store.offlineQueue.count))",
+                        active: false,
+                        badge: store.offlineQueue.count
+                    ) {
+                        Task { await store.flushOfflineQueue() }
+                    }
+                }
+
+                railItem(icon: "safari", title: "打开网页版", active: false, badge: nil) {
+                    store.openWebInBrowser()
+                }
+
                 railItem(
                     icon: store.sidebarCollapsed ? "sidebar.left" : "sidebar.leading",
                     title: store.sidebarCollapsed ? "展开侧栏" : "收起侧栏",

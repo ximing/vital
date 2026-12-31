@@ -63,6 +63,8 @@
 				<string>public.utf8-plain-text</string>
 				<string>public.url</string>
 				<string>public.file-url</string>
+				<string>public.png</string>
+				<string>public.tiff</string>
 			</array>
 		</dict>
 	</array>

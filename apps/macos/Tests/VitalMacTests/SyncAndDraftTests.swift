@@ -13,18 +13,40 @@ final class SyncAndDraftTests: XCTestCase {
         let draftA = TaskDraft(taskId: "t1", title: "A 的草稿", notes: "笔记 A", baseUpdatedAt: "2026-12-31T08:00:00Z", savedAt: Date())
         let draftB = TaskDraft(taskId: "t1", title: "B 的草稿", notes: "笔记 B", baseUpdatedAt: "2026-12-31T08:00:00Z", savedAt: Date())
 
-        store.saveTaskDraft(draftA, origin: "https://vital.aimo.plus", userId: "user-a")
-        store.saveTaskDraft(draftB, origin: "https://vital.aimo.plus", userId: "user-b")
+        store.saveTaskDraft(draftA, origin: "https://vital.aimo.plus", userId: "user-a", immediate: true)
+        store.saveTaskDraft(draftB, origin: "https://vital.aimo.plus", userId: "user-b", immediate: true)
         store.saveSyncCursor("s1|2026-12-31T08:00:00Z||2026-12-31T08:00:00Z||2026-12-31T08:00:00Z|", origin: "https://vital.aimo.plus", userId: "user-a")
+        store.flushAllSync()
 
-        XCTAssertEqual(store.loadTaskDrafts(origin: "https://vital.aimo.plus", userId: "user-a")["t1"]?.title, "A 的草稿")
-        XCTAssertEqual(store.loadTaskDrafts(origin: "https://vital.aimo.plus", userId: "user-b")["t1"]?.title, "B 的草稿")
-        XCTAssertNotNil(store.loadSyncCursor(origin: "https://vital.aimo.plus", userId: "user-a"))
-        XCTAssertNil(store.loadSyncCursor(origin: "https://vital.aimo.plus", userId: "user-b"))
+        // Reload via fresh AccountStore instance to verify real disk persistence
+        let freshStore = AccountStore(baseDirectory: tempDir)
+        XCTAssertEqual(freshStore.loadTaskDrafts(origin: "https://vital.aimo.plus", userId: "user-a")["t1"]?.title, "A 的草稿")
+        XCTAssertEqual(freshStore.loadTaskDrafts(origin: "https://vital.aimo.plus", userId: "user-b")["t1"]?.title, "B 的草稿")
+        XCTAssertNotNil(freshStore.loadSyncCursor(origin: "https://vital.aimo.plus", userId: "user-a"))
+        XCTAssertNil(freshStore.loadSyncCursor(origin: "https://vital.aimo.plus", userId: "user-b"))
 
         store.removeTaskDraft(taskId: "t1", origin: "https://vital.aimo.plus", userId: "user-a")
+        store.flushAllSync()
         XCTAssertTrue(store.loadTaskDrafts(origin: "https://vital.aimo.plus", userId: "user-a").isEmpty)
         XCTAssertEqual(store.loadTaskDrafts(origin: "https://vital.aimo.plus", userId: "user-b")["t1"]?.title, "B 的草稿")
+    }
+
+    func testOfflineQueueAndCalendarFilterPersistence() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-queue-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = AccountStore(baseDirectory: tempDir)
+        let op = OfflineOperation(kind: .createTask, payload: ["title": "离线任务", "listId": "l1"])
+        store.saveOfflineQueue([op], origin: "https://vital.aimo.plus", userId: "u1")
+        store.saveSelectedCalendarIds(["cal-work", "cal-home"], origin: "https://vital.aimo.plus", userId: "u1")
+
+        let loadedQueue = store.loadOfflineQueue(origin: "https://vital.aimo.plus", userId: "u1")
+        XCTAssertEqual(loadedQueue.count, 1)
+        XCTAssertEqual(loadedQueue.first?.payload["title"], "离线任务")
+
+        let loadedCals = store.loadSelectedCalendarIds(origin: "https://vital.aimo.plus", userId: "u1")
+        XCTAssertEqual(loadedCals, Set(["cal-work", "cal-home"]))
     }
 
     func testReportDraftRoundTrip() {
