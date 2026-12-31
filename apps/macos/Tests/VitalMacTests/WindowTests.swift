@@ -113,6 +113,8 @@ final class WindowTests: XCTestCase {
             ),
         ]
 
+        store.todayCalendarInstances = store.calendarInstances
+
         let inb1 = InboxItem(
             id: "inb-1", title: "Mineral Garden 桌面视觉规范笔记", outcomeId: out1.id,
             originalUrl: "https://vital.aimo.plus", canonicalUrl: nil,
@@ -130,10 +132,10 @@ final class WindowTests: XCTestCase {
             VitalHabit(id: "h-2", name: "睡前阅读 30 分钟", kind: "daily", targetCount: nil, windowStart: nil, windowEnd: nil, active: true, createdBy: "user", sortOrder: 1, outcomeId: nil, todayDone: 1, todayTotal: 1),
         ]
 
-        let repItem = ReportListItem(id: "rep-1", type: .daily, periodStart: "2026-12-31", periodEnd: "2026-12-31", title: "2026-12-31 日复盘", revision: 2, snapshotAt: nil, createdAt: nowISO, updatedAt: nowISO)
+        let repItem = ReportListItem(id: "rep-1", type: .daily, periodStart: "2026-12-31", periodEnd: "2027-01-01", title: "2026-12-31 日复盘", revision: 2, snapshotAt: nil, createdAt: nowISO, updatedAt: nowISO)
         store.reportList = [repItem]
         store.selectedReport = VitalReport(
-            id: "rep-1", type: .daily, periodStart: "2026-12-31", periodEnd: "2026-12-31",
+            id: "rep-1", type: .daily, periodStart: "2026-12-31", periodEnd: "2027-01-01",
             title: "2026-12-31 日复盘", revision: 2, snapshotAt: nil, createdAt: nowISO, updatedAt: nowISO,
             bodyMd: "## 今日推进\n- 完成 Vital macOS 原生 Swift 客户端一期工程\n- 保留 Tauri 三端构建并新增独立原生 DMG 打包",
             embeds: nil

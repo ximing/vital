@@ -40,12 +40,14 @@ final class SyncAndDraftTests: XCTestCase {
         let op = OfflineOperation(kind: .createTask, payload: ["title": "离线任务", "listId": "l1"])
         store.saveOfflineQueue([op], origin: "https://vital.aimo.plus", userId: "u1")
         store.saveSelectedCalendarIds(["cal-work", "cal-home"], origin: "https://vital.aimo.plus", userId: "u1")
+        store.flushAllSync()
 
-        let loadedQueue = store.loadOfflineQueue(origin: "https://vital.aimo.plus", userId: "u1")
+        let fresh = AccountStore(baseDirectory: tempDir)
+        let loadedQueue = fresh.loadOfflineQueue(origin: "https://vital.aimo.plus", userId: "u1")
         XCTAssertEqual(loadedQueue.count, 1)
         XCTAssertEqual(loadedQueue.first?.payload["title"], "离线任务")
 
-        let loadedCals = store.loadSelectedCalendarIds(origin: "https://vital.aimo.plus", userId: "u1")
+        let loadedCals = fresh.loadSelectedCalendarIds(origin: "https://vital.aimo.plus", userId: "u1")
         XCTAssertEqual(loadedCals, Set(["cal-work", "cal-home"]))
     }
 
@@ -114,6 +116,68 @@ final class SyncAndDraftTests: XCTestCase {
         // Second scan must deduplicate
         let second = engine.scanDueTasks([task], now: now, stickyEnabled: true, systemNotificationsEnabled: false)
         XCTAssertEqual(second.count, 0)
+        XCTAssertEqual(triggered.count, 1)
+    }
+
+    func testOffsetReminderScanAndCrossChannelDedupe() {
+        let engine = NotificationEngine()
+        var triggered: [StickyAlertItem] = []
+        engine.onTriggerStickyAlert = { triggered.append($0) }
+
+        let now = Date()
+        // Due in 13 minutes with 15-minute offset reminder (so trigger was 2 minutes ago; server sets `reminderAt: nil`)
+        let dueIn13m = VitalDate.formatISOUTC(now.addingTimeInterval(13 * 60))
+        let task = VitalTask(
+            id: "task-offset-1",
+            listId: "list-1",
+            parentId: nil,
+            outcomeId: nil,
+            title: "周会前准备",
+            notes: "",
+            status: .todo,
+            priority: 2,
+            pinned: false,
+            estimateMinutes: 30,
+            deferCount: 0,
+            delegable: false,
+            habitId: nil,
+            habitSeq: nil,
+            calendarKey: nil,
+            agentScheduled: false,
+            isMilestone: false,
+            dueAt: dueIn13m,
+            startAt: nil,
+            reminderMode: "offset",
+            reminderOffsetMinutes: 15,
+            reminderAt: nil,
+            isAllDay: false,
+            timezone: "Asia/Shanghai",
+            recurrence: nil,
+            recurrenceKind: nil,
+            recurrenceDtstart: nil,
+            completedAt: nil,
+            completionId: nil,
+            sortOrder: 0,
+            tagIds: [],
+            deletedAt: nil,
+            createdAt: dueIn13m,
+            updatedAt: dueIn13m
+        )
+
+        // First, offset reminder fires locally
+        let fired = engine.scanDueTasks([task], now: now, stickyEnabled: true, systemNotificationsEnabled: false)
+        XCTAssertEqual(fired.count, 1)
+        XCTAssertEqual(triggered.count, 1)
+
+        // Subsequent WS `notify` for the same task within 10 minutes must be deduplicated
+        let wsAlert = StickyAlertItem(
+            id: "ws-server-notif-999",
+            title: "周会前准备",
+            body: "距离到期还有 15 分钟",
+            url: "/todos/lists/list-1?task=task-offset-1"
+        )
+        let delivered = engine.deliver(alert: wsAlert, stickyEnabled: true, systemNotificationsEnabled: false, now: now.addingTimeInterval(30))
+        XCTAssertFalse(delivered)
         XCTAssertEqual(triggered.count, 1)
     }
 }

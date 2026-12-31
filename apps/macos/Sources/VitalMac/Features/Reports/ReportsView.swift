@@ -5,6 +5,7 @@ struct ReportsView: View {
     @ObservedObject var store: VitalStore
     @State private var editTitle: String = ""
     @State private var editBody: String = ""
+    @State private var baseRevision: Int = 0
     @State private var previewMode: Bool = false
     @State private var showReviewSidebar: Bool = true
     @State private var saving: Bool = false
@@ -37,6 +38,14 @@ struct ReportsView: View {
                 loadReport(rep)
             }
         }
+        .onChange(of: store.selectedReport?.revision) { _, newRev in
+            guard let rep = store.selectedReport, !isHydrating, !saving, let newRev, newRev != baseRevision else { return }
+            if !dirty {
+                loadReport(rep)
+            } else {
+                store.reportConflictMessage = "复盘已在其他设备修改（最新 v\(newRev)），可复制本机内容或加载服务端版"
+            }
+        }
         .onAppear {
             if let rep = store.selectedReport {
                 loadReport(rep)
@@ -45,7 +54,7 @@ struct ReportsView: View {
         .onDisappear {
             autoSaveTask?.cancel()
             if dirty, let rep = store.selectedReport {
-                store.saveReportDraft(reportId: rep.id, title: editTitle, bodyMd: editBody, baseRevision: rep.revision, immediate: true)
+                store.saveReportDraft(reportId: rep.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: true)
             }
         }
     }
@@ -89,6 +98,7 @@ struct ReportsView: View {
                         Image(systemName: "chevron.right").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .disabled(!store.canShiftReportForward)
                 }
 
                 if let ov = store.reportOverview {
@@ -131,7 +141,7 @@ struct ReportsView: View {
                                         .font(.system(size: 13.5, weight: active ? .semibold : .regular))
                                         .foregroundStyle(active ? Theme.accent : Theme.ink)
                                         .lineLimit(1)
-                                    Text(item.periodStart == item.periodEnd ? item.periodStart : "\(item.periodStart) ~ \(item.periodEnd)")
+                                    Text(VitalDate.displayReportPeriod(start: item.periodStart, end: item.periodEnd))
                                         .font(.system(size: 11).monospacedDigit())
                                         .foregroundStyle(Theme.tertiary)
                                         .lineLimit(1)
@@ -177,7 +187,7 @@ struct ReportsView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)
-                        Text(report.periodStart == report.periodEnd ? report.periodStart : "\(report.periodStart) ~ \(report.periodEnd)")
+                        Text(VitalDate.displayReportPeriod(start: report.periodStart, end: report.periodEnd))
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
@@ -205,7 +215,12 @@ struct ReportsView: View {
 
                     Button("填充汇总") {
                         Task {
-                            await store.fillCurrentReport(report)
+                            await store.fillCurrentReport(
+                                report,
+                                dirtyTitle: dirty ? editTitle : nil,
+                                dirtyBody: dirty ? editBody : nil,
+                                baseRevision: baseRevision
+                            )
                             if let updated = store.selectedReport { loadReport(updated) }
                         }
                     }
@@ -213,14 +228,16 @@ struct ReportsView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
 
-                    Button {
-                        Task { await store.generateCurrentReportAI(report) }
-                    } label: {
-                        Label("AI 生成", systemImage: "sparkles")
+                    if report.type == .daily {
+                        Button {
+                            Task { await store.generateCurrentReportAI(report) }
+                        } label: {
+                            Label("AI 生成", systemImage: "sparkles")
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
 
                     Button(previewMode ? "编辑" : "预览") {
                         previewMode.toggle()
@@ -248,6 +265,7 @@ struct ReportsView: View {
                         }
                     }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .keyboardShortcut(.return, modifiers: .command)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .help("立即保存 (⌘↩)")
@@ -301,10 +319,10 @@ struct ReportsView: View {
                             MarkdownDocumentView(
                                 markdown: editBody,
                                 fontSize: 14.5,
-                                embeds: report.embeds,
+                                embeds: mergedEmbeds(for: report),
                                 onOpenEntity: { kind, id in
                                     if kind == "task" {
-                                        store.openFromNotificationURL("/todos/lists/smart:today?task=\(id)")
+                                        store.openFromNotificationURL("/todos?task=\(id)")
                                     } else if kind == "inbox" {
                                         store.openFromNotificationURL("/inbox/\(id)")
                                     }
@@ -347,16 +365,43 @@ struct ReportsView: View {
         }
     }
 
+    /// Merges server-hydrated `report.embeds` with `selectedReportReview` so freshly clicked `+ 引用` resolves immediately in Preview.
+    private func mergedEmbeds(for report: VitalReport) -> ReportEmbeds {
+        var taskMap = report.embeds?.tasks ?? [:]
+        var inboxMap = report.embeds?.inbox ?? [:]
+        if let review = store.selectedReportReview {
+            for t in review.completed where t.completionId != nil {
+                if taskMap[t.taskId] == nil {
+                    taskMap[t.taskId] = ReportTaskEmbed(id: t.taskId, title: t.title, status: t.status, deletedAt: nil)
+                }
+            }
+            for t in review.carried {
+                if taskMap[t.taskId] == nil {
+                    taskMap[t.taskId] = ReportTaskEmbed(id: t.taskId, title: t.title, status: t.status, deletedAt: t.deleted ? "deleted" : nil)
+                }
+            }
+            for i in review.captured {
+                if inboxMap[i.inboxId] == nil {
+                    inboxMap[i.inboxId] = ReportInboxEmbed(id: i.inboxId, title: i.title, status: i.status, deletedAt: nil)
+                }
+            }
+        }
+        return ReportEmbeds(tasks: taskMap, inbox: inboxMap)
+    }
+
     private func reviewSidebar(_ review: ReportReview) -> some View {
-        ScrollView {
+        // Server places completed habits in `review.completed` with `completionId == nil` and `taskId == habitId`.
+        // Exclude those from task citation chips because `[[task:<habitId>]]` cannot resolve on the server.
+        let realCompletedTasks = review.completed.filter { $0.completionId != nil }
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("本期回顾与引用")
                     .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(Theme.ink)
 
-                if !review.completed.isEmpty {
-                    reviewGroupHeader("已完成任务（\(review.completed.count)）")
-                    ForEach(review.completed.prefix(15)) { t in
+                if !realCompletedTasks.isEmpty {
+                    reviewGroupHeader("已完成任务（\(realCompletedTasks.count)）")
+                    ForEach(realCompletedTasks.prefix(15)) { t in
                         reviewInsertRow(icon: "checkmark.circle.fill", color: Theme.accent, title: t.title) {
                             insertEntityToken(kind: "task", id: t.taskId)
                         }
@@ -461,12 +506,14 @@ struct ReportsView: View {
 
     private func loadReport(_ report: VitalReport) {
         isHydrating = true
-        if let draft = store.reportDrafts[report.id] {
+        if let draft = store.latestReportDraft(reportId: report.id) {
+            baseRevision = draft.baseRevision
             editTitle = draft.title
             editBody = draft.bodyMd
             recoveredDraft = true
             dirty = true
         } else {
+            baseRevision = report.revision
             editTitle = report.title
             editBody = report.bodyMd
             recoveredDraft = false
@@ -485,7 +532,7 @@ struct ReportsView: View {
             return
         }
         dirty = true
-        store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: report.revision, immediate: false)
+        store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
         autoSaveTask?.cancel()
         autoSaveTask = Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -499,7 +546,7 @@ struct ReportsView: View {
         autoSaveTask?.cancel()
         saving = true
         defer { saving = false }
-        if let saved = await store.saveReport(report, title: editTitle, bodyMd: editBody, silentToast: silent) {
+        if let saved = await store.saveReport(report, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, silentToast: silent) {
             dirty = false
             recoveredDraft = false
             loadReport(saved)

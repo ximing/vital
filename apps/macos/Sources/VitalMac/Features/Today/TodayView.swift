@@ -8,32 +8,44 @@ struct TodayView: View {
     @State private var energyMood: String = ""
     @State private var showEnergyForm: Bool = false
 
-    private var openTasks: [VitalTask] {
-        (store.todayDashboard?.tasks ?? []).filter { $0.status == .todo || $0.status == .doing }
+    private struct TodayBuckets {
+        let overdue: [VitalTask]
+        let regular: [VitalTask]
+        let done: [VitalTask]
+        var openCount: Int { overdue.count + regular.count }
     }
 
-    private var overdueTasks: [VitalTask] {
+    private func computeTodayBuckets() -> TodayBuckets {
+        let all = store.todayDashboard?.tasks ?? []
         let now = Date()
-        let todayStart = Calendar.current.startOfDay(for: now)
-        return openTasks.filter { task in
-            guard let due = VitalDate.parseISO(task.dueAt) else { return false }
-            return task.isAllDay ? (Calendar.current.startOfDay(for: due) < todayStart) : (due < now)
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: now)
+        var overdue: [VitalTask] = []
+        var regular: [VitalTask] = []
+        var done: [VitalTask] = []
+        for t in all {
+            switch t.status {
+            case .done:
+                done.append(t)
+            case .todo, .doing:
+                if let due = VitalDate.parseISO(t.dueAt),
+                   (t.isAllDay ? (cal.startOfDay(for: due) < todayStart) : (due < now)) {
+                    overdue.append(t)
+                } else {
+                    regular.append(t)
+                }
+            case .canceled:
+                break
+            }
         }
-    }
-
-    private var todayRegularTasks: [VitalTask] {
-        let overdueIds = Set(overdueTasks.map(\.id))
-        return openTasks.filter { !overdueIds.contains($0.id) }
-    }
-
-    private var doneTasks: [VitalTask] {
-        (store.todayDashboard?.tasks ?? []).filter { $0.status == .done }
+        return TodayBuckets(overdue: overdue, regular: regular, done: done)
     }
 
     var body: some View {
+        let buckets = computeTodayBuckets()
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                headerSection
+                headerSection(openCount: buckets.openCount)
                 quickAddBar
                 if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
                     nowRecommendationCard(dash.now)
@@ -42,12 +54,12 @@ struct TodayView: View {
                 // Main 2-column desktop overview
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 16) {
-                        if !overdueTasks.isEmpty {
-                            taskGroupCard(title: "已逾期", count: overdueTasks.count, accent: Theme.danger, items: overdueTasks)
+                        if !buckets.overdue.isEmpty {
+                            taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
                         }
-                        taskGroupCard(title: "今日待办", count: todayRegularTasks.count, accent: Theme.accent, items: todayRegularTasks)
-                        if !doneTasks.isEmpty {
-                            taskGroupCard(title: "今日已完成", count: doneTasks.count, accent: Theme.muted, items: doneTasks)
+                        taskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular)
+                        if !buckets.done.isEmpty {
+                            taskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -72,7 +84,7 @@ struct TodayView: View {
         }
     }
 
-    private var headerSection: some View {
+    private func headerSection(openCount: Int) -> some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("今天")
@@ -87,7 +99,7 @@ struct TodayView: View {
 
             if let pulse = store.todayDashboard?.pulse {
                 HStack(spacing: 12) {
-                    pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openTasks.count)")
+                    pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openCount)")
                     pulseChip(icon: "tray", label: "未读收集", value: "\(pulse.inboxPending)")
                     pulseChip(icon: "flame", label: "连续复盘", value: "\(pulse.reportStreak) 天")
                     if let upcoming = pulse.upcomingDay, let name = upcoming.name ?? upcoming.title {
@@ -196,8 +208,7 @@ struct TodayView: View {
                 ForEach(now.recommendations.prefix(3)) { rec in
                     Button {
                         store.activeSection = .todos
-                        store.selectedTaskId = rec.taskId
-                        Task { await store.loadTasks(listId: SmartListId.today.rawValue, reset: true) }
+                        Task { await store.openTaskDeepLink(listId: SmartListId.today.rawValue, taskId: rec.taskId) }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(rec.title)
@@ -280,8 +291,7 @@ struct TodayView: View {
 
             Button {
                 store.activeSection = .todos
-                store.selectedTaskId = task.id
-                Task { await store.loadTasks(listId: task.listId, reset: true) }
+                Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -324,7 +334,10 @@ struct TodayView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                Button("全部") { store.activeSection = .habits }
+                Button("全部") {
+                    store.activeSection = .habits
+                    Task { await store.refreshActiveSection() }
+                }
                     .buttonStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.accent)
@@ -346,6 +359,7 @@ struct TodayView: View {
                                 .foregroundStyle(completed ? Theme.accent : Theme.muted)
                         }
                         .buttonStyle(.plain)
+                        .disabled(completed)
 
                         Text(habit.name)
                             .font(.system(size: 13.5))
@@ -432,7 +446,8 @@ struct TodayView: View {
 
     private var todayCalendarCard: some View {
         let todayKey = VitalDate.ymd()
-        let todayEvents = store.calendarInstances.filter { inst in
+        let source = store.todayCalendarInstances.isEmpty ? store.calendarInstances : store.todayCalendarInstances
+        let todayEvents = source.filter { inst in
             guard let d = VitalDate.parseISO(inst.occurrenceAt) else { return false }
             return VitalDate.ymd(d) == todayKey
         }
@@ -442,7 +457,10 @@ struct TodayView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                Button("日程表") { store.activeSection = .schedule }
+                Button("日程表") {
+                    store.activeSection = .schedule
+                    Task { await store.refreshActiveSection() }
+                }
                     .buttonStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.accent)

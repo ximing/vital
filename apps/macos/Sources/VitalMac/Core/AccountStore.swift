@@ -1,14 +1,15 @@
 import CryptoKit
 import Foundation
 
-/// Per-account isolated local persistence with in-memory caching and debounced background disk writes
-/// so typing in long notes/reports never blocks the main thread.
+/// Per-account isolated local persistence with memoized paths, lock-free I/O,
+/// in-memory caches, and serialized background writes on `ioQueue`.
 final class AccountStore {
     private let baseDirectory: URL
     private let fileManager = FileManager.default
     private let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.account-store", qos: .utility)
     private let lock = NSLock()
 
+    private var directoryCache: [String: URL] = [:]
     private var taskDraftCache: [String: [String: TaskDraft]] = [:]
     private var reportDraftCache: [String: [String: ReportDraft]] = [:]
     private var pendingWrites: [String: DispatchWorkItem] = [:]
@@ -41,13 +42,23 @@ final class AccountStore {
 
     func accountDirectory(origin: String, userId: String) -> URL {
         let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        if let cached = directoryCache[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
         let digest = SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         let dir = baseDirectory.appendingPathComponent("accounts/\(digest)", isDirectory: true)
-        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        lock.lock()
+        directoryCache[key] = dir
+        lock.unlock()
         return dir
     }
 
-    private func writeAtomicallySync<T: Encodable>(_ value: T, to url: URL) {
+    private func writeAtomicallyOnIOQueue<T: Encodable>(_ value: T, to url: URL) {
         do {
             try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try Self.makeEncoder().encode(value)
@@ -57,7 +68,7 @@ final class AccountStore {
         }
     }
 
-    private func scheduleDebouncedWrite<T: Encodable>(
+    private func scheduleWrite<T: Encodable>(
         key: String,
         delay: TimeInterval,
         to url: URL,
@@ -65,14 +76,18 @@ final class AccountStore {
     ) {
         lock.lock()
         pendingWrites[key]?.cancel()
+        var itemRef: DispatchWorkItem!
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let value = snapshot()
-            self.writeAtomicallySync(value, to: url)
+            self.writeAtomicallyOnIOQueue(value, to: url)
             self.lock.lock()
-            self.pendingWrites.removeValue(forKey: key)
+            if self.pendingWrites[key] === itemRef {
+                self.pendingWrites.removeValue(forKey: key)
+            }
             self.lock.unlock()
         }
+        itemRef = work
         pendingWrites[key] = work
         lock.unlock()
 
@@ -83,7 +98,7 @@ final class AccountStore {
         }
     }
 
-    /// Synchronously flushes all pending debounced disk writes (call on quit / sign-out / tests).
+    /// Synchronously flushes all queued and debounced writes (call on quit / sign-out / tests).
     func flushAllSync() {
         lock.lock()
         let items = Array(pendingWrites.values)
@@ -101,13 +116,13 @@ final class AccountStore {
             for (key, drafts) in tCache {
                 let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
                 if parts.count == 2 {
-                    self.writeAtomicallySync(drafts, to: self.taskDraftsURL(origin: parts[0], userId: parts[1]))
+                    self.writeAtomicallyOnIOQueue(drafts, to: self.taskDraftsURL(origin: parts[0], userId: parts[1]))
                 }
             }
             for (key, drafts) in rCache {
                 let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
                 if parts.count == 2 {
-                    self.writeAtomicallySync(drafts, to: self.reportDraftsURL(origin: parts[0], userId: parts[1]))
+                    self.writeAtomicallyOnIOQueue(drafts, to: self.reportDraftsURL(origin: parts[0], userId: parts[1]))
                 }
             }
         }
@@ -118,7 +133,7 @@ final class AccountStore {
         return try? Self.makeDecoder().decode(type, from: data)
     }
 
-    // MARK: - Task Drafts (in-memory cached + 500ms debounced async disk write)
+    // MARK: - Task Drafts (in-memory cached + debounced serialized ioQueue write)
 
     private func taskDraftsURL(origin: String, userId: String) -> URL {
         accountDirectory(origin: origin, userId: userId).appendingPathComponent("task-drafts.json")
@@ -132,44 +147,29 @@ final class AccountStore {
             return cached
         }
         lock.unlock()
-        let loaded = read([String: TaskDraft].self, from: taskDraftsURL(origin: origin, userId: userId)) ?? [:]
+
+        let url = taskDraftsURL(origin: origin, userId: userId)
+        let loaded = read([String: TaskDraft].self, from: url) ?? [:]
         lock.lock()
-        taskDraftCache[key] = loaded
+        if taskDraftCache[key] == nil {
+            taskDraftCache[key] = loaded
+        }
+        let result = taskDraftCache[key] ?? loaded
         lock.unlock()
-        return loaded
+        return result
     }
 
     func saveTaskDraft(_ draft: TaskDraft, origin: String, userId: String, immediate: Bool = false) {
         let key = accountKey(origin: origin, userId: userId)
         let url = taskDraftsURL(origin: origin, userId: userId)
+        var existing = loadTaskDrafts(origin: origin, userId: userId)
         lock.lock()
-        var all = taskDraftCache[key] ?? (read([String: TaskDraft].self, from: url) ?? [:])
-        all[draft.taskId] = draft
-        taskDraftCache[key] = all
+        existing = taskDraftCache[key] ?? existing
+        existing[draft.taskId] = draft
+        taskDraftCache[key] = existing
         lock.unlock()
 
-        if immediate {
-            writeAtomicallySync(all, to: url)
-        } else {
-            scheduleDebouncedWrite(key: "task|\(key)", delay: 0.5, to: url) { [weak self] in
-                guard let self else { return [String: TaskDraft]() }
-                self.lock.lock()
-                defer { self.lock.unlock() }
-                return self.taskDraftCache[key] ?? [:]
-            }
-        }
-    }
-
-    func removeTaskDraft(taskId: String, origin: String, userId: String) {
-        let key = accountKey(origin: origin, userId: userId)
-        let url = taskDraftsURL(origin: origin, userId: userId)
-        lock.lock()
-        var all = taskDraftCache[key] ?? (read([String: TaskDraft].self, from: url) ?? [:])
-        let removed = all.removeValue(forKey: taskId) != nil
-        taskDraftCache[key] = all
-        lock.unlock()
-        guard removed else { return }
-        scheduleDebouncedWrite(key: "task|\(key)", delay: 0, to: url) { [weak self] in
+        scheduleWrite(key: "task|\(key)", delay: immediate ? 0 : 0.5, to: url) { [weak self] in
             guard let self else { return [String: TaskDraft]() }
             self.lock.lock()
             defer { self.lock.unlock() }
@@ -177,7 +177,25 @@ final class AccountStore {
         }
     }
 
-    // MARK: - Report Drafts (in-memory cached + 500ms debounced async disk write)
+    func removeTaskDraft(taskId: String, origin: String, userId: String) {
+        let key = accountKey(origin: origin, userId: userId)
+        let url = taskDraftsURL(origin: origin, userId: userId)
+        var existing = loadTaskDrafts(origin: origin, userId: userId)
+        lock.lock()
+        existing = taskDraftCache[key] ?? existing
+        let removed = existing.removeValue(forKey: taskId) != nil
+        taskDraftCache[key] = existing
+        lock.unlock()
+        guard removed else { return }
+        scheduleWrite(key: "task|\(key)", delay: 0, to: url) { [weak self] in
+            guard let self else { return [String: TaskDraft]() }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.taskDraftCache[key] ?? [:]
+        }
+    }
+
+    // MARK: - Report Drafts (in-memory cached + debounced serialized ioQueue write)
 
     private func reportDraftsURL(origin: String, userId: String) -> URL {
         accountDirectory(origin: origin, userId: userId).appendingPathComponent("report-drafts.json")
@@ -191,44 +209,47 @@ final class AccountStore {
             return cached
         }
         lock.unlock()
-        let loaded = read([String: ReportDraft].self, from: reportDraftsURL(origin: origin, userId: userId)) ?? [:]
+
+        let url = reportDraftsURL(origin: origin, userId: userId)
+        let loaded = read([String: ReportDraft].self, from: url) ?? [:]
         lock.lock()
-        reportDraftCache[key] = loaded
+        if reportDraftCache[key] == nil {
+            reportDraftCache[key] = loaded
+        }
+        let result = reportDraftCache[key] ?? loaded
         lock.unlock()
-        return loaded
+        return result
     }
 
     func saveReportDraft(_ draft: ReportDraft, origin: String, userId: String, immediate: Bool = false) {
         let key = accountKey(origin: origin, userId: userId)
         let url = reportDraftsURL(origin: origin, userId: userId)
+        var existing = loadReportDrafts(origin: origin, userId: userId)
         lock.lock()
-        var all = reportDraftCache[key] ?? (read([String: ReportDraft].self, from: url) ?? [:])
-        all[draft.reportId] = draft
-        reportDraftCache[key] = all
+        existing = reportDraftCache[key] ?? existing
+        existing[draft.reportId] = draft
+        reportDraftCache[key] = existing
         lock.unlock()
 
-        if immediate {
-            writeAtomicallySync(all, to: url)
-        } else {
-            scheduleDebouncedWrite(key: "report|\(key)", delay: 0.5, to: url) { [weak self] in
-                guard let self else { return [String: ReportDraft]() }
-                self.lock.lock()
-                defer { self.lock.unlock() }
-                return self.reportDraftCache[key] ?? [:]
-            }
+        scheduleWrite(key: "report|\(key)", delay: immediate ? 0 : 0.5, to: url) { [weak self] in
+            guard let self else { return [String: ReportDraft]() }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.reportDraftCache[key] ?? [:]
         }
     }
 
     func removeReportDraft(reportId: String, origin: String, userId: String) {
         let key = accountKey(origin: origin, userId: userId)
         let url = reportDraftsURL(origin: origin, userId: userId)
+        var existing = loadReportDrafts(origin: origin, userId: userId)
         lock.lock()
-        var all = reportDraftCache[key] ?? (read([String: ReportDraft].self, from: url) ?? [:])
-        let removed = all.removeValue(forKey: reportId) != nil
-        reportDraftCache[key] = all
+        existing = reportDraftCache[key] ?? existing
+        let removed = existing.removeValue(forKey: reportId) != nil
+        reportDraftCache[key] = existing
         lock.unlock()
         guard removed else { return }
-        scheduleDebouncedWrite(key: "report|\(key)", delay: 0, to: url) { [weak self] in
+        scheduleWrite(key: "report|\(key)", delay: 0, to: url) { [weak self] in
             guard let self else { return [String: ReportDraft]() }
             self.lock.lock()
             defer { self.lock.unlock() }
@@ -249,7 +270,7 @@ final class AccountStore {
     func saveSyncCursor(_ cursor: String, origin: String, userId: String) {
         let url = syncCursorURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in
-            self?.writeAtomicallySync(cursor, to: url)
+            self?.writeAtomicallyOnIOQueue(cursor, to: url)
         }
     }
 
@@ -267,7 +288,7 @@ final class AccountStore {
         let trimmed = Array(keys.suffix(250))
         let url = shownNotifsURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in
-            self?.writeAtomicallySync(trimmed, to: url)
+            self?.writeAtomicallyOnIOQueue(trimmed, to: url)
         }
     }
 
@@ -283,7 +304,9 @@ final class AccountStore {
 
     func saveOfflineQueue(_ queue: [OfflineOperation], origin: String, userId: String) {
         let url = offlineQueueURL(origin: origin, userId: userId)
-        writeAtomicallySync(queue, to: url)
+        ioQueue.async { [weak self] in
+            self?.writeAtomicallyOnIOQueue(queue, to: url)
+        }
     }
 
     // MARK: - Selected macOS EventKit Calendars
@@ -302,10 +325,13 @@ final class AccountStore {
 
     func saveSelectedCalendarIds(_ ids: Set<String>?, origin: String, userId: String) {
         let url = selectedCalendarsURL(origin: origin, userId: userId)
-        if let ids {
-            writeAtomicallySync(Array(ids).sorted(), to: url)
-        } else {
-            try? fileManager.removeItem(at: url)
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            if let ids {
+                self.writeAtomicallyOnIOQueue(Array(ids).sorted(), to: url)
+            } else {
+                try? self.fileManager.removeItem(at: url)
+            }
         }
     }
 }

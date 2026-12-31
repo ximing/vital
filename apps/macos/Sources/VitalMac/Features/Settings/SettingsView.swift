@@ -223,7 +223,7 @@ struct SettingsView: View {
                 }
                 Spacer()
                 Button("立即同步") {
-                    Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true) }
+                    Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 .disabled(!store.isAuthenticated)

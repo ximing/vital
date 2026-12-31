@@ -1,8 +1,22 @@
 import Foundation
 
+private final class SyncSocketDelegateProxy: NSObject, URLSessionWebSocketDelegate {
+    var onClose: ((URLSessionWebSocketTask, Int) -> Void)?
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        onClose?(webSocketTask, closeCode.rawValue)
+    }
+}
+
 /// Maintains a resilient WebSocket connection to `/api/v1/sync/events`:
-/// - Sends `hello` auth frame
-/// - Actively refreshes expired JWT on 4401 close code so background alerts stay alive beyond 15m TTL
+/// - Sends `hello` auth frame with 15s handshake timeout
+/// - Captures close codes via `URLSessionWebSocketDelegate` and proactively refreshes expired JWT on `4401`
+/// - Strictly guards every callback against stale sockets (`self.task === ws`) so teardowns never kill newer connections
 /// - Runs client-side `sendPing` keepalive every 35s with 10s timeout to detect half-open connections
 @MainActor
 final class SyncSocketClient {
@@ -20,13 +34,16 @@ final class SyncSocketClient {
     private var origin: String?
     private var tokenProvider: (() -> String)?
     private var tokenRefresher: (() async -> String?)?
+    private var delegateProxy: SyncSocketDelegateProxy?
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
     private var reconnectTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
+    private var handshakeTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var attempt = 0
     private var stopped = true
+    private var sleeping = false
     private var lastAuthRefreshAt: Date?
 
     func start(
@@ -39,27 +56,35 @@ final class SyncSocketClient {
         self.tokenProvider = tokenProvider
         self.tokenRefresher = tokenRefresher
         self.stopped = false
+        self.sleeping = false
         self.attempt = 0
         connect()
     }
 
     func stop() {
         stopped = true
+        sleeping = false
         reconnectTask?.cancel()
         reconnectTask = nil
-        receiveTask?.cancel()
-        receiveTask = nil
-        pingTask?.cancel()
-        pingTask = nil
-        task?.cancel(with: .goingAway, reason: nil)
-        task = nil
-        session?.invalidateAndCancel()
-        session = nil
-        setState(.disconnected)
+        teardownSocketOnly()
+    }
+
+    func pauseForSleep() {
+        guard !stopped else { return }
+        sleeping = true
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        teardownSocketOnly()
+    }
+
+    func resumeFromWake() {
+        guard !stopped else { return }
+        sleeping = false
+        reconnectIfNeeded(force: true)
     }
 
     func reconnectIfNeeded(force: Bool = false) {
-        guard !stopped else { return }
+        guard !stopped, !sleeping else { return }
         if force {
             teardownSocketOnly()
         }
@@ -79,8 +104,12 @@ final class SyncSocketClient {
     private func teardownSocketOnly() {
         receiveTask?.cancel()
         receiveTask = nil
+        handshakeTask?.cancel()
+        handshakeTask = nil
         pingTask?.cancel()
         pingTask = nil
+        delegateProxy?.onClose = nil
+        delegateProxy = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         session?.invalidateAndCancel()
@@ -89,17 +118,25 @@ final class SyncSocketClient {
     }
 
     private func connect() {
-        guard !stopped, let origin, let tokenProvider else { return }
+        guard !stopped, !sleeping, let origin, let tokenProvider else { return }
         let token = tokenProvider()
         guard !token.isEmpty, let wsURL = try? VitalProtocol.webSocketURL(origin: origin) else {
             return
         }
+        teardownSocketOnly()
         setState(.connecting)
 
         let cfg = URLSessionConfiguration.default
         cfg.waitsForConnectivity = false
-        let sess = URLSession(configuration: cfg)
+        let proxy = SyncSocketDelegateProxy()
+        proxy.onClose = { [weak self] closedTask, code in
+            Task { @MainActor in
+                self?.handleDisconnect(ws: closedTask, closeCode: code)
+            }
+        }
+        let sess = URLSession(configuration: cfg, delegate: proxy, delegateQueue: nil)
         let ws = sess.webSocketTask(with: wsURL)
+        self.delegateProxy = proxy
         self.session = sess
         self.task = ws
         ws.resume()
@@ -109,9 +146,18 @@ final class SyncSocketClient {
            let text = String(data: data, encoding: .utf8) {
             ws.send(.string(text)) { [weak self] error in
                 if error != nil {
-                    Task { @MainActor in self?.handleDisconnect(closeCode: ws.closeCode.rawValue) }
+                    Task { @MainActor in
+                        self?.handleDisconnect(ws: ws, closeCode: ws.closeCode.rawValue)
+                    }
                 }
             }
+        }
+
+        // Guard against hung handshakes where neither `ready` nor error arrives
+        handshakeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled, let self, self.task === ws, self.state == .connecting else { return }
+            self.handleDisconnect(ws: ws, closeCode: nil)
         }
 
         receiveTask = Task { [weak self] in
@@ -124,10 +170,10 @@ final class SyncSocketClient {
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 35_000_000_000)
-                guard !Task.isCancelled, let self, self.task === ws, !self.stopped else { return }
+                guard !Task.isCancelled, let self, self.task === ws, !self.stopped, !self.sleeping else { return }
                 let alive = await self.sendPingWithTimeout(ws: ws, timeoutSeconds: 10)
                 if !alive && self.task === ws {
-                    self.handleDisconnect(closeCode: nil)
+                    self.handleDisconnect(ws: ws, closeCode: nil)
                     return
                 }
             }
@@ -155,9 +201,10 @@ final class SyncSocketClient {
     }
 
     private func receiveLoop(ws: URLSessionWebSocketTask) async {
-        while !Task.isCancelled && !stopped {
+        while !Task.isCancelled && !stopped && !sleeping && self.task === ws {
             do {
                 let message = try await ws.receive()
+                guard self.task === ws else { return }
                 switch message {
                 case .string(let text):
                     handleTextMessage(text, ws: ws)
@@ -169,13 +216,14 @@ final class SyncSocketClient {
                     break
                 }
             } catch {
-                handleDisconnect(closeCode: ws.closeCode.rawValue)
+                handleDisconnect(ws: ws, closeCode: ws.closeCode.rawValue)
                 return
             }
         }
     }
 
     private func handleTextMessage(_ text: String, ws: URLSessionWebSocketTask) {
+        guard self.task === ws else { return }
         guard let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = json["type"] as? String else {
@@ -183,6 +231,8 @@ final class SyncSocketClient {
         }
         switch type {
         case "ready":
+            handshakeTask?.cancel()
+            handshakeTask = nil
             attempt = 0
             setState(.connected)
             startPingLoop(ws: ws)
@@ -199,8 +249,10 @@ final class SyncSocketClient {
         }
     }
 
-    private func handleDisconnect(closeCode: Int?) {
-        let wasStopped = stopped
+    private func handleDisconnect(ws: URLSessionWebSocketTask, closeCode: Int?) {
+        // Ignore stale disconnect callbacks from already-replaced sockets!
+        guard self.task === ws else { return }
+        let wasStopped = stopped || sleeping
         teardownSocketOnly()
         guard !wasStopped else { return }
 
@@ -213,7 +265,7 @@ final class SyncSocketClient {
             reconnectTask = Task { [weak self] in
                 guard let self else { return }
                 let refreshed = await refresher()
-                guard !Task.isCancelled, !self.stopped else { return }
+                guard !Task.isCancelled, !self.stopped, !self.sleeping else { return }
                 if refreshed != nil {
                     self.attempt = 0
                     self.connect()
@@ -233,7 +285,7 @@ final class SyncSocketClient {
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
-            guard !Task.isCancelled, let self, !self.stopped else { return }
+            guard !Task.isCancelled, let self, !self.stopped, !self.sleeping else { return }
             self.connect()
         }
     }

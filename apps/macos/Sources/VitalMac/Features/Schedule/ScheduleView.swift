@@ -120,7 +120,7 @@ struct ScheduleView: View {
                     if !store.calendarSyncEnabled {
                         store.calendarSyncEnabled = true
                     } else {
-                        Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true) }
+                        Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
                     }
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
@@ -165,7 +165,7 @@ struct ScheduleView: View {
                     inst.isAllDay && VitalDate.parseISO(inst.occurrenceAt).map { VitalDate.ymd($0) == key } == true
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(dayHeaderLabel(day))
+                    Text(VitalDate.dayHeader(day))
                         .font(.system(size: 12, weight: isToday ? .bold : .medium))
                         .foregroundStyle(isToday ? Theme.accent : Theme.muted)
                     ForEach(allDayItems.prefix(3)) { item in
@@ -202,54 +202,52 @@ struct ScheduleView: View {
     }
 
     private var timelineGrid: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    ZStack(alignment: .topLeading) {
-                        // Hour rows
-                        VStack(spacing: 0) {
-                            ForEach(0..<24, id: \.self) { hour in
-                                HStack(alignment: .top, spacing: 0) {
-                                    Text(String(format: "%02d:00", hour))
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(Theme.tertiary)
-                                        .frame(width: 56, alignment: .trailing)
-                                        .padding(.trailing, 8)
-                                        .offset(y: -6)
-                                    VStack {
-                                        Divider().overlay(Theme.hairline)
-                                        Spacer()
-                                    }
+        ScrollViewReader { proxy in
+            ScrollView {
+                ZStack(alignment: .topLeading) {
+                    // Hour rows
+                    VStack(spacing: 0) {
+                        ForEach(0..<24, id: \.self) { hour in
+                            HStack(alignment: .top, spacing: 0) {
+                                Text(String(format: "%02d:00", hour))
+                                    .font(.system(size: 11).monospacedDigit())
+                                    .foregroundStyle(Theme.tertiary)
+                                    .frame(width: 56, alignment: .trailing)
+                                    .padding(.trailing, 8)
+                                    .offset(y: -6)
+                                VStack {
+                                    Divider().overlay(Theme.hairline)
+                                    Spacer()
                                 }
-                                .frame(height: hourHeight)
-                                .id("hour-\(hour)")
                             }
-                        }
-
-                        // Day columns with click-to-create slots and non-overlapping column blocks
-                        HStack(spacing: 0) {
-                            Color.clear.frame(width: 64)
-                            ForEach(visibleDays, id: \.self) { day in
-                                dayTimelineColumn(day, now: context.date)
-                            }
+                            .frame(height: hourHeight)
+                            .id("hour-\(hour)")
                         }
                     }
-                    .padding(.vertical, 10)
+
+                    // Day columns with click-to-create slots and non-overlapping column blocks
+                    HStack(spacing: 0) {
+                        Color.clear.frame(width: 64)
+                        ForEach(visibleDays, id: \.self) { day in
+                            dayTimelineColumn(day)
+                        }
+                    }
                 }
-                .onAppear {
-                    let currentHour = Calendar.current.component(.hour, from: Date())
-                    let targetHour = max(7, min(18, currentHour - 2))
-                    proxy.scrollTo("hour-\(targetHour)", anchor: .top)
-                }
+                .padding(.vertical, 10)
+            }
+            .onAppear {
+                let currentHour = Calendar.current.component(.hour, from: Date())
+                let targetHour = max(7, min(18, currentHour - 2))
+                proxy.scrollTo("hour-\(targetHour)", anchor: .top)
             }
         }
     }
 
-    private func dayTimelineColumn(_ day: Date, now: Date) -> some View {
+    private func dayTimelineColumn(_ day: Date) -> some View {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: day)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
-        let isToday = VitalDate.ymd(day) == VitalDate.ymd(now)
+        let isToday = VitalDate.ymd(day) == VitalDate.ymd()
         let placements = ScheduleLayout.layoutDayEvents(store.calendarInstances, dayStart: dayStart, dayEnd: dayEnd)
 
         return GeometryReader { geo in
@@ -336,14 +334,17 @@ struct ScheduleView: View {
                 }
 
                 if isToday {
-                    let mins = now.timeIntervalSince(dayStart) / 60.0
-                    let nowY = CGFloat(mins / 60.0) * hourHeight
-                    HStack(spacing: 0) {
-                        Circle().fill(Theme.danger).frame(width: 7, height: 7)
-                        Rectangle().fill(Theme.danger).frame(height: 1.5)
+                    // Only the lightweight red indicator subscribes to 60s ticks (grid layout stays static).
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        let mins = context.date.timeIntervalSince(dayStart) / 60.0
+                        let nowY = CGFloat(mins / 60.0) * hourHeight
+                        HStack(spacing: 0) {
+                            Circle().fill(Theme.danger).frame(width: 7, height: 7)
+                            Rectangle().fill(Theme.danger).frame(height: 1.5)
+                        }
+                        .allowsHitTesting(false)
+                        .offset(x: -3, y: nowY - 3)
                     }
-                    .allowsHitTesting(false)
-                    .offset(x: -3, y: nowY - 3)
                 }
             }
         }
@@ -359,21 +360,28 @@ struct ScheduleView: View {
     }
 
     private func shiftInstance(_ block: ScheduleBlockPlacement, bySeconds: TimeInterval) {
-        let newStart = block.start.addingTimeInterval(bySeconds)
-        let newEnd = block.end.addingTimeInterval(bySeconds)
         Task {
             var target = store.tasks.first(where: { $0.id == block.instance.taskId })
             if target == nil {
                 target = await store.reloadSingleTask(id: block.instance.taskId)
             }
-            if let existing = target {
-                _ = await store.updateTask(existing, fields: [
-                    "startAt": VitalDate.formatISO(newStart),
-                    "dueAt": VitalDate.formatISO(newEnd),
-                    "isAllDay": false,
-                ])
-                await store.refreshSchedule()
+            guard let existing = target else { return }
+            if existing.recurrenceKind != nil || existing.recurrence != nil {
+                store.showToast("重复日程请点击进入待办详情调整基准时间", isError: true)
+                return
             }
+            var fields: [String: Any] = ["isAllDay": false]
+            if block.instance.endsAt != nil {
+                fields["startAt"] = VitalDate.formatISO(block.start.addingTimeInterval(bySeconds))
+                fields["dueAt"] = VitalDate.formatISO(block.end.addingTimeInterval(bySeconds))
+            } else if let origDue = VitalDate.parseISO(existing.dueAt) {
+                fields["dueAt"] = VitalDate.formatISO(origDue.addingTimeInterval(bySeconds))
+            } else {
+                fields["dueAt"] = VitalDate.formatISO(block.start.addingTimeInterval(bySeconds))
+            }
+            _ = await store.updateTask(existing, fields: fields)
+            await store.refreshSchedule()
+            await store.refreshTodaySchedule()
         }
     }
 
@@ -385,16 +393,8 @@ struct ScheduleView: View {
         }
     }
 
-    private func dayHeaderLabel(_ day: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "E M/d"
-        return f.string(from: day)
-    }
-
     private func openInstanceInTodos(_ inst: CalendarInstance) {
         store.activeSection = .todos
-        store.selectedTaskId = inst.taskId
-        Task { await store.loadTasks(listId: inst.listId, reset: true) }
+        Task { await store.openTaskDeepLink(listId: inst.listId, taskId: inst.taskId) }
     }
 }

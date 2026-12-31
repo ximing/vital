@@ -63,6 +63,9 @@ struct NativeTextEditor: NSViewRepresentable {
         textView.onCommit = onCommit
         textView.onDropFiles = onDropFiles
         textView.placeholderText = placeholder
+        if textView.font?.pointSize != fontSize {
+            textView.font = NSFont.systemFont(ofSize: fontSize)
+        }
         if !textView.hasMarkedText() && textView.string != text {
             let maxLen = (text as NSString).length
             let clamped: [NSValue] = textView.selectedRanges.compactMap { val in
@@ -71,7 +74,14 @@ struct NativeTextEditor: NSViewRepresentable {
                 let len = min(r.length, max(0, maxLen - loc))
                 return NSValue(range: NSRange(location: loc, length: len))
             }
-            textView.string = text
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            if textView.window?.firstResponder === textView,
+               textView.shouldChangeText(in: fullRange, replacementString: text) {
+                textView.replaceCharacters(in: fullRange, with: text)
+                textView.didChangeText()
+            } else {
+                textView.string = text
+            }
             textView.selectedRanges = clamped.isEmpty ? [NSValue(range: NSRange(location: maxLen, length: 0))] : clamped
             textView.needsDisplay = true
         }

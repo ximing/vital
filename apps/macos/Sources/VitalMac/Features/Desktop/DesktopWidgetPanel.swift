@@ -38,10 +38,13 @@ private final class VitalDesktopPanel: NSPanel {
 }
 
 @MainActor
-final class DesktopWidgetController: NSObject {
+final class DesktopWidgetController: NSObject, NSWindowDelegate {
     private let store: VitalStore
     private let panel: VitalDesktopPanel
     private let hostingView: NSHostingView<DesktopWidgetBodyView>
+    private let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    private var dragStartMouse: CGPoint?
+    private var dragStartOrigin: CGPoint?
 
     init(store: VitalStore) {
         self.store = store
@@ -51,7 +54,7 @@ final class DesktopWidgetController: NSObject {
             backing: .buffered,
             defer: false
         )
-        self.hostingView = NSHostingView(rootView: DesktopWidgetBodyView(store: store, onMovePanel: nil, onResetPosition: nil))
+        self.hostingView = NSHostingView(rootView: DesktopWidgetBodyView(store: store))
         super.init()
 
         panel.isOpaque = false
@@ -59,19 +62,26 @@ final class DesktopWidgetController: NSObject {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.hasShadow = true
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        panel.level = desktopLevel
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         panel.animationBehavior = .none
         panel.isMovableByWindowBackground = false
+        panel.delegate = self
 
         hostingView.rootView = DesktopWidgetBodyView(
             store: store,
-            onMovePanel: { [weak self] delta in self?.movePanel(by: delta) },
-            onResetPosition: { [weak self] in self?.resetToPrimaryScreen() }
+            onDragChanged: { [weak self] in self?.updateDrag() },
+            onDragEnded: { [weak self] in self?.endDrag() },
+            onResetPosition: { [weak self] in self?.resetToPrimaryScreen() },
+            onExitCompose: { [weak self] in self?.restoreDesktopLevel() }
         )
         hostingView.frame = CGRect(origin: .zero, size: VitalWidgetPlacement.size)
         panel.contentView = hostingView
         reposition()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        restoreDesktopLevel()
     }
 
     func setVisible(_ visible: Bool) {
@@ -79,6 +89,7 @@ final class DesktopWidgetController: NSObject {
             reposition()
             panel.orderFrontRegardless()
         } else {
+            restoreDesktopLevel()
             panel.orderOut(nil)
         }
     }
@@ -86,9 +97,17 @@ final class DesktopWidgetController: NSObject {
     func focusQuickCompose() {
         store.showDesktopWidget = true
         store.widget.composeMode = true
-        setVisible(true)
+        // Temporarily elevate above normal windows during global quick-capture so user sees & types immediately
+        panel.level = .floating
+        reposition()
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func restoreDesktopLevel() {
+        if panel.level != desktopLevel {
+            panel.level = desktopLevel
+        }
     }
 
     func reposition() {
@@ -102,11 +121,24 @@ final class DesktopWidgetController: NSObject {
         reposition()
     }
 
-    private func movePanel(by delta: CGSize) {
-        var origin = panel.frame.origin
-        origin.x += delta.width
-        origin.y -= delta.height
-        panel.setFrameOrigin(origin)
+    private func updateDrag() {
+        let mouse = NSEvent.mouseLocation
+        if dragStartMouse == nil {
+            dragStartMouse = mouse
+            dragStartOrigin = panel.frame.origin
+            return
+        }
+        guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
+        let nextOrigin = CGPoint(
+            x: startOrigin.x + (mouse.x - startMouse.x),
+            y: startOrigin.y + (mouse.y - startMouse.y)
+        )
+        panel.setFrameOrigin(nextOrigin)
+    }
+
+    private func endDrag() {
+        dragStartMouse = nil
+        dragStartOrigin = nil
         UserDefaults.standard.set(VitalWidgetPlacement.encode(panel.frame), forKey: VitalWidgetPlacement.defaultsKey)
     }
 }
@@ -114,19 +146,25 @@ final class DesktopWidgetController: NSObject {
 struct DesktopWidgetBodyView: View {
     let store: VitalStore
     @ObservedObject private var widget: VitalWidgetState
-    var onMovePanel: ((CGSize) -> Void)?
+    var onDragChanged: (() -> Void)?
+    var onDragEnded: (() -> Void)?
     var onResetPosition: (() -> Void)?
-    @State private var lastDrag: CGSize = .zero
+    var onExitCompose: (() -> Void)?
+    @FocusState private var composeFieldFocused: Bool
 
     init(
         store: VitalStore,
-        onMovePanel: ((CGSize) -> Void)? = nil,
-        onResetPosition: (() -> Void)? = nil
+        onDragChanged: (() -> Void)? = nil,
+        onDragEnded: (() -> Void)? = nil,
+        onResetPosition: (() -> Void)? = nil,
+        onExitCompose: (() -> Void)? = nil
     ) {
         self.store = store
         self._widget = ObservedObject(wrappedValue: store.widget)
-        self.onMovePanel = onMovePanel
+        self.onDragChanged = onDragChanged
+        self.onDragEnded = onDragEnded
         self.onResetPosition = onResetPosition
+        self.onExitCompose = onExitCompose
     }
 
     var body: some View {
@@ -195,15 +233,8 @@ struct DesktopWidgetBodyView: View {
             .background(Theme.surfaceMuted.opacity(0.75))
             .gesture(
                 DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        let step = CGSize(
-                            width: value.translation.width - lastDrag.width,
-                            height: value.translation.height - lastDrag.height
-                        )
-                        lastDrag = value.translation
-                        onMovePanel?(step)
-                    }
-                    .onEnded { _ in lastDrag = .zero }
+                    .onChanged { _ in onDragChanged?() }
+                    .onEnded { _ in onDragEnded?() }
             )
 
             if !widget.isAuthenticated {
@@ -236,7 +267,16 @@ struct DesktopWidgetBodyView: View {
                     )
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13.5))
-                    .onSubmit { Task { await store.submitWidgetQuickCapture() } }
+                    .focused($composeFieldFocused)
+                    .onSubmit {
+                        Task {
+                            await store.submitWidgetQuickCapture()
+                            if !widget.composeMode { onExitCompose?() }
+                        }
+                    }
+                    .onAppear {
+                        DispatchQueue.main.async { composeFieldFocused = true }
+                    }
 
                     if let msg = widget.statusMessage {
                         Text(msg)
@@ -245,12 +285,20 @@ struct DesktopWidgetBodyView: View {
                     }
                     Spacer()
                     HStack {
-                        Button("返回") { widget.composeMode = false }
-                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        Button("返回") {
+                            widget.composeMode = false
+                            onExitCompose?()
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                         Spacer()
-                        Button("保存") { Task { await store.submitWidgetQuickCapture() } }
-                            .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                            .disabled(widget.saving || widget.quickInputText.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Button("保存") {
+                            Task {
+                                await store.submitWidgetQuickCapture()
+                                if !widget.composeMode { onExitCompose?() }
+                            }
+                        }
+                        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                        .disabled(widget.saving || widget.quickInputText.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
                 .padding(14)

@@ -48,7 +48,7 @@ struct InboxView: View {
                     .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [6]))
                     .background(Theme.accent.opacity(0.06))
                     .overlay(
-                        Text("松手保存链接/文本，或将图片/PDF 附件上传到收集箱")
+                        Text("松手保存链接/文本，或将图片/视频附件上传到收集箱")
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                             .padding(14)
@@ -427,6 +427,7 @@ struct InboxView: View {
                                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                             Button("保存修改 (⌘↵)") { saveEdits(item) }
                                 .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                                .keyboardShortcut(.return, modifiers: .command)
                         }
                     }
                     .padding(20)
@@ -466,7 +467,14 @@ struct InboxView: View {
                                 let body = store.selectedInboxMarkdown.isEmpty
                                     ? (item.extractedText ?? item.excerpt ?? "暂无正文内容。")
                                     : store.selectedInboxMarkdown
-                                MarkdownDocumentView(markdown: body, fontSize: fontSize)
+                                MarkdownDocumentView(
+                                    markdown: body,
+                                    fontSize: fontSize,
+                                    assets: item.assets,
+                                    resolveUploadURL: { attId in
+                                        await store.resolveUploadURL(attachmentId: attId)
+                                    }
+                                )
                             }
 
                             // Attachments / Images Gallery
@@ -509,24 +517,21 @@ struct InboxView: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if isImage, let urlStr = asset.url, let url = URL(string: urlStr) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                                .frame(height: 120)
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        default:
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(Theme.surfaceMuted)
-                                .frame(height: 120)
-                                .overlay(Image(systemName: "photo").foregroundStyle(Theme.tertiary))
+                if isImage {
+                    CachedRemoteImageView(
+                        urlString: asset.url,
+                        attachmentId: asset.attachmentId,
+                        altText: asset.originalSrc,
+                        maxWidth: 260,
+                        maxHeight: 120,
+                        resolveRefreshURL: { attId in
+                            await store.resolveUploadURL(attachmentId: attId)
                         }
-                    }
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 120)
                 } else {
                     HStack(spacing: 8) {
-                        Image(systemName: asset.mime == "application/pdf" ? "doc.richtext" : "paperclip")
+                        Image(systemName: asset.mime.hasPrefix("video/") ? "film" : "paperclip")
                             .font(.system(size: 18))
                             .foregroundStyle(Theme.accent)
                         Text(asset.originalSrc)
@@ -565,14 +570,27 @@ struct InboxView: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.image, .pdf]
-        guard panel.runModal() == .OK, let url = panel.url,
-              let mime = VitalStore.mimeType(for: url),
-              let data = try? Data(contentsOf: url) else {
+        panel.allowedContentTypes = [.image, .mpeg4Movie, .quickTimeMovie]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let mime = VitalStore.mimeType(for: url), VitalStore.supportedInboxAssetMimes.contains(mime) else {
+            store.showToast("收集箱附件仅支持图片或视频（MP4/WebM/MOV）", isError: true)
             return
         }
+        let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fileSize > 0 && fileSize <= 25 * 1024 * 1024 else {
+            store.showToast("附件大小须在 25MB 以内", isError: true)
+            return
+        }
+        let filename = url.lastPathComponent
         Task {
-            await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: url.lastPathComponent)
+            let loaded: Data? = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: url)
+            }.value
+            guard let data = loaded else {
+                store.showToast("读取附件失败", isError: true)
+                return
+            }
+            await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
         }
     }
 
@@ -593,9 +611,21 @@ struct InboxView: View {
                     let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
                     guard let url, url.isFileURL else { return }
                     Task { @MainActor in
-                        if let mime = VitalStore.mimeType(for: url), !mime.hasPrefix("text/"),
-                           let data = try? Data(contentsOf: url), selectedItem != nil {
-                            await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: url.lastPathComponent)
+                        if let mime = VitalStore.mimeType(for: url),
+                           VitalStore.supportedInboxAssetMimes.contains(mime),
+                           selectedItem != nil {
+                            let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                            guard fileSize > 0 && fileSize <= 25 * 1024 * 1024 else {
+                                store.showToast("附件大小须在 25MB 以内", isError: true)
+                                return
+                            }
+                            let filename = url.lastPathComponent
+                            let loaded: Data? = await Task.detached(priority: .userInitiated) {
+                                try? Data(contentsOf: url)
+                            }.value
+                            if let data = loaded {
+                                await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
+                            }
                         } else {
                             store.handleSystemServiceCapture(text: nil, fileURLs: [url])
                         }

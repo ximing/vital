@@ -157,6 +157,8 @@ enum VitalProtocol {
 }
 
 enum VitalDate {
+    private static let lock = NSLock()
+
     private static let isoWithFrac: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -169,7 +171,20 @@ enum VitalDate {
         return f
     }()
 
-    private static let localYMDFormatter: DateFormatter = {
+    private static let isoLocalWriter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let isoUTCWriter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f
+    }()
+
+    private static let ymdFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
@@ -204,48 +219,113 @@ enum VitalDate {
         return f
     }()
 
+    private static let dayHeaderFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "E M/d"
+        return f
+    }()
+
     static func parseISO(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return isoWithFrac.date(from: raw) ?? isoPlain.date(from: raw)
     }
 
     static func formatISO(_ date: Date, timeZone: TimeZone = .current) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        f.timeZone = timeZone
-        return f.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        if isoLocalWriter.timeZone != timeZone {
+            isoLocalWriter.timeZone = timeZone
+        }
+        return isoLocalWriter.string(from: date)
     }
 
     static func formatISOUTC(_ date: Date) -> String {
-        isoWithFrac.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        return isoUTCWriter.string(from: date)
     }
 
     static func ymd(_ date: Date = Date(), timeZone: TimeZone = .current) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = timeZone
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        if ymdFormatter.timeZone != timeZone {
+            ymdFormatter.timeZone = timeZone
+        }
+        return ymdFormatter.string(from: date)
     }
 
-    static func parseYMD(_ raw: String) -> Date? {
-        localYMDFormatter.date(from: raw)
+    static func parseYMD(_ raw: String, timeZone: TimeZone = .current) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        if ymdFormatter.timeZone != timeZone {
+            ymdFormatter.timeZone = timeZone
+        }
+        return ymdFormatter.date(from: raw)
     }
 
     static func shortTime(_ date: Date) -> String {
-        shortTimeFormatter.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        let tz = TimeZone.current
+        if shortTimeFormatter.timeZone != tz { shortTimeFormatter.timeZone = tz }
+        return shortTimeFormatter.string(from: date)
     }
 
     static func shortDate(_ date: Date) -> String {
-        shortDateFormatter.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        let tz = TimeZone.current
+        if shortDateFormatter.timeZone != tz { shortDateFormatter.timeZone = tz }
+        return shortDateFormatter.string(from: date)
     }
 
     static func shortDateTime(_ date: Date) -> String {
-        shortDateTimeFormatter.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        let tz = TimeZone.current
+        if shortDateTimeFormatter.timeZone != tz { shortDateTimeFormatter.timeZone = tz }
+        return shortDateTimeFormatter.string(from: date)
     }
 
     static func fullHeader(_ date: Date = Date()) -> String {
-        fullDateHeaderFormatter.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        let tz = TimeZone.current
+        if fullDateHeaderFormatter.timeZone != tz { fullDateHeaderFormatter.timeZone = tz }
+        return fullDateHeaderFormatter.string(from: date)
+    }
+
+    static func dayHeader(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let tz = TimeZone.current
+        if dayHeaderFormatter.timeZone != tz { dayHeaderFormatter.timeZone = tz }
+        return dayHeaderFormatter.string(from: date)
+    }
+
+    /// Formats a report period where server `periodEnd` is exclusive (`[start, end)`).
+    static func displayReportPeriod(start: String, end: String) -> String {
+        guard let startDate = parseYMD(start), let endDate = parseYMD(end) else {
+            return start == end ? start : "\(start) ~ \(end)"
+        }
+        let cal = Calendar.current
+        if let inclusiveEnd = cal.date(byAdding: .day, value: -1, to: endDate), inclusiveEnd >= startDate {
+            let endStr = ymd(inclusiveEnd)
+            return endStr == start ? start : "\(start) ~ \(endStr)"
+        }
+        return start == end ? start : "\(start) ~ \(end)"
+    }
+
+    /// Computes `[today - (count - 1) ... today]` YMD strings using one cached formatter pass.
+    static func recentYMDs(count: Int, now: Date = Date()) -> [String] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        return (0..<max(0, count)).reversed().compactMap { offset in
+            cal.date(byAdding: .day, value: -offset, to: today).map { ymd($0) }
+        }
     }
 
     static func relativeDueLabel(dueAt: String?, isAllDay: Bool, now: Date = Date()) -> (text: String, overdue: Bool)? {

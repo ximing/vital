@@ -12,16 +12,10 @@ struct HabitsView: View {
     @State private var formWindowEnd: String = ""
     @State private var formActive: Bool = true
     @State private var formOutcomeId: String = ""
-
-    private var last35Days: [String] {
-        let cal = Calendar.current
-        let today = Date()
-        return (0..<35).reversed().compactMap { offset in
-            cal.date(byAdding: .day, value: -offset, to: today).map { VitalDate.ymd($0) }
-        }
-    }
+    @State private var submitting: Bool = false
 
     var body: some View {
+        let days35 = VitalDate.recentYMDs(count: 35)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
@@ -74,7 +68,7 @@ struct HabitsView: View {
                     let cols = [GridItem(.adaptive(minimum: 340, maximum: 520), spacing: 14, alignment: .top)]
                     LazyVGrid(columns: cols, spacing: 14) {
                         ForEach(store.habits) { habit in
-                            habitCard(habit)
+                            habitCard(habit, days35: days35)
                         }
                     }
                 }
@@ -84,15 +78,17 @@ struct HabitsView: View {
         .background(Theme.canvas)
         .sheet(isPresented: $showCreateSheet) {
             habitFormSheet(title: "新建习惯", isEdit: false) {
+                guard !submitting else { return }
                 let name = formName
                 let kind = formKind
                 let count = formKind == "count" ? formTargetCount : nil
                 let ws = formWindowStart.trimmingCharacters(in: .whitespaces)
                 let we = formWindowEnd.trimmingCharacters(in: .whitespaces)
                 let oid = formOutcomeId.isEmpty ? nil : formOutcomeId
-                showCreateSheet = false
+                submitting = true
                 Task {
-                    await store.createHabit(
+                    defer { submitting = false }
+                    let ok = await store.createHabit(
                         name: name,
                         kind: kind,
                         targetCount: count,
@@ -100,20 +96,23 @@ struct HabitsView: View {
                         windowEnd: we.isEmpty ? nil : we,
                         outcomeId: oid
                     )
+                    if ok { showCreateSheet = false }
                 }
             }
         }
         .sheet(item: $editingHabit) { habit in
             habitFormSheet(title: "编辑习惯", isEdit: true) {
+                guard !submitting else { return }
                 let name = formName
                 let count = habit.kind == "count" ? formTargetCount : nil
                 let ws = formWindowStart.trimmingCharacters(in: .whitespaces)
                 let we = formWindowEnd.trimmingCharacters(in: .whitespaces)
                 let active = formActive
                 let oid = formOutcomeId.isEmpty ? nil : formOutcomeId
-                editingHabit = nil
+                submitting = true
                 Task {
-                    await store.updateHabit(
+                    defer { submitting = false }
+                    let ok = await store.updateHabit(
                         habit,
                         name: name,
                         targetCount: count,
@@ -122,6 +121,7 @@ struct HabitsView: View {
                         active: active,
                         outcomeId: oid
                     )
+                    if ok { editingHabit = nil }
                 }
             }
         }
@@ -143,7 +143,7 @@ struct HabitsView: View {
             }
 
             if formKind == "count" {
-                Stepper("每日目标：\(formTargetCount) 次", value: $formTargetCount, in: 2...30)
+                Stepper("每日目标：\(formTargetCount) 次", value: $formTargetCount, in: 1...99)
                     .font(.system(size: 13))
             }
 
@@ -194,14 +194,14 @@ struct HabitsView: View {
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 Button(isEdit ? "保存" : "创建") { onSave() }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                    .disabled(formName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(submitting || formName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(20)
         .frame(width: 390)
     }
 
-    private func habitCard(_ habit: VitalHabit) -> some View {
+    private func habitCard(_ habit: VitalHabit, days35: [String]) -> some View {
         let target = habit.targetCount ?? max(1, habit.todayTotal)
         let done = habit.todayDone >= target
         let dayMap = store.habitCheckins[habit.id] ?? [:]
@@ -216,7 +216,7 @@ struct HabitsView: View {
                         .foregroundStyle(done ? Theme.accent : Theme.muted)
                 }
                 .buttonStyle(.plain)
-                .disabled(!habit.active)
+                .disabled(!habit.active || done)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -275,7 +275,7 @@ struct HabitsView: View {
 
             let gridCols = Array(repeating: GridItem(.flexible(minimum: 10, maximum: 20), spacing: 4), count: 7)
             LazyVGrid(columns: gridCols, spacing: 4) {
-                ForEach(last35Days, id: \.self) { dayKey in
+                ForEach(days35, id: \.self) { dayKey in
                     let count = dayMap[dayKey] ?? 0
                     let ratio = min(1.0, Double(count) / Double(max(1, target)))
                     RoundedRectangle(cornerRadius: 3.5, style: .continuous)

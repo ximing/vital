@@ -79,10 +79,14 @@ struct VitalBrandMark: View {
     var size: CGFloat = 24
     var cornerRadius: CGFloat = 6
 
+    private static let cachedLogo: NSImage? = {
+        guard let path = Bundle.main.path(forResource: "brand-logo", ofType: "png") else { return nil }
+        return NSImage(contentsOfFile: path)
+    }()
+
     var body: some View {
         Group {
-            if let path = Bundle.main.path(forResource: "brand-logo", ofType: "png"),
-               let nsImage = NSImage(contentsOfFile: path) {
+            if let nsImage = Self.cachedLogo {
                 Image(nsImage: nsImage)
                     .resizable()
                     .interpolation(.high)

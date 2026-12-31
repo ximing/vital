@@ -1,10 +1,142 @@
 import AppKit
+import CryptoKit
 import EventKit
 import Foundation
 
+/// Serialized EventKit worker holding a single lazily-created `EKEventStore`
+/// to avoid per-minute XPC churn against `calaccessd`.
+private final class EventKitWorker: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "plus.aimo.vital.mac.eventkit", qos: .utility)
+    private var store: EKEventStore?
+
+    private func ensureStore() -> EKEventStore {
+        if let store { return store }
+        let s = EKEventStore()
+        self.store = s
+        return s
+    }
+
+    func requestFullAccess() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let s = self.ensureStore()
+                s.requestFullAccessToEvents { granted, _ in
+                    continuation.resume(returning: granted)
+                }
+            }
+        }
+    }
+
+    func fetchCalendars() async -> [CalendarSourceInfo] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let s = self.ensureStore()
+                let list = s.calendars(for: .event)
+                    .map { cal in
+                        CalendarSourceInfo(
+                            id: cal.calendarIdentifier,
+                            title: cal.title,
+                            sourceTitle: cal.source?.title ?? "本地",
+                            isSubscribed: cal.type == .subscription || cal.type == .birthday
+                        )
+                    }
+                    .sorted { lhs, rhs in
+                        if lhs.isSubscribed != rhs.isSubscribed { return !lhs.isSubscribed }
+                        if lhs.sourceTitle != rhs.sourceTitle { return lhs.sourceTitle < rhs.sourceTitle }
+                        return lhs.title < rhs.title
+                    }
+                continuation.resume(returning: list)
+            }
+        }
+    }
+
+    func readPayload(
+        selectedCalendarIds: Set<String>?,
+        now: Date
+    ) async -> DeviceCalendarSyncPayload? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let s = self.ensureStore()
+                let calendar = Calendar.current
+                let start = calendar.startOfDay(for: now)
+                guard let end = calendar.date(byAdding: .day, value: VitalProtocol.calendarSyncDays, to: start) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                let allCalendars = s.calendars(for: .event)
+                let filteredCalendars: [EKCalendar]
+                if let selectedCalendarIds {
+                    filteredCalendars = allCalendars.filter { selectedCalendarIds.contains($0.calendarIdentifier) }
+                } else {
+                    let nonSubscribed = allCalendars.filter { $0.type != .subscription && $0.type != .birthday }
+                    filteredCalendars = nonSubscribed.isEmpty ? allCalendars : nonSubscribed
+                }
+
+                if filteredCalendars.isEmpty {
+                    continuation.resume(returning: DeviceCalendarSyncPayload(
+                        source: "mac",
+                        windowStart: VitalDate.formatISOUTC(start),
+                        windowEnd: VitalDate.formatISOUTC(end),
+                        events: []
+                    ))
+                    return
+                }
+
+                let predicate = s.predicateForEvents(withStart: start, end: end, calendars: filteredCalendars)
+                let matched = s.events(matching: predicate).sorted { lhs, rhs in
+                    (lhs.startDate ?? .distantPast) < (rhs.startDate ?? .distantPast)
+                }
+
+                if matched.count > VitalProtocol.calendarEventCap {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                var rows: [DeviceCalendarEventPayload] = []
+                var seenKeys = Set<String>()
+                for event in matched {
+                    let title = (event.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !title.isEmpty, let eventStart = event.startDate else { continue }
+                    let recurring = event.hasRecurrenceRules || event.isDetached
+                    let dayDate = event.occurrenceDate ?? eventStart
+                    guard let key = VitalProtocol.makeCalendarKey(
+                        externalIdentifier: event.calendarItemExternalIdentifier,
+                        eventIdentifier: event.eventIdentifier,
+                        isRecurring: recurring,
+                        occurrenceDate: dayDate,
+                        calendar: calendar
+                    ) else { continue }
+                    guard !seenKeys.contains(key) else { continue }
+                    seenKeys.insert(key)
+
+                    let startISO = VitalDate.formatISO(eventStart)
+                    var endISO: String? = nil
+                    if let eventEnd = event.endDate, eventEnd > eventStart {
+                        endISO = VitalDate.formatISO(eventEnd)
+                    }
+                    rows.append(DeviceCalendarEventPayload(
+                        key: key,
+                        title: String(title.prefix(500)),
+                        start: startISO,
+                        end: endISO,
+                        allDay: event.isAllDay
+                    ))
+                }
+
+                continuation.resume(returning: DeviceCalendarSyncPayload(
+                    source: "mac",
+                    windowStart: VitalDate.formatISOUTC(start),
+                    windowEnd: VitalDate.formatISOUTC(end),
+                    events: rows
+                ))
+            }
+        }
+    }
+}
+
 /// Native macOS EventKit reader matching `apps/desktop/src-tauri/src/calendar.m`
 /// and `packages/dto/src/calendar-sync.ts`.
-/// Permission dialogs run on MainActor; EventKit queries execute off the main thread.
 @MainActor
 final class CalendarSyncService {
     enum AuthState: String {
@@ -23,7 +155,28 @@ final class CalendarSyncService {
         }
     }
 
-    private let permissionStore = EKEventStore()
+    private let worker = EventKitWorker()
+    private var lastSyncedDigest: String?
+    private var changeObserver: NSObjectProtocol?
+    var onCalendarStoreChanged: (() -> Void)?
+
+    init() {
+        changeObserver = NotificationCenter.default.addObserver(
+            forName: .EKEventStoreChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.onCalendarStoreChanged?()
+            }
+        }
+    }
+
+    deinit {
+        if let obs = changeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
 
     var authorizationState: AuthState {
         let status = EKEventStore.authorizationStatus(for: .event)
@@ -41,14 +194,28 @@ final class CalendarSyncService {
         }
     }
 
+    func resetSyncDigest() {
+        lastSyncedDigest = nil
+    }
+
+    func payloadDigest(_ payload: DeviceCalendarSyncPayload) -> String {
+        guard let data = try? JSONEncoder().encode(payload) else { return UUID().uuidString }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func isPayloadUnchanged(_ payload: DeviceCalendarSyncPayload) -> Bool {
+        guard let lastSyncedDigest else { return false }
+        return payloadDigest(payload) == lastSyncedDigest
+    }
+
+    func markPayloadSynced(_ payload: DeviceCalendarSyncPayload) {
+        lastSyncedDigest = payloadDigest(payload)
+    }
+
     func requestFullAccess() async -> Bool {
         if authorizationState == .authorized { return true }
         if authorizationState != .notDetermined { return false }
-        return await withCheckedContinuation { continuation in
-            permissionStore.requestFullAccessToEvents { granted, _ in
-                continuation.resume(returning: granted)
-            }
-        }
+        return await worker.requestFullAccess()
     }
 
     func openSystemCalendarPrivacySettings() {
@@ -60,27 +227,10 @@ final class CalendarSyncService {
 
     func fetchAvailableCalendars() async -> [CalendarSourceInfo] {
         guard authorizationState == .authorized else { return [] }
-        return await Task.detached(priority: .utility) {
-            let store = EKEventStore()
-            return store.calendars(for: .event)
-                .map { cal in
-                    CalendarSourceInfo(
-                        id: cal.calendarIdentifier,
-                        title: cal.title,
-                        sourceTitle: cal.source?.title ?? "本地",
-                        isSubscribed: cal.type == .subscription || cal.type == .birthday
-                    )
-                }
-                .sorted { lhs, rhs in
-                    if lhs.isSubscribed != rhs.isSubscribed { return !lhs.isSubscribed }
-                    if lhs.sourceTitle != rhs.sourceTitle { return lhs.sourceTitle < rhs.sourceTitle }
-                    return lhs.title < rhs.title
-                }
-        }.value
+        return await worker.fetchCalendars()
     }
 
-    /// Reads events overlapping `[todayStart, todayStart + 8 days)` on a background thread.
-    /// - Parameter selectedCalendarIds: When nil, includes all non-subscribed calendars (excludes holidays/birthdays by default).
+    /// Reads events overlapping `[todayStart, todayStart + 8 days)` on a dedicated background worker.
     /// Returns `nil` when matched event count exceeds 200 to prevent server-side mirror pruning.
     func readSyncPayload(
         selectedCalendarIds: Set<String>? = nil,
@@ -89,78 +239,6 @@ final class CalendarSyncService {
         guard authorizationState == .authorized else {
             throw VitalError.calendarDenied
         }
-        return await Task.detached(priority: .utility) {
-            let store = EKEventStore()
-            let calendar = Calendar.current
-            let start = calendar.startOfDay(for: now)
-            guard let end = calendar.date(byAdding: .day, value: VitalProtocol.calendarSyncDays, to: start) else {
-                return nil
-            }
-
-            let allCalendars = store.calendars(for: .event)
-            let filteredCalendars: [EKCalendar]
-            if let selectedCalendarIds {
-                filteredCalendars = allCalendars.filter { selectedCalendarIds.contains($0.calendarIdentifier) }
-            } else {
-                let nonSubscribed = allCalendars.filter { $0.type != .subscription && $0.type != .birthday }
-                filteredCalendars = nonSubscribed.isEmpty ? allCalendars : nonSubscribed
-            }
-
-            if filteredCalendars.isEmpty {
-                return DeviceCalendarSyncPayload(
-                    source: "mac",
-                    windowStart: VitalDate.formatISOUTC(start),
-                    windowEnd: VitalDate.formatISOUTC(end),
-                    events: []
-                )
-            }
-
-            let predicate = store.predicateForEvents(withStart: start, end: end, calendars: filteredCalendars)
-            let matched = store.events(matching: predicate).sorted { lhs, rhs in
-                (lhs.startDate ?? .distantPast) < (rhs.startDate ?? .distantPast)
-            }
-
-            if matched.count > VitalProtocol.calendarEventCap {
-                return nil
-            }
-
-            var rows: [DeviceCalendarEventPayload] = []
-            var seenKeys = Set<String>()
-            for event in matched {
-                let title = (event.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty, let eventStart = event.startDate else { continue }
-                let recurring = event.hasRecurrenceRules || event.isDetached
-                let dayDate = event.occurrenceDate ?? eventStart
-                guard let key = VitalProtocol.makeCalendarKey(
-                    externalIdentifier: event.calendarItemExternalIdentifier,
-                    eventIdentifier: event.eventIdentifier,
-                    isRecurring: recurring,
-                    occurrenceDate: dayDate,
-                    calendar: calendar
-                ) else { continue }
-                guard !seenKeys.contains(key) else { continue }
-                seenKeys.insert(key)
-
-                let startISO = VitalDate.formatISO(eventStart)
-                var endISO: String? = nil
-                if let eventEnd = event.endDate, eventEnd > eventStart {
-                    endISO = VitalDate.formatISO(eventEnd)
-                }
-                rows.append(DeviceCalendarEventPayload(
-                    key: key,
-                    title: String(title.prefix(500)),
-                    start: startISO,
-                    end: endISO,
-                    allDay: event.isAllDay
-                ))
-            }
-
-            return DeviceCalendarSyncPayload(
-                source: "mac",
-                windowStart: VitalDate.formatISOUTC(start),
-                windowEnd: VitalDate.formatISOUTC(end),
-                events: rows
-            )
-        }.value
+        return await worker.readPayload(selectedCalendarIds: selectedCalendarIds, now: now)
     }
 }

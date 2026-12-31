@@ -7,11 +7,17 @@ import SwiftUI
 @MainActor
 final class GlobalHotKeyManager {
     private static let signature: OSType = 0x5649544C // 'VITL'
-    private var hotKeyRef: EventHotKeyRef?
-    private var handlerRef: EventHandlerRef?
+    nonisolated(unsafe) private var hotKeyRef: EventHotKeyRef?
+    nonisolated(unsafe) private var handlerRef: EventHandlerRef?
     private var onTrigger: (() -> Void)?
 
-    func registerQuickCapture(handler: @escaping () -> Void) {
+    deinit {
+        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+    }
+
+    @discardableResult
+    func registerQuickCapture(handler: @escaping () -> Void) -> Bool {
         unregister()
         self.onTrigger = handler
 
@@ -48,11 +54,16 @@ final class GlobalHotKeyManager {
             userData,
             &handlerRef
         )
-        guard installStatus == noErr else { return }
+        guard installStatus == noErr else { return false }
 
         let hotKeyID = EventHotKeyID(signature: Self.signature, id: 1)
         let modifiers = UInt32(controlKey | optionKey | cmdKey)
-        RegisterEventHotKey(UInt32(kVK_ANSI_V), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let regStatus = RegisterEventHotKey(UInt32(kVK_ANSI_V), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        if regStatus != noErr {
+            unregister()
+            return false
+        }
+        return true
     }
 
     func unregister() {
@@ -75,14 +86,22 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
-    private lazy var widgetController = DesktopWidgetController(store: store)
+    private var widgetController: DesktopWidgetController?
     private lazy var stickyAlertController = StickyAlertController { [weak self] url in
         self?.store.openFromNotificationURL(url)
     }
     private let globalHotKey = GlobalHotKeyManager()
     private let pathMonitor = NWPathMonitor()
+    private var lastNetworkInterfaces: [String] = []
     private var tickTimer: Timer?
     private var keyDownMonitor: Any?
+
+    private func ensureWidgetController() -> DesktopWidgetController {
+        if let existing = widgetController { return existing }
+        let created = DesktopWidgetController(store: store)
+        widgetController = created
+        return created
+    }
 
     static func main() {
         let app = NSApplication.shared
@@ -109,7 +128,12 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             self?.applyAppearance(mode)
         }
         store.onWidgetVisibilityChanged = { [weak self] visible in
-            self?.widgetController.setVisible(visible)
+            guard let self else { return }
+            if visible {
+                self.ensureWidgetController().setVisible(true)
+            } else {
+                self.widgetController?.setVisible(false)
+            }
         }
         store.onMenuBarVisibilityChanged = { [weak self] visible in
             self?.updateMenuBarItem(visible: visible)
@@ -131,7 +155,9 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
 
         store.restoreSessionOnLaunch()
-        widgetController.setVisible(store.showDesktopWidget)
+        if store.showDesktopWidget {
+            ensureWidgetController().setVisible(true)
+        }
         updateMenuBarItem(visible: store.showMenuBarIcon)
         applyGlobalHotKey(enabled: store.globalHotKeyEnabled)
 
@@ -152,24 +178,21 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let isOnline = (path.status == .satisfied)
+            let ifaces = path.availableInterfaces.map(\.name).sorted()
             Task { @MainActor in
-                guard let self, self.store.online != isOnline else { return }
+                guard let self else { return }
+                let statusChanged = (self.store.online != isOnline)
+                let ifaceChanged = (!self.lastNetworkInterfaces.isEmpty && self.lastNetworkInterfaces != ifaces)
+                self.lastNetworkInterfaces = ifaces
                 self.store.online = isOnline
-                if isOnline {
+                if isOnline && (statusChanged || ifaceChanged) {
                     self.store.handleWakeOrReconnect()
                 }
             }
         }
         pathMonitor.start(queue: DispatchQueue(label: "plus.aimo.vital.mac.network"))
 
-        tickTimer = Timer.scheduledTimer(
-            timeInterval: 20,
-            target: self,
-            selector: #selector(handleTick),
-            userInfo: nil,
-            repeats: true
-        )
-        tickTimer?.tolerance = 4
+        startTickTimer()
 
         let quietStart = (launchedAtLogin || backgroundFlag) && (store.showDesktopWidget || store.showMenuBarIcon) && store.isAuthenticated
         if !quietStart {
@@ -208,10 +231,25 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         store.syncSocket.stop()
     }
 
+    private func startTickTimer() {
+        tickTimer?.invalidate()
+        tickTimer = Timer.scheduledTimer(
+            timeInterval: 20,
+            target: self,
+            selector: #selector(handleTick),
+            userInfo: nil,
+            repeats: true
+        )
+        tickTimer?.tolerance = 4
+    }
+
     private func applyGlobalHotKey(enabled: Bool) {
         if enabled {
-            globalHotKey.registerQuickCapture { [weak self] in
+            let ok = globalHotKey.registerQuickCapture { [weak self] in
                 self?.triggerGlobalQuickCreate()
+            }
+            if !ok {
+                store.showToast("全局热键 ⌃⌥⌘V 注册失败（可能被其他应用占用）", isError: true)
             }
         } else {
             globalHotKey.unregister()
@@ -222,12 +260,16 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         guard let mainWindow,
               NSApp.keyWindow === mainWindow,
               mainWindow.attachedSheet == nil,
-              !(mainWindow.firstResponder is NSTextView),
               store.isAuthenticated,
               store.activeSection == .todos,
               !store.showCommandPalette,
               !store.showQuickCreateTask,
               !store.showQuickCreateInbox else {
+            return event
+        }
+        // Never intercept Space / Arrow keys while any text input or interactive AppKit control holds focus.
+        if let responder = mainWindow.firstResponder,
+           (responder is NSTextView || responder is NSText || responder is NSControl) {
             return event
         }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -243,7 +285,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             Task { await store.toggleTaskCompletion(task) }
             return nil
         }
-        // Cmd+Delete deletes selected task
+        // Cmd+Delete deletes selected task (recoverable via 5s undo toast)
         if mods == [.command] && event.keyCode == 51,
            let id = store.selectedTaskId,
            let task = store.tasks.first(where: { $0.id == id }) {
@@ -355,7 +397,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func triggerGlobalQuickCreate() {
         if store.isAuthenticated {
             if store.showDesktopWidget {
-                widgetController.focusQuickCompose()
+                ensureWidgetController().focusQuickCompose()
             } else {
                 presentMainWindow(section: store.activeSection)
                 store.showQuickCreateTask = true
@@ -372,13 +414,13 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         userData: String,
         error: AutoreleasingUnsafeMutablePointer<NSString>
     ) {
-        let text = pboard.string(forType: .string)
-        let urls = (pboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL])?.filter(\.isFileURL) ?? []
+        let allURLs = (pboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
+        let fileURLs = allURLs.filter(\.isFileURL)
+        let webURLString = allURLs.first(where: { !$0.isFileURL && ($0.scheme == "http" || $0.scheme == "https") })?.absoluteString
+        let text = pboard.string(forType: .string) ?? webURLString
+
         var imageTuple: (Data, String, String)? = nil
-        if urls.isEmpty {
+        if fileURLs.isEmpty {
             if let png = pboard.data(forType: .png) {
                 imageTuple = (png, "image/png", "service-\(Int(Date().timeIntervalSince1970)).png")
             } else if let tiff = pboard.data(forType: .tiff),
@@ -389,7 +431,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         presentMainWindow(section: .inbox)
         if store.isAuthenticated {
-            store.handleSystemServiceCapture(text: text, fileURLs: urls, imageData: imageTuple)
+            store.handleSystemServiceCapture(text: text, fileURLs: fileURLs, imageData: imageTuple)
         }
     }
 
@@ -468,13 +510,17 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     // MARK: - System Event Handlers
 
     @objc private func handleTick() { store.tick() }
-    @objc private func handleWillSleep() { store.asleep = true }
+    @objc private func handleWillSleep() {
+        tickTimer?.invalidate()
+        tickTimer = nil
+        store.handleWillSleep()
+    }
     @objc private func handleDidWake() {
-        store.asleep = false
-        widgetController.reposition()
+        startTickTimer()
+        widgetController?.reposition()
         store.handleWakeOrReconnect()
     }
-    @objc private func handleScreenChange() { widgetController.reposition() }
+    @objc private func handleScreenChange() { widgetController?.reposition() }
 
     // MARK: - Main Menu Actions
 
@@ -491,8 +537,11 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if store.isAuthenticated { store.showCommandPalette = true }
     }
     @objc private func menuUndo() {
-        if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.undoManager?.canUndo == true {
-            tv.undoManager?.undo()
+        // When a text editor/field has focus, keep undo scoped to text rather than accidentally undoing task completion.
+        if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+            if tv.undoManager?.canUndo == true {
+                tv.undoManager?.undo()
+            }
             return
         }
         Task { _ = await store.undoLastCompletion() }
@@ -565,7 +614,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             m.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
             m.addItem(.separator())
             m.addItem(withTitle: "命令面板与搜索", action: #selector(menuPalette), keyEquivalent: "k")
-            m.addItem(withTitle: "全局搜索", action: #selector(menuPalette), keyEquivalent: "f")
+            let globalSearch = m.addItem(withTitle: "全局搜索", action: #selector(menuPalette), keyEquivalent: "f")
+            globalSearch.keyEquivalentModifierMask = [.command, .shift]
         }
 
         addSubmenu("显示") { m in

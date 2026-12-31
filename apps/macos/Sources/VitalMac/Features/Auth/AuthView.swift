@@ -20,7 +20,10 @@ struct AuthView: View {
     @State private var showManualCode: Bool = false
     @State private var showServerConfig: Bool = false
 
+    private static let sharedCIContext = CIContext()
+
     @State private var qrTicket: QrLoginTicket?
+    @State private var qrImage: NSImage?
     @State private var qrStatusText: String = "正在生成二维码…"
     @State private var qrPollTask: Task<Void, Never>?
 
@@ -250,7 +253,7 @@ struct AuthView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.white)
                         .frame(width: 176, height: 176)
-                    if let ticket = qrTicket, let qrImg = generateQRImage(from: ticket.qrPayload) {
+                    if let qrImg = qrImage {
                         Image(nsImage: qrImg)
                             .interpolation(.none)
                             .resizable()
@@ -281,11 +284,13 @@ struct AuthView: View {
     private func startQrFlow() {
         stopQrFlow()
         qrTicket = nil
+        qrImage = nil
         qrStatusText = "正在生成二维码…"
         qrPollTask = Task {
             do {
                 let ticket = try await store.createQrLoginTicket()
                 qrTicket = ticket
+                qrImage = generateQRImage(from: ticket.qrPayload)
                 qrStatusText = "等待手机扫码…"
                 while !Task.isCancelled && !store.isAuthenticated {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
@@ -322,13 +327,12 @@ struct AuthView: View {
     }
 
     private func generateQRImage(from string: String) -> NSImage? {
-        let context = CIContext()
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(string.utf8)
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cgImage = Self.sharedCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return NSImage(cgImage: cgImage, size: NSSize(width: 152, height: 152))
     }
 }

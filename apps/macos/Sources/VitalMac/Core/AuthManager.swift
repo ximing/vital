@@ -28,6 +28,14 @@ enum KeychainStore {
         return try? JSONDecoder().decode(StoredSession.self, from: data)
     }
 
+    private static let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.keychain", qos: .utility)
+
+    static func saveSessionAsync(_ session: StoredSession?) {
+        ioQueue.async {
+            try? saveSession(session)
+        }
+    }
+
     static func saveSession(_ session: StoredSession?) throws {
         guard let session else {
             let status = SecItemDelete(baseQuery as CFDictionary)
@@ -81,6 +89,7 @@ final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextP
     /// Starts unified OIDC login via `/api/auth/oidc/start?client=macos&challenge=...` (no `/v1`)
     /// and redeems the returned 8-digit code via `/api/v1/auth/oidc/mobile-exchange`.
     func signIn(origin: String, transport: URLSession = VitalAPI.defaultSession) async throws -> AuthResponse {
+        cancel()
         let cleanOrigin = try VitalProtocol.normalizedOrigin(origin)
         let verifier = PKCEHelper.randomHex(byteCount: 32)
         let challenge = PKCEHelper.sha256Hex(verifier)
@@ -139,6 +148,7 @@ final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextP
     }
 
     func redeemManualCode(_ rawCode: String, transport: URLSession = VitalAPI.defaultSession) async throws -> AuthResponse {
+        cancel()
         let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard code.range(of: #"^[0-9]{8}\z"#, options: .regularExpression) != nil else {
             throw VitalError.server(status: 400, code: nil, message: "请输入 8 位数字登录码。")

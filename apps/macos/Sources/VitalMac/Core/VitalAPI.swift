@@ -124,6 +124,8 @@ final class VitalAPI: @unchecked Sendable {
             (data, response) = try await transport.data(for: req)
         } catch is CancellationError {
             throw VitalError.cancelled
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            throw VitalError.cancelled
         } catch {
             throw VitalError.network(error.localizedDescription)
         }
@@ -147,13 +149,17 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     /// Proactively refreshes the access token using the same single-flight lock (used by WS 4401 recovery).
+    /// Only invalidates the stored session on explicit auth rejection (401/403/400), never on transient network or 5xx errors.
     func forceRefreshSession() async throws -> AuthResponse {
-        guard !refreshToken.isEmpty else { throw VitalError.unauthorized }
+        guard !refreshToken.isEmpty else {
+            onAuthInvalidated?()
+            throw VitalError.unauthorized
+        }
         do {
             return try await refresher.refresh { [self] in
                 let rt = self.refreshToken
                 guard !rt.isEmpty else { throw VitalError.unauthorized }
-                let payload = try JSONSerialization.data(withJSONObject: ["refreshToken": rt])
+                let payload = try self.encodeJSONObject(["refreshToken": rt])
                 let (rData, rHttp) = try await self.rawRequest(
                     method: "POST",
                     path: "/api/v1/auth/refresh",
@@ -168,10 +174,23 @@ final class VitalAPI: @unchecked Sendable {
                 self.onSessionRefreshed?(decoded)
                 return decoded
             }
-        } catch {
+        } catch VitalError.unauthorized {
             onAuthInvalidated?()
             throw VitalError.unauthorized
+        } catch let VitalError.server(status, code, message) where status == 400 || status == 401 || status == 403 {
+            onAuthInvalidated?()
+            throw VitalError.server(status: status, code: code, message: message)
+        } catch {
+            // Transient network error, timeout, cancellation, or 5xx — keep Keychain session intact.
+            throw error
         }
+    }
+
+    private func encodeJSONObject(_ dict: [String: Any]) throws -> Data {
+        guard JSONSerialization.isValidJSONObject(dict) else {
+            throw VitalError.decoding("请求参数包含无效的 JSON 数据")
+        }
+        return try JSONSerialization.data(withJSONObject: dict)
     }
 
     private func performWithRefresh(
@@ -182,6 +201,7 @@ final class VitalAPI: @unchecked Sendable {
         auth: Bool = true,
         extraHeaders: [String: String] = [:]
     ) async throws -> (Data, HTTPURLResponse) {
+        let sentToken = auth ? accessToken : ""
         let (data, http) = try await rawRequest(
             method: method,
             path: path,
@@ -191,7 +211,10 @@ final class VitalAPI: @unchecked Sendable {
             extraHeaders: extraHeaders
         )
         if http.statusCode == 401 && auth && !refreshToken.isEmpty {
-            _ = try await forceRefreshSession()
+            // If another concurrent request already rotated the access token, retry immediately without refreshing again.
+            if accessToken == sentToken || accessToken.isEmpty {
+                _ = try await forceRefreshSession()
+            }
             return try await rawRequest(
                 method: method,
                 path: path,
@@ -212,7 +235,7 @@ final class VitalAPI: @unchecked Sendable {
         auth: Bool = true,
         extraHeaders: [String: String] = [:]
     ) async throws -> T {
-        let bodyData = try bodyDict.map { try JSONSerialization.data(withJSONObject: $0) }
+        let bodyData = try bodyDict.map { try encodeJSONObject($0) }
         return try await requestRawBody(
             method: method,
             path: path,
@@ -275,7 +298,7 @@ final class VitalAPI: @unchecked Sendable {
         bodyDict: [String: Any]? = nil,
         auth: Bool = true
     ) async throws {
-        let bodyData = try bodyDict.map { try JSONSerialization.data(withJSONObject: $0) }
+        let bodyData = try bodyDict.map { try encodeJSONObject($0) }
         let (data, http) = try await performWithRefresh(
             method: method,
             path: path,
@@ -435,6 +458,10 @@ final class VitalAPI: @unchecked Sendable {
         try await requestVoid(method: "DELETE", path: "/api/v1/tasks/\(id)")
     }
 
+    func restoreTask(id: String) async throws -> VitalTask {
+        try await request(method: "POST", path: "/api/v1/tasks/\(id)/restore", bodyDict: [:])
+    }
+
     func completeTask(id: String) async throws -> CompleteTaskResponse {
         try await request(method: "POST", path: "/api/v1/tasks/\(id)/complete", bodyDict: [:])
     }
@@ -488,6 +515,42 @@ final class VitalAPI: @unchecked Sendable {
         try await request(method: "POST", path: "/api/v1/inbox/extract", bodyDict: ["url": url])
     }
 
+    /// Uses async `/api/v1/inbox/extract-jobs` so slow articles don't hit 20s timeout and preserves raw `contentJson`.
+    func extractInboxPreviewRaw(url: String) async throws -> [String: Any]? {
+        let bodyData = try encodeJSONObject(["url": url])
+        let (startData, startHttp) = try await performWithRefresh(
+            method: "POST",
+            path: "/api/v1/inbox/extract-jobs",
+            body: bodyData
+        )
+        guard (200..<300).contains(startHttp.statusCode),
+              var job = try? JSONSerialization.jsonObject(with: startData) as? [String: Any],
+              let jobId = job["id"] as? String else {
+            return nil
+        }
+        for _ in 0..<20 {
+            let status = (job["status"] as? String) ?? ""
+            if status == "succeeded" {
+                return job["preview"] as? [String: Any]
+            }
+            if status == "failed" {
+                return nil
+            }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if Task.isCancelled { throw VitalError.cancelled }
+            let (pollData, pollHttp) = try await performWithRefresh(
+                method: "GET",
+                path: "/api/v1/inbox/extract-jobs/\(jobId)"
+            )
+            guard (200..<300).contains(pollHttp.statusCode),
+                  let updated = try? JSONSerialization.jsonObject(with: pollData) as? [String: Any] else {
+                break
+            }
+            job = updated
+        }
+        return job["preview"] as? [String: Any]
+    }
+
     func createInbox(body: [String: Any], idempotencyKey: String? = nil) async throws -> InboxItem {
         var headers: [String: String] = [:]
         if let idempotencyKey { headers["Idempotency-Key"] = idempotencyKey }
@@ -505,15 +568,22 @@ final class VitalAPI: @unchecked Sendable {
     // MARK: - Uploads (Multipart Presign)
 
     func uploadFile(data: Data, mime: String, filename: String) async throws -> UploadCompleteResponse {
+        guard !data.isEmpty else {
+            throw VitalError.server(status: 400, code: nil, message: "附件内容为空")
+        }
         let initResp: UploadInitResponse = try await request(
             method: "POST",
             path: "/api/v1/uploads",
             bodyDict: ["mime": mime, "size": data.count, "filename": filename]
         )
+        guard initResp.partSize > 0, initResp.totalParts > 0 else {
+            throw VitalError.network("服务端返回的分片参数无效")
+        }
         var completedParts: [[String: Any]] = []
-        for partNumber in 1...max(1, initResp.totalParts) {
+        for partNumber in 1...initResp.totalParts {
             let start = (partNumber - 1) * initResp.partSize
             let end = min(partNumber * initResp.partSize, data.count)
+            guard start < end else { break }
             let chunk = data.subdata(in: start..<end)
             let presigned: PartPresignResponse = try await request(
                 method: "POST",
@@ -534,6 +604,9 @@ final class VitalAPI: @unchecked Sendable {
                 throw VitalError.network("对象存储未返回 ETag")
             }
             completedParts.append(["partNumber": partNumber, "etag": etag])
+        }
+        guard !completedParts.isEmpty else {
+            throw VitalError.network("附件分片为空")
         }
         return try await request(
             method: "POST",
@@ -578,9 +651,18 @@ final class VitalAPI: @unchecked Sendable {
         )
     }
 
-    func createHabit(name: String, kind: String, targetCount: Int?, outcomeId: String?) async throws -> VitalHabit {
+    func createHabit(
+        name: String,
+        kind: String,
+        targetCount: Int?,
+        windowStart: String? = nil,
+        windowEnd: String? = nil,
+        outcomeId: String?
+    ) async throws -> VitalHabit {
         var body: [String: Any] = ["name": name, "kind": kind]
         if kind == "count", let targetCount { body["targetCount"] = targetCount }
+        if let windowStart, !windowStart.isEmpty { body["windowStart"] = windowStart }
+        if let windowEnd, !windowEnd.isEmpty { body["windowEnd"] = windowEnd }
         if let outcomeId { body["outcomeId"] = outcomeId }
         return try await request(method: "POST", path: "/api/v1/habits", bodyDict: body)
     }

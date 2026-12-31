@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 
 /// Delivers native macOS system notifications and deduplicates due/reminder task alerts
-/// received via WebSocket or local due-time scanning.
+/// received via WebSocket or local due-time scanning (supporting `custom`, `offset`, and `due` reminders).
 @MainActor
 final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
     var onOpenURL: ((String) -> Void)?
@@ -10,6 +10,7 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
 
     private var shownOrder: [String] = []
     private var shownSet = Set<String>()
+    private var recentTaskAlertAt: [String: Date] = [:]
     private var isBundledApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app"
     }
@@ -19,6 +20,12 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         if isBundledApp {
             UNUserNotificationCenter.current().delegate = self
         }
+    }
+
+    func reset() {
+        shownOrder.removeAll()
+        shownSet.removeAll()
+        recentTaskAlertAt.removeAll()
     }
 
     func loadShownKeys(_ keys: [String]) {
@@ -39,9 +46,24 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func deliver(alert: StickyAlertItem, stickyEnabled: Bool, systemNotificationsEnabled: Bool) -> Bool {
+    func deliver(alert: StickyAlertItem, stickyEnabled: Bool, systemNotificationsEnabled: Bool, now: Date = Date()) -> Bool {
         guard !shownSet.contains(alert.id) else { return false }
+
+        // Deduplicate WS `notify` vs local `scanDueTasks` for the same task within a 10-minute window.
+        let taskId = extractTaskId(from: alert.url)
+        if let taskId, let lastFired = recentTaskAlertAt[taskId], now.timeIntervalSince(lastFired) < 600 {
+            recordShown(alert.id)
+            return false
+        }
+
         recordShown(alert.id)
+        if let taskId {
+            recentTaskAlertAt[taskId] = now
+            if recentTaskAlertAt.count > 200 {
+                let cutoff = now.addingTimeInterval(-3600)
+                recentTaskAlertAt = recentTaskAlertAt.filter { $0.value > cutoff }
+            }
+        }
 
         if stickyEnabled {
             onTriggerStickyAlert?(alert)
@@ -58,7 +80,14 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         return true
     }
 
-    /// Scans locally cached open tasks for reminders/due instants within the last 10 minutes.
+    private func extractTaskId(from rawURL: String) -> String? {
+        if case let .todos(_, taskId) = VitalProtocol.parseAppRoute(from: rawURL) {
+            return taskId
+        }
+        return nil
+    }
+
+    /// Scans locally cached open tasks for `custom`, `offset`, and `due` reminders within the last 10 minutes.
     func scanDueTasks(
         _ tasks: [VitalTask],
         now: Date = Date(),
@@ -71,33 +100,46 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
 
         for task in tasks where task.status == .todo || task.status == .doing {
             if task.deletedAt != nil { continue }
+            let url = "/todos/lists/\(task.listId)?task=\(task.id)"
+
+            // 1. Explicit custom reminder timestamp
             if let remindAt = VitalDate.parseISO(task.reminderAt) {
                 let delta = now.timeIntervalSince(remindAt)
                 if delta >= 0 && delta <= lookback {
                     let key = "local:remind:\(task.id):\(task.reminderAt ?? "")"
-                    let item = StickyAlertItem(
-                        id: key,
-                        title: task.title,
-                        body: "任务提醒时间到了",
-                        url: "/todos/lists/\(task.listId)?task=\(task.id)"
-                    )
-                    if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled) {
+                    let item = StickyAlertItem(id: key, title: task.title, body: "任务提醒时间到了", url: url)
+                    if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled, now: now) {
                         fired.append(item)
                     }
                     continue
                 }
             }
+
+            // 2. Offset reminder (server keeps `reminderAt == nil` and stores `reminderMode == "offset"` + `reminderOffsetMinutes`)
+            if !task.isAllDay,
+               task.reminderMode == "offset",
+               let offsetMins = task.reminderOffsetMinutes, offsetMins > 0,
+               let due = VitalDate.parseISO(task.dueAt) {
+                let triggerAt = due.addingTimeInterval(-TimeInterval(offsetMins * 60))
+                let delta = now.timeIntervalSince(triggerAt)
+                if delta >= 0 && delta <= lookback {
+                    let key = "local:offset:\(task.id):\(task.dueAt ?? ""):\(offsetMins)"
+                    let bodyText = offsetMins >= 60 ? "距离任务到期还有 \(offsetMins / 60) 小时" : "距离任务到期还有 \(offsetMins) 分钟"
+                    let item = StickyAlertItem(id: key, title: task.title, body: bodyText, url: url)
+                    if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled, now: now) {
+                        fired.append(item)
+                    }
+                    continue
+                }
+            }
+
+            // 3. Due instant reminder (`reminderMode == "due"` or unconfigured timed due date)
             if !task.isAllDay, let due = VitalDate.parseISO(task.dueAt) {
                 let delta = now.timeIntervalSince(due)
                 if delta >= 0 && delta <= lookback {
                     let key = "local:due:\(task.id):\(task.dueAt ?? "")"
-                    let item = StickyAlertItem(
-                        id: key,
-                        title: task.title,
-                        body: "任务已到期",
-                        url: "/todos/lists/\(task.listId)?task=\(task.id)"
-                    )
-                    if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled) {
+                    let item = StickyAlertItem(id: key, title: task.title, body: "任务已到期", url: url)
+                    if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled, now: now) {
                         fired.append(item)
                     }
                 }

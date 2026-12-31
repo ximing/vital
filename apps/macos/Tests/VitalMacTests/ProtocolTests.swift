@@ -140,4 +140,21 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(pc?.columnCount, 1)
         XCTAssertEqual(pc?.column, 0)
     }
+
+    func testReportPeriodExclusiveEndFormatting() {
+        XCTAssertEqual(VitalDate.displayReportPeriod(start: "2026-12-31", end: "2027-01-01"), "2026-12-31")
+        XCTAssertEqual(VitalDate.displayReportPeriod(start: "2026-12-28", end: "2027-01-04"), "2026-12-28 ~ 2027-01-03")
+        XCTAssertEqual(VitalDate.displayReportPeriod(start: "2026-12-31", end: "2026-12-31"), "2026-12-31")
+    }
+
+    @MainActor
+    func testHHMMNormalizationAndInboxMimeWhitelist() {
+        XCTAssertEqual(VitalStore.normalizedHHMM("7:00"), "07:00")
+        XCTAssertEqual(VitalStore.normalizedHHMM("22:30"), "22:30")
+        XCTAssertNil(VitalStore.normalizedHHMM("25:00"))
+        XCTAssertNil(VitalStore.normalizedHHMM("not-a-time"))
+        XCTAssertTrue(VitalStore.supportedInboxAssetMimes.contains("image/png"))
+        XCTAssertTrue(VitalStore.supportedInboxAssetMimes.contains("video/mp4"))
+        XCTAssertFalse(VitalStore.supportedInboxAssetMimes.contains("application/pdf"))
+    }
 }

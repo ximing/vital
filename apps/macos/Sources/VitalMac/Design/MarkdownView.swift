@@ -1,12 +1,122 @@
 import AppKit
 import SwiftUI
 
+/// Bounded in-memory image cache for Inbox reader & attachment galleries (auto-purged when window closes).
+@MainActor
+final class RemoteImageCache {
+    static let shared = RemoteImageCache()
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+
+    func image(for key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: NSImage, for key: String, byteCost: Int) {
+        cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
+    }
+
+    func clear() {
+        cache.removeAllObjects()
+    }
+}
+
+/// Cached remote image view that validates URL safety, reuses `RemoteImageCache`,
+/// and refreshes expired signed S3 URLs via `resolveRefreshURL` when available.
+struct CachedRemoteImageView: View {
+    let urlString: String?
+    let attachmentId: String?
+    let altText: String
+    var maxWidth: CGFloat = 560
+    var maxHeight: CGFloat = 360
+    var resolveRefreshURL: ((String) async -> URL?)? = nil
+
+    @State private var image: NSImage?
+    @State private var failed: Bool = false
+    @State private var loading: Bool = false
+
+    private var cacheKey: String {
+        if let attachmentId, !attachmentId.isEmpty { return "att:\(attachmentId)" }
+        return urlString ?? ""
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: maxWidth, maxHeight: maxHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if failed {
+                Label(altText.isEmpty ? "图片加载失败" : altText, systemImage: "photo")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.muted)
+                    .padding(10)
+                    .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+            } else {
+                ProgressView().controlSize(.small).padding(12)
+            }
+        }
+        .task(id: cacheKey) {
+            await loadImage()
+        }
+    }
+
+    private func loadImage() async {
+        guard !cacheKey.isEmpty else {
+            failed = true
+            return
+        }
+        if let cached = RemoteImageCache.shared.image(for: cacheKey) {
+            self.image = cached
+            self.failed = false
+            return
+        }
+        loading = true
+        failed = false
+        defer { loading = false }
+
+        if let urlStr = urlString, let url = VitalProtocol.externalSafeURL(urlStr) {
+            if await fetchAndCache(url: url) { return }
+        }
+        if let attachmentId, let resolver = resolveRefreshURL, let freshURL = await resolver(attachmentId) {
+            if await fetchAndCache(url: freshURL) { return }
+        }
+        failed = true
+    }
+
+    private func fetchAndCache(url: URL) async -> Bool {
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let decoded = NSImage(data: data) else {
+                return false
+            }
+            RemoteImageCache.shared.store(decoded, for: cacheKey, byteCost: data.count)
+            self.image = decoded
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
 /// Lightweight native Markdown block renderer for Inbox reader & Report previews.
-/// Supports `[[task:<uuid>]]` / `[[inbox:<uuid>]]` entity chips and remote image cards.
+/// Supports standalone & inline `[[task:<uuid>]]` / `[[inbox:<uuid>]]` entity chips,
+/// remote `https://` images, and Vital rehosted `/api/v1/uploads/<uuid>` images.
 struct MarkdownDocumentView: View {
     let markdown: String
     var fontSize: CGFloat = 14.5
     var embeds: ReportEmbeds? = nil
+    var assets: [InboxAsset]? = nil
+    var resolveUploadURL: ((String) async -> URL?)? = nil
     var onOpenEntity: ((String, String) -> Void)? = nil
 
     private struct Block: Identifiable {
@@ -15,7 +125,7 @@ struct MarkdownDocumentView: View {
             case quote(String)
             case bullet(String)
             case code(String)
-            case image(alt: String, url: String)
+            case image(alt: String, url: String?, attachmentId: String?)
             case entity(kind: String, id: String)
             case paragraph(String)
             case divider
@@ -29,16 +139,33 @@ struct MarkdownDocumentView: View {
         options: []
     )
 
-    private static let imageLineRegex = try? NSRegularExpression(
-        pattern: #"^!\[([^\]]*)\]\((https?://[^)\s]+)\)$"#,
+    private static let entityInlineRegex = try? NSRegularExpression(
+        pattern: #"\[\[(task|inbox):([0-9a-fA-F-]{36})\]\]"#,
         options: []
     )
 
-    private var blocks: [Block] {
+    private static let imageLineRegex = try? NSRegularExpression(
+        pattern: #"^!\[([^\]]*)\]\(((?:https?://|/api/v1/uploads/)[^)\s]+)\)$"#,
+        options: []
+    )
+
+    private static let uploadPathRegex = try? NSRegularExpression(
+        pattern: #"^/api/v1/uploads/([0-9a-fA-F-]{36})$"#,
+        options: []
+    )
+
+    private static func parseBlocks(from markdown: String) -> [Block] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var result: [Block] = []
         var idx = 0
         var blockId = 0
+
+        func appendInlineEntities(in text: String) {
+            for (kind, id) in extractInlineEntities(text) {
+                result.append(Block(id: blockId, kind: .entity(kind: kind, id: id)))
+                blockId += 1
+            }
+        }
 
         while idx < lines.count {
             let line = lines[idx]
@@ -65,14 +192,15 @@ struct MarkdownDocumentView: View {
                 idx += 1
                 continue
             }
-            if let entityMatch = Self.matchEntityLine(trimmed) {
+            if let entityMatch = matchEntityLine(trimmed) {
                 result.append(Block(id: blockId, kind: .entity(kind: entityMatch.0, id: entityMatch.1)))
                 blockId += 1
                 idx += 1
                 continue
             }
-            if let imgMatch = Self.matchImageLine(trimmed) {
-                result.append(Block(id: blockId, kind: .image(alt: imgMatch.0, url: imgMatch.1)))
+            if let imgMatch = matchImageLine(trimmed) {
+                let attId = extractUploadAttachmentId(imgMatch.1)
+                result.append(Block(id: blockId, kind: .image(alt: imgMatch.0, url: attId == nil ? imgMatch.1 : nil, attachmentId: attId)))
                 blockId += 1
                 idx += 1
                 continue
@@ -90,12 +218,24 @@ struct MarkdownDocumentView: View {
                 blockId += 1; idx += 1; continue
             }
             if trimmed.hasPrefix("> ") {
-                result.append(Block(id: blockId, kind: .quote(String(trimmed.dropFirst(2)))))
-                blockId += 1; idx += 1; continue
+                let raw = String(trimmed.dropFirst(2))
+                let cleaned = stripInlineEntityTokens(raw)
+                if !cleaned.isEmpty {
+                    result.append(Block(id: blockId, kind: .quote(cleaned)))
+                    blockId += 1
+                }
+                appendInlineEntities(in: raw)
+                idx += 1; continue
             }
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                result.append(Block(id: blockId, kind: .bullet(String(trimmed.dropFirst(2)))))
-                blockId += 1; idx += 1; continue
+                let raw = String(trimmed.dropFirst(2))
+                let cleaned = stripInlineEntityTokens(raw)
+                if !cleaned.isEmpty {
+                    result.append(Block(id: blockId, kind: .bullet(cleaned)))
+                    blockId += 1
+                }
+                appendInlineEntities(in: raw)
+                idx += 1; continue
             }
 
             var para: [String] = [line]
@@ -104,14 +244,19 @@ struct MarkdownDocumentView: View {
                 let next = lines[idx].trimmingCharacters(in: .whitespaces)
                 if next.isEmpty || next.hasPrefix("#") || next.hasPrefix("```") || next.hasPrefix("> ")
                     || next.hasPrefix("- ") || next.hasPrefix("* ") || next == "---"
-                    || Self.matchEntityLine(next) != nil || Self.matchImageLine(next) != nil {
+                    || matchEntityLine(next) != nil || matchImageLine(next) != nil {
                     break
                 }
                 para.append(lines[idx])
                 idx += 1
             }
-            result.append(Block(id: blockId, kind: .paragraph(para.joined(separator: "\n"))))
-            blockId += 1
+            let joined = para.joined(separator: "\n")
+            let cleaned = stripInlineEntityTokens(joined)
+            if !cleaned.isEmpty {
+                result.append(Block(id: blockId, kind: .paragraph(cleaned)))
+                blockId += 1
+            }
+            appendInlineEntities(in: joined)
         }
         return result
     }
@@ -124,6 +269,22 @@ struct MarkdownDocumentView: View {
         return (ns.substring(with: match.range(at: 1)).lowercased(), ns.substring(with: match.range(at: 2)).lowercased())
     }
 
+    private static func extractInlineEntities(_ text: String) -> [(String, String)] {
+        guard let re = entityInlineRegex else { return [] }
+        let ns = text as NSString
+        return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            guard m.numberOfRanges == 3 else { return nil }
+            return (ns.substring(with: m.range(at: 1)).lowercased(), ns.substring(with: m.range(at: 2)).lowercased())
+        }
+    }
+
+    private static func stripInlineEntityTokens(_ text: String) -> String {
+        guard let re = entityInlineRegex else { return text }
+        let ns = text as NSString
+        let replaced = re.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        return replaced.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func matchImageLine(_ line: String) -> (String, String)? {
         guard let re = imageLineRegex else { return nil }
         let ns = line as NSString
@@ -132,9 +293,23 @@ struct MarkdownDocumentView: View {
         return (ns.substring(with: match.range(at: 1)), ns.substring(with: match.range(at: 2)))
     }
 
+    private static func extractUploadAttachmentId(_ rawPath: String) -> String? {
+        guard let re = uploadPathRegex else { return nil }
+        let ns = rawPath as NSString
+        guard let match = re.firstMatch(in: rawPath, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges == 2 else { return nil }
+        return ns.substring(with: match.range(at: 1)).lowercased()
+    }
+
+    private func resolvedAssetURLString(attachmentId: String?) -> String? {
+        guard let attachmentId, let assets else { return nil }
+        return assets.first(where: { $0.attachmentId.lowercased() == attachmentId })?.url
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks) { block in
+        let parsedBlocks = Self.parseBlocks(from: markdown)
+        LazyVStack(alignment: .leading, spacing: 10) {
+            ForEach(parsedBlocks) { block in
                 switch block.kind {
                 case .heading(let level, let text):
                     inlineText(text)
@@ -164,32 +339,19 @@ struct MarkdownDocumentView: View {
                     }
                 case .entity(let kind, let id):
                     entityChip(kind: kind, id: id)
-                case .image(let alt, let urlStr):
-                    if let url = VitalProtocol.externalSafeURL(urlStr) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            AsyncImage(url: url) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(maxWidth: 560, maxHeight: 360)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                case .failure:
-                                    Label(alt.isEmpty ? "图片加载失败" : alt, systemImage: "photo")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.muted)
-                                        .padding(10)
-                                        .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
-                                default:
-                                    ProgressView().controlSize(.small).padding(12)
-                                }
-                            }
-                            if !alt.isEmpty {
-                                Text(alt)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(Theme.tertiary)
-                            }
+                case .image(let alt, let directURL, let attId):
+                    let urlStr = directURL ?? resolvedAssetURLString(attachmentId: attId)
+                    VStack(alignment: .leading, spacing: 4) {
+                        CachedRemoteImageView(
+                            urlString: urlStr,
+                            attachmentId: attId,
+                            altText: alt,
+                            resolveRefreshURL: resolveUploadURL
+                        )
+                        if !alt.isEmpty {
+                            Text(alt)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.tertiary)
                         }
                     }
                 case .code(let code):
