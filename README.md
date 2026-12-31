@@ -1,12 +1,14 @@
 # Vital
 
-**AI First 的个人操作系统**：收集（Inbox）→ 执行（Todos）→ 复盘（Reports）。
+[English](README_EN.md)
 
-> [English documentation](README_EN.md)
+写周报时，完成的任务、读过的文章和当时的想法往往散在几个地方。Vital 把这些放在同一个工作区。读完一篇文章，直接把要做的事转成待办，复盘时还能回到原文。
 
-Vital 是一个中文优先（`zh-CN`）、单用户、自托管的个人效率系统。待办、稍后读、习惯、线程与复盘住在同一个安静的工作区里；**对内有常驻 Agent 替你整理、拆解、起草和记住偏好，对外提供 skill，让 Claude、Codex 等其他 Agent 直接操作同一份数据。**
+**[打开网页版](https://vital.aimo.plus/)** · [下载 Android 和桌面版](https://github.com/ximing/vital/releases/latest) · [鸿蒙原生版](apps/harmony/README.md) · [手机与折叠屏图集](https://ximing.ren/works/vital/)
 
-不追赶协作，不制造焦虑。一个账户就是全部。
+试着把一篇文章收进「收集」，从中加一个今天要做的任务，再打开当天的「复盘」。把文章和任务插进去，就能留下当初为什么做这件事的线索。
+
+Vital 是面向个人的自托管应用，提供中文界面。内置 Agent 可以提出拆解建议或起草复盘，外部助手也能通过配套技能操作同一份数据。
 
 | 浅色 | 深色 |
 | --- | --- |
@@ -340,9 +342,9 @@ pnpm test          # 服务端测试需要 compose 里的 vital_test 库（:5433
 
 生产环境使用 GHCR 镜像 + Docker Compose，提供两种拓扑：
 
-**自带 Postgres（单机）** —— [docker-compose.prod.yml](docker-compose.prod.yml)：`migrate → server → worker → web`，web 暴露 HTTP 端口，前置任意反向代理即可上 HTTPS。
+**单机部署**使用 [docker-compose.prod.yml](docker-compose.prod.yml)，自带 Postgres。`server` 提供网页和 API，默认从宿主机的 `13005` 端口访问。
 
-**外部 Postgres（推荐）** —— [docker-compose.prod.external.yml](docker-compose.prod.external.yml)：数据库与备份托管在专门的 db 主机，compose 只跑 server / worker；宿主 nginx（见 [deploy/nginx.conf](deploy/nginx.conf)）反代到 `127.0.0.1:3010`。
+**外部 Postgres（推荐）**使用 [docker-compose.prod.external.yml](docker-compose.prod.external.yml)，数据库和备份由独立主机管理。默认将反向代理指向 `127.0.0.1:3010`，网页和 API 由同一个 `server` 提供。
 
 ```bash
 cp .env.production.example .env    # 填入真实密钥与 PG_HOST；.env 不入库

@@ -1,12 +1,14 @@
 # Vital
 
-An **AI-first personal operating system**: **Capture (Inbox) → Execute (Todos) → Reflect (Reports)**.
+[简体中文](README.md)
 
-Vital is a Chinese-first (`zh-CN`), single-user, self-hosted personal productivity system. Todos, read-later, habits, threads, and reviews live in one calm workspace. **Inside the product, a resident agent organizes, decomposes, drafts, and remembers your preferences. Outside, a skill lets Claude, Codex, and other agents operate the same data.**
+Vital keeps articles, tasks and notes in one workspace. During a weekly review you can trace a completed task back to the article that prompted it.
 
-No collaboration features to chase, no anxiety to manufacture. One account is the whole system.
+**[Open the web app](https://vital.aimo.plus/)** · [Android and desktop downloads](https://github.com/ximing/vital/releases/latest) · [Native HarmonyOS client](apps/harmony/README.md) · [Screenshots](https://ximing.ren/works/vital/)
 
-> [中文文档](README.md)
+Save an article to the inbox, turn a next step into a task for today, then add both to today's report. The original article stays within reach when you revisit the decision.
+
+Vital is a self-hosted, single-user application with a Chinese interface. Its built-in agent can suggest smaller steps or draft a report. External agents can work with the same data through the bundled skill.
 
 | Light | Dark |
 | --- | --- |
@@ -336,9 +338,9 @@ What to prepare, and how to configure the server, Huawei push, and Android signi
 
 Production uses GHCR images + Docker Compose, in two topologies:
 
-**Bundled Postgres (single host)** — [docker-compose.prod.yml](docker-compose.prod.yml): `migrate → server → worker → web`. The web service exposes an HTTP port; put any reverse proxy in front for HTTPS.
+**Single host** with [docker-compose.prod.yml](docker-compose.prod.yml) includes Postgres. The `server` container serves both the web app and the API on host port `13005` by default.
 
-**External Postgres (recommended)** — [docker-compose.prod.external.yml](docker-compose.prod.external.yml): the database and backups live on a dedicated DB host, and compose runs only server / worker. Host nginx (see [deploy/nginx.conf](deploy/nginx.conf)) reverse-proxies to `127.0.0.1:3010`.
+**External Postgres (recommended)** with [docker-compose.prod.external.yml](docker-compose.prod.external.yml) keeps the database and backups on a dedicated host. Point your reverse proxy at `127.0.0.1:3010` by default. The same `server` handles both the web app and the API.
 
 ```bash
 cp .env.production.example .env    # fill in real secrets and PG_HOST; .env is gitignored
