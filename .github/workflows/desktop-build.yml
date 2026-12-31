@@ -183,7 +183,7 @@ jobs:
           set -euo pipefail
           swift build -c release --arch "$SWIFT_ARCH"
           BIN="$(swift build -c release --arch "$SWIFT_ARCH" --show-bin-path)/VitalMac"
-          APP_DIR=".build/Vital Native.app"
+          APP_DIR=".build/Vital.app"
           rm -rf "$APP_DIR" ".build/dmg-stage"
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
           cp "$BIN" "$APP_DIR/Contents/MacOS/VitalMac"
@@ -201,7 +201,7 @@ jobs:
           mkdir -p ".build/dmg-stage"
           cp -R "$APP_DIR" ".build/dmg-stage/"
           ln -s /Applications ".build/dmg-stage/Applications"
-          hdiutil create -volname "Vital Native ${VERSION}" \
+          hdiutil create -volname "Vital ${VERSION}" \
             -srcfolder ".build/dmg-stage" \
             -ov -format UDZO \
             ".build/${DMG_NAME}"

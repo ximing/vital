@@ -1,11 +1,11 @@
 # Vital for macOS (Native)
 
-面向 macOS 14+ 的纯原生 Vital 客户端，采用 **SwiftUI + AppKit**（纯 SwiftPM 工程，无 WebView，无第三方运行时依赖）。Windows / Linux 及原有三端 Tauri 2（`apps/desktop`）完整保留；GitHub Release 同时产出原有三端 Tauri 安装包，以及独立打包的原生 macOS 安装包 `Vital-Native-<version>-macos-{aarch64,x86_64}.dmg`（内置 `Vital Native.app`）。
+面向 macOS 14+ 的纯原生 Vital 客户端，采用 **SwiftUI + AppKit**（纯 SwiftPM 工程，无 WebView，无第三方运行时依赖）。Windows / Linux 及原有三端 Tauri 2（`apps/desktop`）完整保留；GitHub Release 同时产出原有三端 Tauri 安装包，以及独立打包的原生 macOS 安装包 `Vital-Native-<version>-macos-{aarch64,x86_64}.dmg`（内置 `Vital.app`）。
 
 ## 并行共存与协议
 
 - **Bundle ID**：`plus.aimo.vital.mac`（Tauri 版为 `plus.aimo.vital`）
-- **应用名称**：`Vital Native.app`（本机默认安装至 `~/Applications/Vital Native.app`，可与 `/Applications/Vital.app` 并行共存）
+- **应用名称**：`Vital.app`（显示名 `Vital`，本机默认安装至 `~/Applications/Vital.app`，与 `/Applications/Vital.app` 路径及 Bundle ID 均独立）
 - **URL Scheme**：`vital://`（与移动端保持统一，Tauri 桌面版未注册该 Scheme，macOS 上零冲突）
 
 ## 核心能力
@@ -37,7 +37,7 @@ VITAL_PREVIEWS="$PWD/.build/review" swift test --filter WindowTests
 ```
 
 - `build.sh` 自动同步 `apps/desktop/src-tauri/tauri.conf.json` 的版本号，在完整 Xcode 环境走 `swift build`，在仅 Command Line Tools 宿主自动回退 `swiftc` + VFS overlay 全模块直编；签名时自动附带 `entitlements.plist`（确保 Hardened Runtime 下 EventKit 日历权限正常弹窗），优先使用本机 `Apple Development` 证书，无则回退 ad-hoc 签名。
-- `install.sh` 安装到 `~/Applications/Vital Native.app`，自动备份旧版至 `~/Library/Application Support/plus.aimo.vital.mac/Backups/`。
+- `install.sh` 安装到 `~/Applications/Vital.app`，自动备份旧版至 `~/Library/Application Support/plus.aimo.vital.mac/Backups/`。
 
 ## 快捷键
 

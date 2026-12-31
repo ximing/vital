@@ -46,7 +46,7 @@ EOF
   bin_path=".build/direct/VitalMac"
 fi
 
-app_name="${VITAL_APP_NAME:-Vital Native.app}"
+app_name="${VITAL_APP_NAME:-Vital.app}"
 app=".build/$app_name"
 icons=".build/AppIcon.iconset"
 rm -rf "$app" "$icons"

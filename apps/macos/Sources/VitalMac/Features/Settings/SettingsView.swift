@@ -154,7 +154,7 @@ struct SettingsView: View {
 
             Divider().overlay(Theme.hairline)
 
-            Toggle("登录 macOS 时自动启动 Vital Native", isOn: Binding(
+            Toggle("登录 macOS 时自动启动 Vital", isOn: Binding(
                 get: { store.launchAtLogin },
                 set: { store.setLaunchAtLogin($0) }
             ))
@@ -271,7 +271,7 @@ struct SettingsView: View {
         settingsCard(title: "版本与更新") {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Vital Native \(UpdateChecker.currentVersion)")
+                    Text("Vital \(UpdateChecker.currentVersion)")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Theme.ink)
                     Text("独立包标识 \(VitalProtocol.bundleIdentifier) · 协议 \(VitalProtocol.urlScheme)://")

@@ -179,7 +179,7 @@ struct DesktopWidgetBodyView: View {
                     Button("移回主屏默认位置") { onResetPosition?() }
                     Button("隐藏桌面小组件 (⌥⌘W)") { store.showDesktopWidget = false }
                     Divider()
-                    Button("退出 Vital Native") { NSApp.terminate(nil) }
+                    Button("退出 Vital") { NSApp.terminate(nil) }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 12, weight: .semibold))

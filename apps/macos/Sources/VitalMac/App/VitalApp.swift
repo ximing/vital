@@ -277,7 +277,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                     img?.isTemplate = true
                     button.image = img
                 }
-                button.toolTip = "Vital Native（全局快建 ⌃⌥⌘V）"
+                button.toolTip = "Vital（全局快建 ⌃⌥⌘V）"
             }
             let menu = NSMenu()
             menu.delegate = self
@@ -342,7 +342,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "退出 Vital Native", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        let quitItem = NSMenuItem(title: "退出 Vital", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         menu.addItem(quitItem)
     }
 
@@ -400,7 +400,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if mainWindow == nil {
             let hosting = NSHostingController(rootView: RootView(store: store))
             let window = NSWindow(contentViewController: hosting)
-            window.title = "Vital Native"
+            window.title = "Vital"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -409,7 +409,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             window.contentMinSize = NSSize(width: 940, height: 620)
             window.setContentSize(NSSize(width: 1260, height: 800))
             window.center()
-            window.setFrameAutosaveName("VitalNativeMainWindow")
+            window.setFrameAutosaveName("VitalMainWindow")
             window.delegate = self
             mainWindow = window
             store.oidcAuthenticator.anchorWindow = window
@@ -450,7 +450,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if settingsWindow == nil {
             let host = NSHostingController(rootView: SettingsView(store: store))
             let window = NSWindow(contentViewController: host)
-            window.title = "Vital Native 设置"
+            window.title = "Vital 设置"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.center()
@@ -533,17 +533,17 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             bar.addItem(root)
         }
 
-        addSubmenu("Vital Native") { m in
-            m.addItem(withTitle: "关于 Vital Native", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        addSubmenu("Vital") { m in
+            m.addItem(withTitle: "关于 Vital", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
             m.addItem(.separator())
             m.addItem(withTitle: "设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
             m.addItem(.separator())
-            m.addItem(withTitle: "隐藏 Vital Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+            m.addItem(withTitle: "隐藏 Vital", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
             let hideOthers = m.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
             hideOthers.keyEquivalentModifierMask = [.command, .option]
             m.addItem(withTitle: "显示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
             m.addItem(.separator())
-            m.addItem(withTitle: "退出 Vital Native", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            m.addItem(withTitle: "退出 Vital", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         }
 
         addSubmenu("文件") { m in
