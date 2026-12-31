@@ -49,16 +49,17 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
     func deliver(alert: StickyAlertItem, stickyEnabled: Bool, systemNotificationsEnabled: Bool, now: Date = Date()) -> Bool {
         guard !shownSet.contains(alert.id) else { return false }
 
-        // Deduplicate WS `notify` vs local `scanDueTasks` for the same task within a 10-minute window.
-        let taskId = extractTaskId(from: alert.url)
-        if let taskId, let lastFired = recentTaskAlertAt[taskId], now.timeIntervalSince(lastFired) < 600 {
+        // Deduplicate WS `notify` vs local `scanDueTasks` for the same task + alert stage within 10 minutes,
+        // without letting an "offset" reminder (e.g. 5 min before) suppress the subsequent "due" alert.
+        let dedupKey = crossChannelDedupKey(for: alert)
+        if let dedupKey, let lastFired = recentTaskAlertAt[dedupKey], now.timeIntervalSince(lastFired) < 600 {
             recordShown(alert.id)
             return false
         }
 
         recordShown(alert.id)
-        if let taskId {
-            recentTaskAlertAt[taskId] = now
+        if let dedupKey {
+            recentTaskAlertAt[dedupKey] = now
             if recentTaskAlertAt.count > 200 {
                 let cutoff = now.addingTimeInterval(-3600)
                 recentTaskAlertAt = recentTaskAlertAt.filter { $0.value > cutoff }
@@ -80,6 +81,19 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         return true
     }
 
+    private func crossChannelDedupKey(for alert: StickyAlertItem) -> String? {
+        guard let taskId = extractTaskId(from: alert.url) else { return nil }
+        let stage: String
+        if alert.id.hasPrefix("local:offset:") || alert.body.contains("还有") || alert.body.contains("提前") {
+            stage = "offset"
+        } else if alert.id.hasPrefix("local:due:") || alert.body.contains("已到期") || alert.body.contains("到期") {
+            stage = "due"
+        } else {
+            stage = "remind"
+        }
+        return "\(taskId)|\(stage)"
+    }
+
     private func extractTaskId(from rawURL: String) -> String? {
         if case let .todos(_, taskId) = VitalProtocol.parseAppRoute(from: rawURL) {
             return taskId
@@ -89,7 +103,12 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
 
     /// Returns true if `now` falls inside the configured `[quietHoursStart, quietHoursEnd)` HH:mm window
     /// (supporting overnight ranges such as `22:00` – `07:00`).
-    static func isInQuietHours(prefs: NotificationPrefs?, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+    static func isInQuietHours(
+        prefs: NotificationPrefs?,
+        now: Date = Date(),
+        calendar: Calendar? = nil,
+        timeZone: TimeZone = .current
+    ) -> Bool {
         guard let startStr = prefs?.quietHoursStart,
               let endStr = prefs?.quietHoursEnd,
               let startMins = parseHHMMToMinutes(startStr),
@@ -97,7 +116,15 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
               startMins != endMins else {
             return false
         }
-        let comps = calendar.dateComponents([.hour, .minute], from: now)
+        let cal: Calendar
+        if let calendar {
+            cal = calendar
+        } else {
+            var c = Calendar(identifier: .gregorian)
+            c.timeZone = timeZone
+            cal = c
+        }
+        let comps = cal.dateComponents([.hour, .minute], from: now)
         let cur = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
         if startMins < endMins {
             return cur >= startMins && cur < endMins
@@ -107,32 +134,64 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func parseHHMMToMinutes(_ raw: String) -> Int? {
-        let parts = raw.split(separator: ":")
+        let normalized = VitalDate.normalizeHHMM(raw)
+        let parts = normalized.split(separator: ":")
         guard parts.count == 2,
               let h = Int(parts[0]), let m = Int(parts[1]),
               (0...23).contains(h), (0...59).contains(m) else { return nil }
         return h * 60 + m
     }
 
-    /// Scans locally cached open tasks for `custom`, `offset`, and `due` reminders within the last 10 minutes,
-    /// honoring server `NotificationPrefs` quiet hours and `taskRemind`/`taskDue` toggles.
+    private static func dueAnchorDate(for task: VitalTask, allDayNotifyTime: String, fallbackTimeZone: TimeZone) -> Date? {
+        guard let due = VitalDate.parseISO(task.dueAt) else { return nil }
+        if !task.isAllDay { return due }
+        let tz = TimeZone(identifier: task.timezone) ?? fallbackTimeZone
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let mins = parseHHMMToMinutes(allDayNotifyTime) ?? (9 * 60)
+        var comps = cal.dateComponents([.year, .month, .day], from: due)
+        comps.hour = mins / 60
+        comps.minute = mins % 60
+        comps.second = 0
+        return cal.date(from: comps)
+    }
+
+    /// Scans locally cached open tasks for `custom`, `offset`, `due`, and all-day reminders within the last 10 minutes,
+    /// honoring server `NotificationPrefs` quiet hours, `allDayNotifyTime`, and `taskRemind`/`taskDue` toggles.
     func scanDueTasks(
         _ tasks: [VitalTask],
         now: Date = Date(),
         stickyEnabled: Bool,
         systemNotificationsEnabled: Bool,
-        prefs: NotificationPrefs? = nil
+        prefs: NotificationPrefs? = nil,
+        timeZone: TimeZone = .current
     ) -> [StickyAlertItem] {
         guard stickyEnabled || systemNotificationsEnabled else { return [] }
-        guard !Self.isInQuietHours(prefs: prefs, now: now) else { return [] }
+        guard !Self.isInQuietHours(prefs: prefs, now: now, timeZone: timeZone) else { return [] }
         let allowRemind = prefs?.taskRemind ?? true
         let allowDue = prefs?.taskDue ?? true
+        let allDayTime = prefs?.allDayNotifyTime ?? "09:00"
         var fired: [StickyAlertItem] = []
         let lookback: TimeInterval = 10 * 60
 
         for task in tasks where task.status == .todo || task.status == .doing {
             if task.deletedAt != nil { continue }
             let url = "/todos/lists/\(task.listId)?task=\(task.id)"
+
+            // Count-habit custom reminder with nil reminderAt stays quiet (never falls through to all-day due)
+            if task.habitId != nil && task.reminderMode == "custom" {
+                if allowRemind, let remindAt = VitalDate.parseISO(task.reminderAt) {
+                    let delta = now.timeIntervalSince(remindAt)
+                    if delta >= 0 && delta <= lookback {
+                        let key = "local:remind:\(task.id):\(task.reminderAt ?? "")"
+                        let item = StickyAlertItem(id: key, title: task.title, body: "习惯提醒时间到了", url: url)
+                        if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled, now: now) {
+                            fired.append(item)
+                        }
+                    }
+                }
+                continue
+            }
 
             // 1. Explicit custom reminder timestamp
             if allowRemind, let remindAt = VitalDate.parseISO(task.reminderAt) {
@@ -147,13 +206,12 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
                 }
             }
 
-            // 2. Offset reminder (server keeps `reminderAt == nil` and stores `reminderMode == "offset"` + `reminderOffsetMinutes`)
+            // 2. Offset reminder (supports both timed tasks and all-day tasks anchored to `allDayNotifyTime`)
             if allowRemind,
-               !task.isAllDay,
                task.reminderMode == "offset",
                let offsetMins = task.reminderOffsetMinutes, offsetMins > 0,
-               let due = VitalDate.parseISO(task.dueAt) {
-                let triggerAt = due.addingTimeInterval(-TimeInterval(offsetMins * 60))
+               let anchor = Self.dueAnchorDate(for: task, allDayNotifyTime: allDayTime, fallbackTimeZone: timeZone) {
+                let triggerAt = anchor.addingTimeInterval(-TimeInterval(offsetMins * 60))
                 let delta = now.timeIntervalSince(triggerAt)
                 if delta >= 0 && delta <= lookback {
                     let key = "local:offset:\(task.id):\(task.dueAt ?? ""):\(offsetMins)"
@@ -166,15 +224,19 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
                 }
             }
 
-            // 3. Due instant reminder (ONLY when reminderMode is unset or "due" — never for "none", "offset", or "custom")
-            if allowDue,
-               !task.isAllDay,
-               (task.reminderMode == nil || task.reminderMode == "due"),
-               let due = VitalDate.parseISO(task.dueAt) {
-                let delta = now.timeIntervalSince(due)
+            // 3. Explicit "due" reminder or unset reminderMode (honoring `allDayNotifyTime` for all-day tasks)
+            let isExplicitDue = (task.reminderMode == "due")
+            let shouldCheckDue = isExplicitDue ? (allowRemind || allowDue) : (task.reminderMode == nil && allowDue)
+            if shouldCheckDue,
+               let anchor = Self.dueAnchorDate(for: task, allDayNotifyTime: allDayTime, fallbackTimeZone: timeZone) {
+                if task.isAllDay, let created = VitalDate.parseISO(task.createdAt), created > anchor {
+                    continue
+                }
+                let delta = now.timeIntervalSince(anchor)
                 if delta >= 0 && delta <= lookback {
-                    let key = "local:due:\(task.id):\(task.dueAt ?? "")"
-                    let item = StickyAlertItem(id: key, title: task.title, body: "任务已到期", url: url)
+                    let key = "local:due:\(task.id):\(task.dueAt ?? ""):\(task.isAllDay ? allDayTime : "")"
+                    let bodyText = task.isAllDay ? "今日任务提醒" : "任务已到期"
+                    let item = StickyAlertItem(id: key, title: task.title, body: bodyText, url: url)
                     if deliver(alert: item, stickyEnabled: stickyEnabled, systemNotificationsEnabled: systemNotificationsEnabled, now: now) {
                         fired.append(item)
                     }

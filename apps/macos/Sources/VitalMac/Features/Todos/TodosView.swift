@@ -45,7 +45,8 @@ struct TodosView: View {
             }
         }
         let now = Date()
-        let cal = Calendar.current
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = store.userTimeZone
         let todayStart = cal.startOfDay(for: now)
 
         var doing: [VitalTask] = []
@@ -115,13 +116,15 @@ struct TodosView: View {
                 Text(newListParentId == nil ? "新建清单" : "新建子清单")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(Theme.ink)
-                VitalTextField(placeholder: "输入清单名称", text: $newListName, onSubmit: commitNewList)
+                VitalTextField(placeholder: "输入清单名称", text: $newListName, autoFocus: true, onSubmit: commitNewList)
                 HStack {
                     Spacer()
                     Button("取消") { showNewListSheet = false }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .keyboardShortcut(.escape, modifiers: [])
                     Button("创建") { commitNewList() }
                         .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                        .keyboardShortcut(.return, modifiers: .command)
                         .disabled(newListName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
@@ -135,7 +138,7 @@ struct TodosView: View {
                 Text("重命名清单")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(Theme.ink)
-                VitalTextField(placeholder: "清单名称", text: $renameListText) {
+                VitalTextField(placeholder: "清单名称", text: $renameListText, autoFocus: true) {
                     let name = renameListText.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !name.isEmpty else { return }
                     renamingList = nil
@@ -145,6 +148,7 @@ struct TodosView: View {
                     Spacer()
                     Button("取消") { renamingList = nil }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .keyboardShortcut(.escape, modifiers: [])
                     Button("保存") {
                         let name = renameListText.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !name.isEmpty else { return }
@@ -152,6 +156,7 @@ struct TodosView: View {
                         Task { await store.renameList(id: list.id, name: name) }
                     }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(renameListText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -379,6 +384,26 @@ struct TodosView: View {
 
             Divider().overlay(Theme.hairline)
 
+            let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
+            if !queuedOfflineTasks.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.warning)
+                    ForEach(queuedOfflineTasks.prefix(3)) { op in
+                        Text("• \(op.payload["title"] ?? op.displaySummary)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.warningSoft)
+                Divider().overlay(Theme.hairline)
+            }
+
             if store.loadingTasks && store.tasks.isEmpty {
                 Spacer()
                 ProgressView()
@@ -501,6 +526,7 @@ struct TodosView: View {
         let hasDraft = store.taskDrafts[task.id] != nil
         return HStack(alignment: .top, spacing: 10) {
             Button {
+                NSApp.keyWindow?.makeFirstResponder(nil)
                 Task { await store.toggleTaskCompletion(task) }
             } label: {
                 Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
@@ -538,7 +564,7 @@ struct TodosView: View {
                 }
 
                 HStack(spacing: 8) {
-                    if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay) {
+                    if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
                         Text(due.text)
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
@@ -645,7 +671,7 @@ private struct TodosQuickAddField: View {
                     guard !text.isEmpty else { return }
                     newTaskTitle = ""
                     let defaultDue: String? = (store.selectedListId == SmartListId.today.rawValue || store.selectedListId == SmartListId.upcoming.rawValue)
-                        ? VitalDate.ymd()
+                        ? VitalDate.ymd(Date(), timeZone: store.userTimeZone)
                         : nil
                     Task {
                         _ = await store.createTaskQuick(
@@ -691,6 +717,7 @@ private struct TaskDetailEditor: View {
     @State private var selectedTagIds: Set<String> = []
     @State private var baseUpdatedAt: String = ""
     @State private var saving: Bool = false
+    @State private var pendingSaveAfterInFlight: Bool = false
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
@@ -956,36 +983,25 @@ private struct TaskDetailEditor: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        // Symmetrical 2-column Reminder + Recurrence row (never clips even at 360pt narrow detail width)
+                        // Symmetrical 2-column Reminder + Recurrence row (offset picker gets its own full row so it never crushes at 360pt)
                         HStack(spacing: 12) {
                             metadataField("提醒") {
-                                HStack(spacing: 6) {
-                                    VitalDropdown(
-                                        options: [
-                                            VitalMenuOption(value: "none", label: "不提醒"),
-                                            VitalMenuOption(value: "due", label: "到期时"),
-                                            VitalMenuOption(value: "offset", label: "提前提醒"),
-                                            VitalMenuOption(value: "custom", label: "自定义时间"),
-                                        ],
-                                        selection: $reminderMode,
-                                        leadingIcon: "bell",
-                                        disabled: !hasDueDate
-                                    )
-                                    .onChange(of: reminderMode) { _, next in
-                                        if next == "custom" && VitalDate.parseISO(task.reminderAt) == nil {
-                                            customReminderDate = dueDate.addingTimeInterval(-900)
-                                        }
-                                        onFieldEdited()
+                                VitalDropdown(
+                                    options: [
+                                        VitalMenuOption(value: "none", label: "不提醒"),
+                                        VitalMenuOption(value: "due", label: "到期时"),
+                                        VitalMenuOption(value: "offset", label: "提前提醒"),
+                                        VitalMenuOption(value: "custom", label: "自定义时间"),
+                                    ],
+                                    selection: $reminderMode,
+                                    leadingIcon: "bell",
+                                    disabled: !hasDueDate
+                                )
+                                .onChange(of: reminderMode) { _, next in
+                                    if next == "custom" && VitalDate.parseISO(task.reminderAt) == nil {
+                                        customReminderDate = dueDate.addingTimeInterval(-900)
                                     }
-
-                                    if reminderMode == "offset" && hasDueDate {
-                                        VitalDropdown(
-                                            options: reminderOffsetOptions,
-                                            selection: $reminderOffsetMinutes
-                                        )
-                                        .frame(width: 96)
-                                        .onChange(of: reminderOffsetMinutes) { _, _ in onFieldEdited() }
-                                    }
+                                    onFieldEdited()
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1000,6 +1016,17 @@ private struct TaskDetailEditor: View {
                                 .onChange(of: recurrenceKind) { _, _ in onFieldEdited() }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if reminderMode == "offset" && hasDueDate {
+                            metadataField("提前时长") {
+                                VitalDropdown(
+                                    options: reminderOffsetOptions,
+                                    selection: $reminderOffsetMinutes,
+                                    leadingIcon: "clock.arrow.circlepath"
+                                )
+                                .onChange(of: reminderOffsetMinutes) { _, _ in onFieldEdited() }
+                            }
                         }
 
                         if reminderMode == "custom" && hasDueDate {
@@ -1048,7 +1075,7 @@ private struct TaskDetailEditor: View {
                                     label: "可委托助手",
                                     icon: "sparkles",
                                     isOn: $delegable,
-                                    disabled: task.status == .done || status == .canceled
+                                    disabled: task.status == .done || task.status == .canceled || status == .canceled
                                 )
                                 .onChange(of: delegable) { _, _ in onFieldEdited() }
 
@@ -1169,11 +1196,25 @@ private struct TaskDetailEditor: View {
                                             .foregroundStyle(sub.status == .done ? Theme.accent : Theme.muted)
                                     }
                                     .buttonStyle(.plain)
-                                    Text(sub.title)
-                                        .font(.system(size: 13))
-                                        .strikethrough(sub.status == .done)
-                                        .foregroundStyle(sub.status == .done ? Theme.muted : Theme.ink)
-                                    Spacer()
+                                    Button {
+                                        NSApp.keyWindow?.makeFirstResponder(nil)
+                                        store.selectedTaskId = sub.id
+                                        store.taskConflictMessage = nil
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text(sub.title)
+                                                .font(.system(size: 13))
+                                                .strikethrough(sub.status == .done)
+                                                .foregroundStyle(sub.status == .done ? Theme.muted : Theme.ink)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(Theme.tertiary)
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
                                     Button {
                                         Task { await store.deleteTask(sub) }
                                     } label: {
@@ -1207,6 +1248,11 @@ private struct TaskDetailEditor: View {
                 loadFrom(task)
             } else {
                 store.taskConflictMessage = "任务已在其他设备更新，可拉取最新或覆盖保存"
+            }
+        }
+        .onChange(of: store.online) { _, isOnline in
+            if isOnline && dirty && !saving && store.taskConflictMessage == nil {
+                scheduleAutoSave(delayNs: 600_000_000)
             }
         }
         .onDisappear {
@@ -1247,6 +1293,7 @@ private struct TaskDetailEditor: View {
             isAllDay: isAllDay,
             reminderMode: reminderMode,
             reminderOffsetMinutes: reminderOffsetMinutes,
+            reminderAtISO: reminderMode == "custom" ? VitalDate.formatISO(customReminderDate) : nil,
             recurrenceKind: recurrenceKind
         )
     }
@@ -1269,7 +1316,7 @@ private struct TaskDetailEditor: View {
             isAllDay = draft.isAllDay ?? source.isAllDay
             reminderMode = draft.reminderMode ?? (source.reminderMode ?? "none")
             reminderOffsetMinutes = draft.reminderOffsetMinutes ?? (source.reminderOffsetMinutes ?? 15)
-            customReminderDate = VitalDate.parseISO(source.reminderAt) ?? Date()
+            customReminderDate = VitalDate.parseISO(draft.reminderAtISO) ?? VitalDate.parseISO(source.reminderAt) ?? Date()
             let defaultRecurrence = source.recurrenceKind ?? (source.recurrence != nil ? Self.customRecurrenceSentinel : "")
             recurrenceKind = draft.recurrenceKind ?? defaultRecurrence
             if let dueRaw = draft.dueAtISO {
@@ -1352,7 +1399,8 @@ private struct TaskDetailEditor: View {
         autoSaveTask?.cancel()
         autoSaveTask = Task {
             try? await Task.sleep(nanoseconds: delayNs)
-            guard !Task.isCancelled, dirty, !saving, store.taskConflictMessage == nil else { return }
+            guard !Task.isCancelled, dirty, !saving, store.taskConflictMessage == nil,
+                  !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             await saveChanges(enforceVersion: true, silent: true)
         }
     }
@@ -1366,7 +1414,7 @@ private struct TaskDetailEditor: View {
         if task.status != .done && status != task.status { fields["status"] = status.rawValue }
         if priority != task.priority { fields["priority"] = priority }
         if task.parentId == nil && pinned != task.pinned { fields["pinned"] = pinned }
-        let effectiveDelegable = (task.status == .done || status == .canceled) ? false : delegable
+        let effectiveDelegable = (task.status == .done || task.status == .canceled || status == .canceled) ? false : delegable
         let effectiveMilestone = outcomeId.isEmpty ? false : isMilestone
         let effectiveReminder = hasDueDate ? reminderMode : "none"
         let effectiveRecurrence = hasDueDate ? recurrenceKind : ""
@@ -1387,9 +1435,9 @@ private struct TaskDetailEditor: View {
             if isAllDay != task.isAllDay { return true }
             guard let origDueDate else { return true }
             if isAllDay {
-                return VitalDate.ymd(dueDate) != VitalDate.ymd(origDueDate)
+                return VitalDate.ymd(dueDate, timeZone: store.userTimeZone) != VitalDate.ymd(origDueDate, timeZone: store.userTimeZone)
             }
-            return abs(dueDate.timeIntervalSince(origDueDate)) >= 60
+            return !VitalDate.sameMinute(dueDate, origDueDate)
         }()
 
         let origRecurrenceToken = task.recurrenceKind ?? (task.recurrence != nil ? Self.customRecurrenceSentinel : "")
@@ -1412,7 +1460,7 @@ private struct TaskDetailEditor: View {
         let customReminderChanged: Bool = {
             guard effectiveReminder == "custom" else { return false }
             guard let origCustomAt else { return true }
-            return abs(customReminderDate.timeIntervalSince(origCustomAt)) >= 60
+            return !VitalDate.sameMinute(customReminderDate, origCustomAt)
         }()
         if hasDueDate && (
             effectiveReminder != origReminder
@@ -1442,7 +1490,7 @@ private struct TaskDetailEditor: View {
             if hasDueDate {
                 fields["isAllDay"] = isAllDay
                 if isAllDay {
-                    fields["dueYmd"] = VitalDate.ymd(dueDate)
+                    fields["dueYmd"] = VitalDate.ymd(dueDate, timeZone: store.userTimeZone)
                 } else {
                     fields["dueAt"] = VitalDate.formatISO(dueDate)
                 }
@@ -1461,9 +1509,9 @@ private struct TaskDetailEditor: View {
             if allDayChanged { return true }
             guard let origStartDate else { return true }
             if isAllDay {
-                return VitalDate.ymd(startDate) != VitalDate.ymd(origStartDate)
+                return VitalDate.ymd(startDate, timeZone: store.userTimeZone) != VitalDate.ymd(origStartDate, timeZone: store.userTimeZone)
             }
-            return abs(startDate.timeIntervalSince(origStartDate)) >= 60
+            return !VitalDate.sameMinute(startDate, origStartDate)
         }()
         if startChanged {
             fields["startAt"] = hasStartDate ? VitalDate.formatISO(startDate) : NSNull()
@@ -1510,6 +1558,15 @@ private struct TaskDetailEditor: View {
     }
 
     private func saveChanges(enforceVersion: Bool, silent: Bool) async {
+        if saving {
+            pendingSaveAfterInFlight = true
+            return
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else {
+            if !silent { store.showToast("任务标题不能为空", isError: true) }
+            return
+        }
         autoSaveTask?.cancel()
         let fields = buildDiffFields()
         guard !fields.isEmpty else {
@@ -1520,26 +1577,37 @@ private struct TaskDetailEditor: View {
         }
         let sentVersion = editVersion
         saving = true
-        defer { saving = false }
-        if let updated = await store.updateTask(
+        let updated = await store.updateTask(
             task,
             fields: fields,
             enforceVersion: enforceVersion,
             expectedUpdatedAt: baseUpdatedAt.isEmpty ? task.updatedAt : baseUpdatedAt,
             silentToast: silent,
-            clearDraft: false
-        ) {
+            clearDraft: false,
+            keepSelectedInPlace: silent
+        )
+        saving = false
+
+        if let updated {
             baseUpdatedAt = updated.updatedAt
-            if editVersion == sentVersion {
+            if editVersion == sentVersion && !pendingSaveAfterInFlight {
+                // Do NOT call `loadFrom` on self-save — avoids flipping `isHydrating` and swallowing rapid typing.
                 dirty = false
                 recoveredDraft = false
                 store.clearTaskDraft(taskId: task.id)
-                loadFrom(updated)
             } else {
-                // User typed newer edits while PATCH was in flight — preserve them & reschedule save!
+                // Newer edits arrived while PATCH was in flight — preserve them & flush promptly!
+                let runImmediately = pendingSaveAfterInFlight
+                pendingSaveAfterInFlight = false
                 store.saveTaskDraft(currentDraftSnapshot(), immediate: false)
-                scheduleAutoSave(delayNs: 1_000_000_000)
+                if runImmediately && store.taskConflictMessage == nil {
+                    await saveChanges(enforceVersion: true, silent: true)
+                } else {
+                    scheduleAutoSave(delayNs: 900_000_000)
+                }
             }
+        } else {
+            pendingSaveAfterInFlight = false
         }
     }
 }

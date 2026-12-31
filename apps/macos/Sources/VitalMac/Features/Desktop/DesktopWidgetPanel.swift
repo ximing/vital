@@ -97,12 +97,14 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
     }
 
     func focusQuickCompose() {
-        store.showDesktopWidget = true
+        if !store.showDesktopWidget {
+            store.showDesktopWidget = true
+        }
         store.widget.composeMode = true
         store.widget.statusMessage = nil
         store.widget.composeFocusNonce += 1
-        // Activate app FIRST, then elevate & make widget panel key so mainWindow doesn't steal key and trigger windowDidResignKey.
-        NSApp.activate(ignoringOtherApps: true)
+        // `.nonactivatingPanel` accepts keyboard input via `makeKeyAndOrderFront` without dragging a
+        // background main window over the user's current foreground application!
         panel.level = .floating
         reposition()
         panel.makeKeyAndOrderFront(nil)
@@ -413,7 +415,7 @@ struct DesktopWidgetBodyView: View {
                                                     .foregroundStyle(Theme.ink)
                                                     .lineLimit(1)
                                                 Spacer(minLength: 4)
-                                                if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay), due.overdue {
+                                                if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone), due.overdue {
                                                     Text(due.text)
                                                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                                         .foregroundStyle(Theme.danger)

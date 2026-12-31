@@ -38,7 +38,7 @@ final class SyncSocketClient {
 
     private var origin: String?
     private var tokenProvider: (() -> String)?
-    private var tokenRefresher: (() async -> String?)?
+    private var tokenRefresher: ((String) async -> String?)?
     private var delegateProxy: SyncSocketDelegateProxy?
     nonisolated(unsafe) private var session: URLSession?
     nonisolated(unsafe) private var task: URLSessionWebSocketTask?
@@ -51,6 +51,8 @@ final class SyncSocketClient {
     private var sleeping = false
     private var online = true
     private var lastAuthRefreshAt: Date?
+    private var lastHelloToken: String = ""
+    private var connectingRefreshProbed = false
 
     deinit {
         reconnectTask?.cancel()
@@ -64,7 +66,7 @@ final class SyncSocketClient {
     func start(
         origin: String,
         tokenProvider: @escaping () -> String,
-        tokenRefresher: (@escaping () async -> String?) = { nil }
+        tokenRefresher: (@escaping (String) async -> String?) = { _ in nil }
     ) {
         stop()
         self.origin = origin
@@ -73,6 +75,7 @@ final class SyncSocketClient {
         self.stopped = false
         self.sleeping = false
         self.attempt = 0
+        self.connectingRefreshProbed = false
         connect()
     }
 
@@ -168,6 +171,7 @@ final class SyncSocketClient {
         self.delegateProxy = proxy
         self.session = sess
         self.task = ws
+        self.lastHelloToken = token
         ws.resume()
 
         let helloPayload = ["type": "hello", "token": token]
@@ -270,6 +274,7 @@ final class SyncSocketClient {
             handshakeTask?.cancel()
             handshakeTask = nil
             attempt = 0
+            connectingRefreshProbed = false
             setState(.connected)
             startPingLoop(ws: ws)
         case "invalidate":
@@ -293,19 +298,34 @@ final class SyncSocketClient {
         teardownSocketOnly()
         guard !shouldStop else { return }
 
-        // 4401 (or unexpected close during `hello` handshake before `ready`) = try proactive token refresh.
-        if (closeCode == 4401 || (wasConnecting && (closeCode == nil || closeCode == 0))),
+        let failedToken = lastHelloToken
+        // Explicit 4401: always try proactive refresh (15s cooldown).
+        // Handshake close without 4401 (could be proxy/firewall 502): probe refresh at most once per
+        // disconnect streak (60s cooldown) without resetting backoff attempt, avoiding a 15s refresh storm.
+        let now = Date()
+        let explicit4401 = (closeCode == 4401)
+        let connectingProbe = wasConnecting && (closeCode == nil || closeCode == 0) && !connectingRefreshProbed
+        let cooldownOk = explicit4401
+            ? now.timeIntervalSince(lastAuthRefreshAt ?? .distantPast) >= 15
+            : now.timeIntervalSince(lastAuthRefreshAt ?? .distantPast) >= 60
+
+        if (explicit4401 || connectingProbe),
            let refresher = tokenRefresher,
-           Date().timeIntervalSince(lastAuthRefreshAt ?? .distantPast) >= 15 {
-            lastAuthRefreshAt = Date()
+           cooldownOk {
+            lastAuthRefreshAt = now
+            if !explicit4401 {
+                connectingRefreshProbed = true
+            }
             reconnectTask?.cancel()
             reconnectTask = Task { [weak self] in
                 guard let self else { return }
-                let refreshed = await refresher()
+                let refreshed = await refresher(failedToken)
                 guard !Task.isCancelled, !self.stopped, !self.sleeping, self.online else { return }
-                if refreshed != nil {
+                if let refreshed, !refreshed.isEmpty, (explicit4401 || refreshed != failedToken) {
                     self.reconnectTask = nil
-                    self.attempt = 0
+                    if explicit4401 {
+                        self.attempt = 0
+                    }
                     self.connect()
                 } else {
                     self.scheduleBackoffReconnect()

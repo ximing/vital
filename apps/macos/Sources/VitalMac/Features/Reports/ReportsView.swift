@@ -8,7 +8,10 @@ struct ReportsView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let canShowReviewPane = showReviewSidebar && geo.size.width >= 820
+            // Require >= 960pt content width before showing the 236pt review pane so the center editor never
+            // gets crushed when the outer rail expands at 1040pt.
+            let canShowReviewPane = showReviewSidebar && geo.size.width >= 960
+            let editorWidth = geo.size.width - 210 - (canShowReviewPane ? 236 : 0)
             HStack(spacing: 0) {
                 leftListColumn
                     .frame(width: 210)
@@ -20,7 +23,7 @@ struct ReportsView: View {
                     ReportEditorPane(
                         report: report,
                         store: store,
-                        compactToolbar: geo.size.width < 940,
+                        compactToolbar: editorWidth < 520,
                         showReviewSidebar: $showReviewSidebar,
                         pendingInsertToken: $pendingInsertToken
                     )
@@ -307,6 +310,7 @@ private struct ReportEditorPane: View {
     @State private var baseRevision: Int = 0
     @State private var previewMode: Bool = false
     @State private var saving: Bool = false
+    @State private var pendingSaveAfterInFlight: Bool = false
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
@@ -505,6 +509,11 @@ private struct ReportEditorPane: View {
                 store.reportConflictMessage = "复盘已在其他设备修改（最新 v\(newRev)），可复制本机内容或加载服务端版"
             }
         }
+        .onChange(of: store.online) { _, isOnline in
+            if isOnline && dirty && !saving && store.reportConflictMessage == nil {
+                scheduleAutoSave(delayNs: 600_000_000)
+            }
+        }
         .onChange(of: pendingInsertToken?.nonce) { _, _ in
             guard let req = pendingInsertToken else { return }
             pendingInsertToken = nil
@@ -582,13 +591,12 @@ private struct ReportEditorPane: View {
             autoSaveTask?.cancel()
             saving = true
             defer { saving = false }
-            await store.fillCurrentReport(
+            if let updated = await store.fillCurrentReport(
                 report,
                 dirtyTitle: dirty ? editTitle : nil,
                 dirtyBody: dirty ? editBody : nil,
                 baseRevision: baseRevision
-            )
-            if let updated = store.selectedReport, updated.id == report.id {
+            ) {
                 loadReport(updated)
             }
         }
@@ -597,16 +605,23 @@ private struct ReportEditorPane: View {
     private func runAIGenerate() {
         Task {
             autoSaveTask?.cancel()
+            let sentVersion = editVersion
             saving = true
             defer { saving = false }
-            await store.generateCurrentReportAI(
+            if let updated = await store.generateCurrentReportAI(
                 report,
                 dirtyTitle: dirty ? editTitle : nil,
                 dirtyBody: dirty ? editBody : nil,
                 baseRevision: baseRevision
-            )
-            if let updated = store.selectedReport, updated.id == report.id {
+            ) {
                 baseRevision = updated.revision
+                // Reset dirty/recoveredDraft after pre-save so the async AI worker's WS revision push
+                // loads cleanly instead of triggering a false 409 conflict banner!
+                if editVersion == sentVersion && store.reportConflictMessage == nil {
+                    dirty = false
+                    recoveredDraft = false
+                    store.clearReportDraft(reportId: report.id)
+                }
             }
         }
     }
@@ -635,6 +650,10 @@ private struct ReportEditorPane: View {
     }
 
     private func save(silent: Bool) async {
+        if saving {
+            pendingSaveAfterInFlight = true
+            return
+        }
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
             if !silent { store.showToast("复盘标题不能为空", isError: true) }
@@ -643,26 +662,35 @@ private struct ReportEditorPane: View {
         autoSaveTask?.cancel()
         let sentVersion = editVersion
         saving = true
-        defer { saving = false }
-        if let saved = await store.saveReport(
+        let saved = await store.saveReport(
             report,
             title: cleanTitle,
             bodyMd: editBody,
             baseRevision: baseRevision,
             silentToast: silent,
             clearDraft: false
-        ) {
+        )
+        saving = false
+
+        if let saved {
             baseRevision = saved.revision
-            if editVersion == sentVersion {
+            if editVersion == sentVersion && !pendingSaveAfterInFlight {
+                // Do NOT call `loadReport` on self-save — avoids `isHydrating` swallowing fast subsequent keystrokes.
                 dirty = false
                 recoveredDraft = false
                 store.clearReportDraft(reportId: report.id)
-                loadReport(saved)
             } else {
-                // User kept typing during PATCH RTT — preserve new content & draft, reschedule next save!
+                let runImmediately = pendingSaveAfterInFlight
+                pendingSaveAfterInFlight = false
                 store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
-                scheduleAutoSave(delayNs: 1_200_000_000)
+                if runImmediately && store.reportConflictMessage == nil {
+                    await save(silent: true)
+                } else {
+                    scheduleAutoSave(delayNs: 1_000_000_000)
+                }
             }
+        } else {
+            pendingSaveAfterInFlight = false
         }
     }
 }

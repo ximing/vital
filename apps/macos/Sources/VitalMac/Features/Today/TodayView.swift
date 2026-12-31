@@ -16,15 +16,19 @@ struct TodayView: View {
         // and open task counts match server `pulse`/`taskTotal`.
         let all = (store.todayDashboard?.tasks ?? []).filter { $0.habitId == nil }
         let now = Date()
-        let cal = Calendar.current
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = store.userTimeZone
         let todayStart = cal.startOfDay(for: now)
         var overdue: [VitalTask] = []
         var regular: [VitalTask] = []
-        var done: [VitalTask] = []
+        var doneMap: [String: VitalTask] = Dictionary(
+            store.todayCompletedTasks.filter { $0.habitId == nil && $0.deletedAt == nil }.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         for t in all {
             switch t.status {
             case .done:
-                done.append(t)
+                doneMap[t.id] = t
             case .todo, .doing:
                 if let due = VitalDate.parseISO(t.dueAt),
                    (t.isAllDay ? (cal.startOfDay(for: due) < todayStart) : (due < now)) {
@@ -36,6 +40,7 @@ struct TodayView: View {
                 break
             }
         }
+        let done = doneMap.values.sorted { ($0.completedAt ?? $0.updatedAt) > ($1.completedAt ?? $1.updatedAt) }
         return TodayBuckets(overdue: overdue, regular: regular, done: done)
     }
 
@@ -52,6 +57,24 @@ struct TodayView: View {
                 // Main 2-column desktop overview
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 16) {
+                        let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
+                        if !queuedOfflineTasks.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Theme.warning)
+                                ForEach(queuedOfflineTasks.prefix(4)) { op in
+                                    Text("• \(op.payload["title"] ?? op.displaySummary)")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(Theme.ink)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
+                        }
                         if !buckets.overdue.isEmpty {
                             taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
                         }
@@ -150,9 +173,11 @@ struct TodayView: View {
             Text(label)
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.muted)
+                .lineLimit(1)
             Text(value)
                 .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Theme.ink)
+                .lineLimit(1)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -295,7 +320,7 @@ struct TodayView: View {
                         }
                     }
                     Spacer()
-                    if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay) {
+                    if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
                         Text(due.text)
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
@@ -563,7 +588,7 @@ private struct TodayQuickAddBar: View {
                 title: text,
                 useAI: useAIQuick,
                 listId: useAIQuick ? SmartListId.today.rawValue : nil,
-                dueYmd: useAIQuick ? nil : VitalDate.ymd()
+                dueYmd: useAIQuick ? nil : VitalDate.ymd(Date(), timeZone: store.userTimeZone)
             )
         }
     }
@@ -653,13 +678,15 @@ private struct NewOutcomeSheet: View {
             Text("新建线程")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(Theme.ink)
-            VitalTextField(placeholder: "线程名称（如：macOS 原生版发布、年度健康计划）", text: $name, onSubmit: submit)
+            VitalTextField(placeholder: "线程名称（如：macOS 原生版发布、年度健康计划）", text: $name, autoFocus: true, onSubmit: submit)
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .keyboardShortcut(.escape, modifiers: [])
                 Button("创建", action: submit)
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -686,14 +713,40 @@ private struct OutcomeDetailSheet: View {
     let detail: OutcomeDetail
     @ObservedObject var store: VitalStore
     @Environment(\.dismiss) private var dismiss
+    @State private var renaming: Bool = false
+    @State private var renameText: String = ""
+    @State private var busy: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(detail.outcome.name)
-                        .font(.system(size: 19, weight: .bold))
-                        .foregroundStyle(Theme.ink)
+                    if renaming {
+                        HStack(spacing: 8) {
+                            VitalTextField(placeholder: "线程名称", text: $renameText, autoFocus: true) {
+                                commitRename()
+                            }
+                            Button("保存") { commitRename() }
+                                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                                .disabled(busy || renameText.trimmingCharacters(in: .whitespaces).isEmpty)
+                            Button("取消") { renaming = false }
+                                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(detail.outcome.name)
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundStyle(Theme.ink)
+                            if detail.outcome.status != "open" {
+                                Text("已关闭")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.surfaceMuted, in: Capsule())
+                            }
+                        }
+                    }
                     if let next = detail.outcome.agentHeadline ?? detail.outcome.ruleNextStep {
                         Text(next)
                             .font(.system(size: 13))
@@ -701,8 +754,39 @@ private struct OutcomeDetailSheet: View {
                     }
                 }
                 Spacer()
-                Button("关闭") { dismiss() }
+                if !renaming {
+                    Button("重命名") {
+                        renameText = detail.outcome.name
+                        renaming = true
+                    }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .disabled(busy)
+
+                    if detail.outcome.status == "open" {
+                        Button("关闭线程") {
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                _ = await store.closeOutcome(id: detail.outcome.id)
+                            }
+                        }
+                        .buttonStyle(VitalDangerButtonStyle(compact: true))
+                        .disabled(busy)
+                    } else {
+                        Button("重新打开") {
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                _ = await store.reopenOutcome(id: detail.outcome.id)
+                            }
+                        }
+                        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                        .disabled(busy)
+                    }
+                }
+                Button("完成") { dismiss() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .keyboardShortcut(.escape, modifiers: [])
             }
 
             Divider().overlay(Theme.hairline)
@@ -829,6 +913,18 @@ private struct OutcomeDetailSheet: View {
         .frame(width: 560, height: 480)
         .background(Theme.surface)
         .tint(Theme.accent)
+    }
+
+    private func commitRename() {
+        let clean = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            if await store.renameOutcome(id: detail.outcome.id, name: clean) {
+                renaming = false
+            }
+        }
     }
 }
 

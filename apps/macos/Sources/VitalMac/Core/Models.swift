@@ -292,7 +292,7 @@ struct UpcomingDaySummary: Codable, Equatable {
 }
 
 struct TodayPulse: Codable, Equatable {
-    let inboxPending: Int
+    var inboxPending: Int
     let reportStreak: Int
     let todayReportId: String?
     let upcomingDay: UpcomingDaySummary?
@@ -715,6 +715,28 @@ struct OfflineOperation: Codable, Equatable, Identifiable {
     let createdAt: Date
     var attempts: Int
     var lastError: String?
+    var label: String?
+
+    var displayKindLabel: String {
+        switch kind {
+        case .createTask: return "新建任务"
+        case .completeTask: return "完成任务"
+        case .uncompleteTask: return "撤销完成"
+        case .tickHabit: return "习惯打卡"
+        case .createInbox: return "快速收集"
+        }
+    }
+
+    var displaySummary: String {
+        let detail = label
+            ?? payload["title"]
+            ?? payload["url"]
+            ?? payload["body"]
+            ?? targetId.map { "#\($0.prefix(8))" }
+            ?? ""
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? displayKindLabel : "\(displayKindLabel)：\(trimmed)"
+    }
 
     init(
         id: String = UUID().uuidString,
@@ -723,7 +745,8 @@ struct OfflineOperation: Codable, Equatable, Identifiable {
         payload: [String: String] = [:],
         createdAt: Date = Date(),
         attempts: Int = 0,
-        lastError: String? = nil
+        lastError: String? = nil,
+        label: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -732,7 +755,14 @@ struct OfflineOperation: Codable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.attempts = attempts
         self.lastError = lastError
+        self.label = label
     }
+}
+
+enum QuickTaskCreateResult {
+    case created(VitalTask)
+    case queuedOffline
+    case failed
 }
 
 // MARK: - Search
@@ -838,6 +868,7 @@ struct TaskDraft: Codable, Equatable {
     var isAllDay: Bool?
     var reminderMode: String?
     var reminderOffsetMinutes: Int?
+    var reminderAtISO: String?
     var recurrenceKind: String?
 }
 

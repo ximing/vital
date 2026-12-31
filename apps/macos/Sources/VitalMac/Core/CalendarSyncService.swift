@@ -276,6 +276,21 @@ final class CalendarSyncService {
         }
     }
 
+    /// Matches Tauri desktop: triggers the EventKit TCC entry first when `.notDetermined`
+    /// so Vital actually appears inside System Settings -> Privacy & Security -> Calendars.
+    @discardableResult
+    func openSystemCalendarPrivacySettingsEnsuringEntry() async -> Bool {
+        if authorizationState == .notDetermined {
+            let granted = await requestFullAccess()
+            if granted { return true }
+        }
+        if authorizationState != .authorized {
+            openSystemCalendarPrivacySettings()
+            return false
+        }
+        return true
+    }
+
     func fetchAvailableCalendars() async -> [CalendarSourceInfo] {
         guard authorizationState == .authorized else { return [] }
         return await worker.fetchCalendars()

@@ -69,20 +69,31 @@ struct ScheduleView: View {
                 Text(store.scheduleMode == .day ? VitalDate.fullHeader(first) : "\(VitalDate.shortDate(first)) – \(VitalDate.shortDate(last))")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
-            Spacer()
+            Spacer(minLength: 6)
 
             HStack(spacing: 6) {
-                Image(systemName: store.calendarSyncEnabled ? "calendar.badge.checkmark" : "calendar")
-                    .foregroundStyle(store.calendarSyncEnabled ? Theme.accent : Theme.muted)
-                Text(store.calendarSyncEnabled ? store.calendarSyncStatus : "系统日历同步未开启")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
-                Button(store.calendarSyncEnabled ? "立即同步" : (store.calendarService.authorizationState == .denied ? "系统日历权限" : "开启同步")) {
-                    if store.calendarService.authorizationState == .denied {
-                        store.calendarService.openSystemCalendarPrivacySettings()
+                let authState = store.calendarAuthState
+                Image(systemName: store.calendarSyncEnabled && authState == .authorized ? "calendar.badge.checkmark" : "calendar")
+                    .foregroundStyle(authState == .denied ? Theme.warning : (store.calendarSyncEnabled ? Theme.accent : Theme.muted))
+                    .help(store.calendarSyncEnabled ? store.calendarSyncStatus : "系统日历同步未开启")
+
+                let syncButtonTitle: String = {
+                    if authState == .denied || authState == .restricted {
+                        return "系统日历权限"
+                    }
+                    return store.calendarSyncEnabled ? "立即同步" : "开启同步"
+                }()
+
+                Button(syncButtonTitle) {
+                    if authState == .denied || authState == .restricted {
+                        Task {
+                            _ = await store.calendarService.openSystemCalendarPrivacySettingsEnsuringEntry()
+                            store.refreshCalendarAuthState()
+                        }
                     } else if !store.calendarSyncEnabled {
                         store.calendarSyncEnabled = true
                     } else {
@@ -90,6 +101,8 @@ struct ScheduleView: View {
                     }
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .fixedSize(horizontal: true, vertical: false)
+                .help(store.calendarSyncEnabled ? store.calendarSyncStatus : "只读同步 macOS 系统日历未来 8 天日程")
             }
 
             VitalSegmentedControl(
@@ -97,7 +110,7 @@ struct ScheduleView: View {
                 selection: $store.scheduleMode,
                 compact: true
             )
-            .frame(width: 96)
+            .frame(width: 92)
             .onChange(of: store.scheduleMode) { _, _ in
                 Task { await store.refreshSchedule() }
             }
@@ -108,6 +121,7 @@ struct ScheduleView: View {
                 Label("新建日程", systemImage: "plus")
             }
             .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
@@ -286,8 +300,9 @@ struct ScheduleView: View {
                     Rectangle().fill(Theme.hairline).frame(width: 1)
                 }
 
-                // Side-by-side non-overlapping timed event blocks (with 15m snap drag-to-reschedule)
+                // Side-by-side non-overlapping timed event blocks (with stable named coordinateSpace 15m snap drag)
                 let usableWidth = max(44, geo.size.width - 8)
+                let maxColumnY = hourHeight * 24
                 ForEach(placements) { block in
                     let colWidth = usableWidth / CGFloat(block.columnCount)
                     let xOffset = 4 + CGFloat(block.column) * colWidth
@@ -295,9 +310,10 @@ struct ScheduleView: View {
                     let topMinutes = block.start.timeIntervalSince(dayStart) / 60.0
                     let durationMinutes = max(25.0, block.end.timeIntervalSince(block.start) / 60.0)
                     let isDraggingThis = (draggingBlockId == block.id)
-                    let dragOffsetY = isDraggingThis ? CGFloat(dragDeltaMinutes) / 60.0 * hourHeight : 0
-                    let y = CGFloat(topMinutes / 60.0) * hourHeight + dragOffsetY
                     let h = CGFloat(durationMinutes / 60.0) * hourHeight
+                    let dragOffsetY = isDraggingThis ? CGFloat(dragDeltaMinutes) / 60.0 * hourHeight : 0
+                    let rawY = CGFloat(topMinutes / 60.0) * hourHeight + dragOffsetY
+                    let y = max(0, min(maxColumnY - max(22, h - 2), rawY))
                     let isCalendarMirror = (block.instance.calendarKey != nil)
                     let isHabitBlock = (block.instance.habitId != nil)
                     let isDone = (block.instance.status == .done)
@@ -349,13 +365,16 @@ struct ScheduleView: View {
                     .buttonStyle(.plain)
                     .zIndex(isDraggingThis ? 10 : 1)
                     .highPriorityGesture(
-                        DragGesture(minimumDistance: 10)
+                        DragGesture(minimumDistance: 10, coordinateSpace: .named("schedule-col"))
                             .onChanged { val in
-                                guard !isCalendarMirror else { return }
+                                // Never drag read-only system calendar mirrors or habit blocks (habits belong to a fixed date key).
+                                guard !isCalendarMirror && !isHabitBlock else { return }
                                 draggingBlockId = block.id
                                 let rawMins = Double(val.translation.height / hourHeight) * 60.0
                                 let snapped = Int((rawMins / 15.0).rounded()) * 15
-                                dragDeltaMinutes = snapped
+                                let minDelta = -Int(floor(topMinutes / 15.0)) * 15
+                                let maxDelta = Int(floor((24.0 * 60.0 - topMinutes - 15.0) / 15.0)) * 15
+                                dragDeltaMinutes = max(minDelta, min(maxDelta, snapped))
                             }
                             .onEnded { _ in
                                 guard draggingBlockId == block.id else { return }
@@ -414,6 +433,7 @@ struct ScheduleView: View {
                     }
                 }
             }
+            .coordinateSpace(name: "schedule-col")
         }
         .frame(maxWidth: .infinity, minHeight: hourHeight * 24)
     }
@@ -444,9 +464,7 @@ struct ScheduleView: View {
             if !shiftedAny, let rawStart = VitalDate.parseISO(block.instance.occurrenceAt) {
                 fields["dueAt"] = VitalDate.formatISO(rawStart.addingTimeInterval(bySeconds))
             }
-            _ = await store.updateTask(existing, fields: fields)
-            await store.refreshSchedule()
-            await store.refreshTodaySchedule()
+            _ = await store.shiftCalendarTask(id: existing.id, fields: fields, expectedUpdatedAt: existing.updatedAt)
         }
     }
 
@@ -456,8 +474,6 @@ struct ScheduleView: View {
             if task == nil { task = await store.fetchTaskReadOnly(id: inst.taskId) }
             guard let task else { return }
             await store.toggleTaskCompletion(task)
-            await store.refreshSchedule()
-            await store.refreshTodaySchedule()
         }
     }
 
@@ -467,8 +483,6 @@ struct ScheduleView: View {
             if task == nil { task = await store.fetchTaskReadOnly(id: inst.taskId) }
             guard let task else { return }
             await store.deleteTask(task)
-            await store.refreshSchedule()
-            await store.refreshTodaySchedule()
         }
     }
 
@@ -510,7 +524,7 @@ private struct NewScheduleEventSheet: View {
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(Theme.ink)
 
-            VitalTextField(placeholder: "日程标题", text: $eventTitle) {
+            VitalTextField(placeholder: "日程标题", text: $eventTitle, autoFocus: true) {
                 submit()
             }
 

@@ -6,7 +6,7 @@ struct HabitsView: View {
     @State private var editingHabit: VitalHabit?
 
     var body: some View {
-        let days35 = VitalDate.recentYMDs(count: 35)
+        let days35 = VitalDate.recentYMDs(count: 35, timeZone: store.userTimeZone)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
@@ -192,7 +192,9 @@ private struct HabitFormSheet: View {
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(Theme.ink)
 
-            VitalTextField(placeholder: "习惯名称（如：早起喝水、阅读 30 分钟）", text: $name)
+            VitalTextField(placeholder: "习惯名称（如：早起喝水、阅读 30 分钟）", text: $name, autoFocus: true) {
+                submit()
+            }
 
             if !isEdit {
                 VitalSegmentedControl(
@@ -251,8 +253,10 @@ private struct HabitFormSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .keyboardShortcut(.escape, modifiers: [])
                 Button(isEdit ? "保存" : "创建") { submit() }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(submitting || name.trimmingCharacters(in: .whitespaces).isEmpty || windowValidationError != nil)
             }
         }

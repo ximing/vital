@@ -103,10 +103,24 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 if target == nil {
                     target = await self.store.fetchTaskReadOnly(id: taskId)
                 }
-                if let target, target.status != .done {
+                if let target, target.status == .todo || target.status == .doing {
                     await self.store.toggleTaskCompletion(target)
                 }
             }
+        },
+        shouldStillPresent: { [weak self] item in
+            guard let self, self.store.isAuthenticated else { return false }
+            if case let .todos(_, taskId?) = VitalProtocol.parseAppRoute(from: item.url) {
+                var target = self.store.tasks.first(where: { $0.id == taskId })
+                    ?? self.store.todayDashboard?.tasks.first(where: { $0.id == taskId })
+                if target == nil {
+                    target = await self.store.fetchTaskReadOnly(id: taskId)
+                }
+                if let target {
+                    return target.deletedAt == nil && (target.status == .todo || target.status == .doing)
+                }
+            }
+            return true
         }
     )
     private let globalHotKey = GlobalHotKeyManager()
@@ -153,6 +167,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 self.ensureWidgetController().setVisible(true)
             } else {
                 self.widgetController?.setVisible(false)
+                self.widgetController = nil
             }
         }
         store.onMenuBarVisibilityChanged = { [weak self] visible in
@@ -174,11 +189,12 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             self?.stickyAlertController.clearAll()
         }
         store.onDraftsClearedWhileWindowHidden = { [weak self] in
-            guard let self, !self.store.windowVisible, let win = self.mainWindow else { return }
-            win.close()
-            self.store.oidcAuthenticator.anchorWindow = nil
-            self.mainWindow = nil
-            self.store.trimMemoryForClosedMainWindow()
+            // Defer window teardown to next main-queue turn so an active auto-save finishes its defer/state cleanup first,
+            // and rely on `windowWillClose` for single-pass memory trimming.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.store.windowVisible, !self.store.hasUnsavedWork, let win = self.mainWindow else { return }
+                win.close()
+            }
         }
         store.onBadgeChanged = { [weak self] count in
             self?.updateBadges(count: count)
@@ -211,10 +227,20 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             name: .NSCalendarDayChanged,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidBecomeActive),
+            name: NSApplication.didBecomeActiveNotification,
+            object: nil
+        )
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let isOnline = (path.status == .satisfied)
-            let ifaces = path.availableInterfaces.map(\.name).sorted()
+            // Ignore transient peer-to-peer AWDL/LLW interface churn so active WS handshakes aren't aborted.
+            let ifaces = path.availableInterfaces
+                .map(\.name)
+                .filter { !$0.hasPrefix("awdl") && !$0.hasPrefix("llw") }
+                .sorted()
             Task { @MainActor in
                 guard let self else { return }
                 let statusChanged = (self.store.online != isOnline)
@@ -222,8 +248,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 self.lastNetworkInterfaces = ifaces
                 self.store.online = isOnline
                 self.store.syncSocket.setOnline(isOnline)
-                // Avoid reconnecting during system sleep or tearing down a healthy WS on transient VPN/AWDL interface noise.
-                if isOnline && !self.store.asleep && (statusChanged || (ifaceChanged && self.store.wsState != .connected)) {
+                // Only force-reconnect on interface churn when WS is actually disconnected (never abort an in-flight `.connecting`).
+                if isOnline && !self.store.asleep && (statusChanged || (ifaceChanged && self.store.wsState == .disconnected)) {
                     self.wakeDelayTask?.cancel()
                     self.store.handleWakeOrReconnect()
                 }
@@ -451,8 +477,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     @objc func sendSelectionToVital(
         _ pboard: NSPasteboard,
-        userData: String,
-        error: AutoreleasingUnsafeMutablePointer<NSString>
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString?>?
     ) {
         let allURLs = (pboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
         let fileURLs = allURLs.filter(\.isFileURL)
@@ -469,17 +495,20 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             } else if let tiff = pboard.data(forType: .tiff), tiff.count <= 40 * 1024 * 1024 {
                 presentMainWindow(section: .inbox)
                 if store.isAuthenticated {
+                    let gen = store.sessionGeneration
                     Task.detached(priority: .userInitiated) {
                         guard let rep = NSBitmapImageRep(data: tiff),
                               let png = rep.representation(using: .png, properties: [:]),
                               png.count <= 25 * 1024 * 1024 else {
                             await MainActor.run {
+                                guard self.store.sessionGeneration == gen, self.store.isAuthenticated else { return }
                                 self.store.showToast("剪贴板图片超过 25MB 限制", isError: true)
                             }
                             return
                         }
                         let filename = "service-\(Int(Date().timeIntervalSince1970)).png"
                         await MainActor.run {
+                            guard self.store.sessionGeneration == gen, self.store.isAuthenticated else { return }
                             self.store.handleSystemServiceCapture(text: text, fileURLs: [], imageData: (png, "image/png", filename))
                         }
                     }
@@ -589,6 +618,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
     @objc private func handleScreenChange() { widgetController?.reposition() }
     @objc private func handleDayChanged() { store.checkDayRolloverIfNeeded() }
+    @objc private func handleAppDidBecomeActive() { store.refreshCalendarAuthState() }
 
     // MARK: - Main Menu Actions
 
@@ -621,6 +651,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             }
             return
         }
+        // Only undo task actions when the main window is frontmost without an active sheet (never from Settings window).
+        guard let mainWindow, NSApp.keyWindow === mainWindow, mainWindow.attachedSheet == nil else { return }
         Task { _ = await store.undoLastAction() }
     }
     @objc private func menuRefresh() {

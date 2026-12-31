@@ -133,16 +133,22 @@ struct NativeTextEditor: NSViewRepresentable {
 final class VitalNSTextView: NSTextView {
     var placeholderText: String = ""
     var onCommit: (() -> Void)?
-    var onDropFiles: (([URL]) -> Void)?
+    var onDropFiles: (([URL]) -> Void)? {
+        didSet {
+            if onDropFiles != nil {
+                registerForDraggedTypes([.fileURL])
+            } else {
+                unregisterDraggedTypes()
+            }
+        }
+    }
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
         super.init(frame: frameRect, textContainer: container)
-        registerForDraggedTypes([.fileURL])
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        registerForDraggedTypes([.fileURL])
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -164,17 +170,19 @@ final class VitalNSTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if (event.keyCode == 36 || event.keyCode == 76),
-           event.modifierFlags.contains(.command) {
-            // Swallow Cmd+Return while IME composition is active so outer SwiftUI shortcuts never submit uncommitted text.
-            if hasMarkedText() { return true }
-            onCommit?()
-            return true
+        guard window?.firstResponder === self,
+              (event.keyCode == 36 || event.keyCode == 76),
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
+            return super.performKeyEquivalent(with: event)
         }
-        return super.performKeyEquivalent(with: event)
+        // Swallow Cmd+Return while IME composition is active so outer SwiftUI shortcuts never submit uncommitted text.
+        if hasMarkedText() { return true }
+        onCommit?()
+        return true
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard onDropFiles != nil else { return super.draggingEntered(sender) }
         if sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
             return .copy
         }
@@ -182,11 +190,12 @@ final class VitalNSTextView: NSTextView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let onDropFiles else { return super.performDragOperation(sender) }
         if let urls = sender.draggingPasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL], !urls.isEmpty {
-            onDropFiles?(urls)
+            onDropFiles(urls)
             return true
         }
         return super.performDragOperation(sender)

@@ -9,6 +9,7 @@ struct InboxView: View {
     @State private var isDropTargeted: Bool = false
     @State private var editingMode: Bool = false
     @State private var showTagPicker: Bool = false
+    @State private var convertingItem: InboxItem?
     @FocusState private var searchFocused: Bool
 
     private var selectedItem: InboxItem? {
@@ -67,6 +68,9 @@ struct InboxView: View {
             editingMode = false
             showTagPicker = false
         }
+        .sheet(item: $convertingItem) { item in
+            ConvertInboxSheet(item: item, store: store)
+        }
     }
 
     private var inboxListColumn: some View {
@@ -79,7 +83,7 @@ struct InboxView: View {
                     Spacer()
                     Button {
                         store.quickCreateInitialText = ""
-                        store.quickCreatePendingMedia = nil
+                        store.quickCreatePendingMedia = []
                         store.showQuickCreateInbox = true
                     } label: {
                         Label("收集", systemImage: "plus")
@@ -283,7 +287,7 @@ struct InboxView: View {
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     } else {
                         Button {
-                            Task { await store.convertInboxToTask(item) }
+                            convertingItem = item
                         } label: {
                             Label("转待办", systemImage: "checklist")
                         }
@@ -296,6 +300,7 @@ struct InboxView: View {
                         Label(editingMode ? "取消编辑" : "编辑", systemImage: "pencil")
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .disabled(!editingMode && store.loadingInboxBody)
 
                     Button {
                         pickAndUploadAsset()
@@ -307,7 +312,7 @@ struct InboxView: View {
                         }
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    .disabled(store.uploadingInboxAsset)
+                    .disabled(store.uploadingInboxAsset || store.loadingInboxBody)
 
                     Spacer(minLength: 4)
 
@@ -360,6 +365,7 @@ struct InboxView: View {
                                 }
                             ),
                             placeholder: "未归属",
+                            fallbackLabel: "已关闭线程",
                             leadingIcon: "point.3.connected.trianglepath.dotted",
                             compact: true
                         )
@@ -487,7 +493,7 @@ struct InboxView: View {
                                     .foregroundStyle(Theme.ink)
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 10)], spacing: 10) {
                                     ForEach(assets) { asset in
-                                        assetCard(asset)
+                                        assetCard(asset, item: item)
                                     }
                                 }
                             }
@@ -511,7 +517,7 @@ struct InboxView: View {
     }
 
     @ViewBuilder
-    private func assetCard(_ asset: InboxAsset) -> some View {
+    private func assetCard(_ asset: InboxAsset, item: InboxItem) -> some View {
         let isImage = asset.mime.hasPrefix("image/")
         Button {
             Task {
@@ -561,36 +567,37 @@ struct InboxView: View {
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button("在浏览器中打开") {
+                Task {
+                    let freshURL = await store.resolveUploadURL(attachmentId: asset.attachmentId)
+                        ?? asset.url.flatMap(VitalProtocol.externalSafeURL)
+                    if let url = freshURL {
+                        NSWorkspace.shared.open(url)
+                    } else {
+                        store.showToast("无法获取附件访问链接", isError: true)
+                    }
+                }
+            }
+            Divider()
+            Button("移除附件", role: .destructive) {
+                Task { await store.deleteInboxAsset(item: item, attachmentId: asset.attachmentId) }
+            }
+        }
     }
 
     private func pickAndUploadAsset() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.image, .mpeg4Movie, .quickTimeMovie]
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        for url in panel.urls {
-            guard let mime = VitalStore.mimeType(for: url), VitalStore.supportedInboxAssetMimes.contains(mime) else {
-                store.showToast("跳过「\(url.lastPathComponent)」：收集箱附件仅支持图片或视频（MP4/WebM/MOV）", isError: true)
-                continue
-            }
-            let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            guard fileSize > 0 && fileSize <= 25 * 1024 * 1024 else {
-                store.showToast("跳过「\(url.lastPathComponent)」：附件大小须在 25MB 以内", isError: true)
-                continue
-            }
-            let filename = url.lastPathComponent
-            Task {
-                let loaded: Data? = await Task.detached(priority: .userInitiated) {
-                    try? Data(contentsOf: url)
-                }.value
-                guard let data = loaded else {
-                    store.showToast("读取「\(filename)」失败", isError: true)
-                    return
-                }
-                await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
-            }
+        var types: [UTType] = [.image, .mpeg4Movie, .quickTimeMovie]
+        if let webm = UTType("org.webmproject.webm") {
+            types.append(webm)
         }
+        panel.allowedContentTypes = types
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let urls = panel.urls
+        Task { await store.uploadAssetFilesToSelectedInbox(urls: urls) }
     }
 
     private func statusBadgeText(_ status: String) -> String {
@@ -604,35 +611,41 @@ struct InboxView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) {
-        // Process EVERY dropped provider instead of stopping after the first one.
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+        // Process EVERY dropped provider sequentially/cleanly, resolving symlinks & preserving multi-file drops.
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        if !fileProviders.isEmpty {
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var collectedURLs: [URL] = []
+            for p in fileProviders {
+                group.enter()
+                p.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    defer { group.leave() }
                     let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                    guard let url, url.isFileURL else { return }
-                    Task { @MainActor in
-                        if let mime = VitalStore.mimeType(for: url),
-                           VitalStore.supportedInboxAssetMimes.contains(mime),
-                           selectedItem != nil {
-                            let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                            guard fileSize > 0 && fileSize <= 25 * 1024 * 1024 else {
-                                store.showToast("附件大小须在 25MB 以内", isError: true)
-                                return
-                            }
-                            let filename = url.lastPathComponent
-                            let loaded: Data? = await Task.detached(priority: .userInitiated) {
-                                try? Data(contentsOf: url)
-                            }.value
-                            if let data = loaded {
-                                await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
-                            }
-                        } else {
-                            store.handleSystemServiceCapture(text: nil, fileURLs: [url])
-                        }
+                    if let url, url.isFileURL {
+                        lock.lock()
+                        collectedURLs.append(url)
+                        lock.unlock()
                     }
                 }
-                continue
             }
+            group.notify(queue: .main) {
+                guard !collectedURLs.isEmpty else { return }
+                let allMedia = collectedURLs.allSatisfy { url in
+                    if let valid = VitalStore.validatedLocalFile(at: url) {
+                        return VitalStore.supportedInboxAssetMimes.contains(valid.mime.lowercased())
+                    }
+                    return false
+                }
+                if selectedItem != nil && allMedia {
+                    Task { await store.uploadAssetFilesToSelectedInbox(urls: collectedURLs) }
+                } else {
+                    store.handleSystemServiceCapture(text: nil, fileURLs: collectedURLs)
+                }
+            }
+        }
+
+        for provider in providers where !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
                     let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
@@ -653,7 +666,7 @@ struct InboxView: View {
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) {
                 provider.loadDataRepresentation(forTypeIdentifier: UTType.tiff.identifier) { data, _ in
-                    guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return }
+                    guard let data, !data.isEmpty, data.count <= 40 * 1024 * 1024 else { return }
                     Task.detached(priority: .userInitiated) {
                         guard let rep = NSBitmapImageRep(data: data),
                               let png = rep.representation(using: .png, properties: [:]),
@@ -663,7 +676,8 @@ struct InboxView: View {
                             if selectedItem != nil {
                                 Task { await store.uploadAssetToSelectedInbox(data: png, mime: "image/png", filename: filename) }
                             } else {
-                                store.handleSystemServiceCapture(text: nil, fileURLs: [], imageData: (png, "image/png", filename))
+                                store.quickCreatePendingMedia.append((png, "image/png", filename))
+                                store.showQuickCreateInbox = true
                             }
                         }
                     }
@@ -691,15 +705,103 @@ struct InboxView: View {
                 if selectedItem != nil {
                     await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
                 } else {
-                    store.handleSystemServiceCapture(text: nil, fileURLs: [], imageData: (data, mime, filename))
+                    store.quickCreatePendingMedia.append((data, mime, filename))
+                    store.showQuickCreateInbox = true
                 }
             }
         }
     }
 }
 
+private struct ConvertInboxSheet: View {
+    let item: InboxItem
+    @ObservedObject var store: VitalStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var taskTitle: String
+    @State private var targetListId: String = ""
+    @State private var saving: Bool = false
+
+    init(item: InboxItem, store: VitalStore) {
+        self.item = item
+        self.store = store
+        self._taskTitle = State(initialValue: item.title)
+    }
+
+    private var listOptions: [VitalMenuOption<String>] {
+        let base = store.lists.map {
+            VitalMenuOption(value: $0.id, label: $0.name, icon: $0.kind == "inbox" ? "tray" : "list.bullet")
+        }
+        return base.isEmpty ? [VitalMenuOption(value: "", label: "默认清单", icon: "tray")] : base
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("转为待办任务")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Theme.ink)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("任务标题")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                VitalTextField(placeholder: "任务标题", text: $taskTitle, autoFocus: true) {
+                    submit()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("目标清单")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                VitalDropdown(
+                    options: listOptions,
+                    selection: $targetListId,
+                    placeholder: "默认清单",
+                    leadingIcon: "tray"
+                )
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .keyboardShortcut(.escape, modifiers: [])
+                Button {
+                    submit()
+                } label: {
+                    if saving { ProgressView().controlSize(.small).tint(Theme.onAccent) }
+                    else { Text("转为待办 (⌘↵)") }
+                }
+                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(saving || taskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .background(Theme.surface)
+        .tint(Theme.accent)
+        .onAppear {
+            targetListId = store.defaultInboxListUUID() ?? ""
+        }
+    }
+
+    private func submit() {
+        let clean = taskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !saving else { return }
+        saving = true
+        let listId = targetListId.isEmpty ? nil : targetListId
+        Task {
+            defer { saving = false }
+            await store.convertInboxToTask(item, listId: listId, title: clean)
+            dismiss()
+        }
+    }
+}
+
 /// Isolated inbox article editor so typing never re-renders the sidebar list,
-/// and stays in edit mode if the PATCH fails so user edits are never lost.
+/// stays in edit mode if PATCH fails, and only sends `markdown` when body was actually modified.
 private struct InboxEditorPane: View {
     let item: InboxItem
     let initialBody: String
@@ -757,13 +859,15 @@ private struct InboxEditorPane: View {
     private func commit() {
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty, !saving else { return }
+        var fields: [String: Any] = ["title": cleanTitle]
+        // Only send `markdown` when the user actually changed the body, preventing accidental body erasure.
+        if editBody != initialBody {
+            fields["markdown"] = editBody
+        }
         saving = true
         Task {
             defer { saving = false }
-            let ok = await store.updateInboxItem(item, fields: [
-                "title": cleanTitle,
-                "markdown": editBody,
-            ])
+            let ok = await store.updateInboxItem(item, fields: fields)
             if ok {
                 onClose()
             }

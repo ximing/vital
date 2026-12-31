@@ -111,9 +111,11 @@ enum VitalProtocol {
         return false
     }
 
-    /// Parse notification/deeplink app paths like `/todos/lists/<id>?task=<taskId>` or `/inbox/<id>`.
+    /// Parse notification/deeplink app paths like `/todos/lists/<id>?task=<taskId>`,
+    /// `/today/threads/<id>`, or `/inbox/<id>`.
     enum AppRoute: Equatable {
         case today
+        case outcome(id: String)
         case todos(listId: String?, taskId: String?)
         case schedule
         case inbox(itemId: String?)
@@ -136,6 +138,9 @@ enum VitalProtocol {
         guard let first = segments.first else { return .today }
         switch first {
         case "today":
+            if segments.count >= 3 && segments[1] == "threads" {
+                return .outcome(id: segments[2])
+            }
             return .today
         case "todos":
             if segments.count >= 3 && segments[1] == "lists" {
@@ -322,18 +327,54 @@ enum VitalDate {
         return start == end ? start : "\(start) ~ \(end)"
     }
 
+    /// Compares two timestamps at minute granularity (ignoring seconds) so 1-minute user tweaks
+    /// against timestamps carrying non-zero seconds are never falsely treated as unchanged.
+    static func sameMinute(_ lhs: Date, _ rhs: Date, timeZone: TimeZone = .current) -> Bool {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let a = cal.dateComponents([.year, .month, .day, .hour, .minute], from: lhs)
+        let b = cal.dateComponents([.year, .month, .day, .hour, .minute], from: rhs)
+        return a.year == b.year && a.month == b.month && a.day == b.day && a.hour == b.hour && a.minute == b.minute
+    }
+
+    /// Normalizes HH:mm input by trimming whitespace and replacing full-width Chinese colons (`：`).
+    static func normalizeHHMM(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "：", with: ":")
+    }
+
+    /// Computes the YYYY-MM-DD of the first day of the week containing `date`, matching `weekStartsOn` (0=Sun, 1=Mon).
+    /// Immune to cross-year week number splits (e.g., Dec 28 W53 vs Jan 1 W1).
+    static func startOfWeekYMD(for date: Date, weekStartsOn: Int, timeZone: TimeZone) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let targetFirstWeekday = (weekStartsOn == 0) ? 1 : 2 // Calendar: 1 = Sunday, 2 = Monday
+        let weekday = cal.component(.weekday, from: date)
+        let diff = (weekday - targetFirstWeekday + 7) % 7
+        let dayStart = cal.startOfDay(for: date)
+        let weekStart = cal.date(byAdding: .day, value: -diff, to: dayStart) ?? dayStart
+        return ymd(weekStart, timeZone: timeZone)
+    }
+
     /// Computes `[today - (count - 1) ... today]` YMD strings using one cached formatter pass.
-    static func recentYMDs(count: Int, now: Date = Date()) -> [String] {
-        let cal = Calendar.current
+    static func recentYMDs(count: Int, now: Date = Date(), timeZone: TimeZone = .current) -> [String] {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
         let today = cal.startOfDay(for: now)
         return (0..<max(0, count)).reversed().compactMap { offset in
-            cal.date(byAdding: .day, value: -offset, to: today).map { ymd($0) }
+            cal.date(byAdding: .day, value: -offset, to: today).map { ymd($0, timeZone: timeZone) }
         }
     }
 
-    static func relativeDueLabel(dueAt: String?, isAllDay: Bool, now: Date = Date()) -> (text: String, overdue: Bool)? {
+    static func relativeDueLabel(
+        dueAt: String?,
+        isAllDay: Bool,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> (text: String, overdue: Bool)? {
         guard let date = parseISO(dueAt) else { return nil }
-        let cal = Calendar.current
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
         let todayStart = cal.startOfDay(for: now)
         let targetStart = cal.startOfDay(for: date)
         let days = cal.dateComponents([.day], from: todayStart, to: targetStart).day ?? 0

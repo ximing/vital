@@ -240,7 +240,7 @@ struct AuthView: View {
                 Text("邮箱")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Theme.muted)
-                VitalTextField(placeholder: "name@example.com", text: $email)
+                VitalTextField(placeholder: "name@example.com", text: $email, autoFocus: true)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -248,6 +248,7 @@ struct AuthView: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Theme.muted)
                 VitalSecureField(placeholder: "请输入密码", text: $password) {
+                    guard !store.authLoading, !email.trimmingCharacters(in: .whitespaces).isEmpty, !password.isEmpty else { return }
                     Task { await store.signInWithPassword(email: email, password: password) }
                 }
             }
@@ -318,28 +319,41 @@ struct AuthView: View {
         qrPollTask = Task {
             do {
                 let ticket = try await store.createQrLoginTicket()
+                guard !Task.isCancelled else { return }
                 qrTicket = ticket
                 qrImage = generateQRImage(from: ticket.qrPayload)
                 qrStatusText = "等待手机扫码…"
+                var consecutivePollErrors = 0
                 while !Task.isCancelled && !store.isAuthenticated {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
-                    let status = try await store.pollQrLoginTicket(ticket)
-                    switch status {
-                    case "pending":
-                        qrStatusText = "等待手机扫码…"
-                    case "scanned":
-                        qrStatusText = "已扫码，请在手机上确认"
-                    case "confirmed":
-                        qrStatusText = "登录成功！"
-                        return
-                    case "expired":
-                        qrStatusText = "二维码已过期，请点击刷新"
-                        return
-                    case "cancelled":
-                        qrStatusText = "已在手机端取消"
-                        return
-                    default:
-                        break
+                    guard !Task.isCancelled else { return }
+                    do {
+                        let status = try await store.pollQrLoginTicket(ticket)
+                        consecutivePollErrors = 0
+                        switch status {
+                        case "pending":
+                            qrStatusText = "等待手机扫码…"
+                        case "scanned":
+                            qrStatusText = "已扫码，请在手机上确认"
+                        case "confirmed":
+                            qrStatusText = "登录成功！"
+                            return
+                        case "expired":
+                            qrStatusText = "二维码已过期，请点击刷新"
+                            return
+                        case "cancelled":
+                            qrStatusText = "已在手机端取消"
+                            return
+                        default:
+                            break
+                        }
+                    } catch {
+                        if Task.isCancelled { return }
+                        consecutivePollErrors += 1
+                        if consecutivePollErrors >= 3 {
+                            qrStatusText = "轮询失败：\(error.localizedDescription)"
+                            return
+                        }
                     }
                 }
             } catch {

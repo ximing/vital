@@ -20,6 +20,7 @@ final class AccountStore {
     private var syncCursorCache: [String: String] = [:]
     private var shownNotifsCache: [String: [String]] = [:]
     private var offlineQueueCache: [String: [OfflineOperation]] = [:]
+    private var cachedListsCache: [String: [VitalList]] = [:]
     private var selectedCalendarsCache: [String: CachedCalendarSelection] = [:]
     private var pendingWrites: [String: DispatchWorkItem] = [:]
     private var pendingWriteIds: [String: UUID] = [:]
@@ -366,6 +367,39 @@ final class AccountStore {
         let url = offlineQueueURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in
             self?.writeAtomicallyOnIOQueue(queue, to: url)
+        }
+    }
+
+    // MARK: - Cached Lists (for Offline Cold-Start Task Creation)
+
+    private func cachedListsURL(origin: String, userId: String) -> URL {
+        accountDirectory(origin: origin, userId: userId).appendingPathComponent("cached-lists.json")
+    }
+
+    func loadCachedLists(origin: String, userId: String) -> [VitalList] {
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        if let cached = cachedListsCache[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let loaded = read([VitalList].self, from: cachedListsURL(origin: origin, userId: userId)) ?? []
+        lock.lock()
+        if cachedListsCache[key] == nil { cachedListsCache[key] = loaded }
+        let res = cachedListsCache[key] ?? loaded
+        lock.unlock()
+        return res
+    }
+
+    func saveCachedLists(_ lists: [VitalList], origin: String, userId: String) {
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        cachedListsCache[key] = lists
+        lock.unlock()
+        let url = cachedListsURL(origin: origin, userId: userId)
+        ioQueue.async { [weak self] in
+            self?.writeAtomicallyOnIOQueue(lists, to: url)
         }
     }
 

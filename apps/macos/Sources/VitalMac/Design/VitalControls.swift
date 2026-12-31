@@ -100,8 +100,12 @@ struct VitalDropdown<T: Hashable>: View {
     }
 
     var body: some View {
+        let hasMatch = options.contains(where: { $0.value == selection })
         Menu {
             Picker("", selection: deduplicatedSelection) {
+                if !hasMatch, let fallbackLabel {
+                    Text(fallbackLabel).tag(selection)
+                }
                 ForEach(options) { opt in
                     if let icon = opt.icon {
                         Label(opt.label, systemImage: icon).tag(opt.value)
@@ -207,30 +211,30 @@ struct VitalSwitchRow: View {
     @State private var userTapCount: Int = 0
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.ink)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.tertiary)
+        Button {
+            isOn.toggle()
+            userTapCount += 1
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.ink)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.tertiary)
+                    }
                 }
-            }
-            Spacer(minLength: 8)
-            if let trailingBadge {
-                Text(trailingBadge)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(isOn ? Theme.accent : Theme.tertiary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(isOn ? Theme.selected : Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 6))
-            }
-            Button {
-                isOn.toggle()
-                userTapCount += 1
-            } label: {
+                Spacer(minLength: 8)
+                if let trailingBadge {
+                    Text(trailingBadge)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isOn ? Theme.accent : Theme.tertiary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(isOn ? Theme.selected : Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 6))
+                }
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule()
                         .fill(isOn ? Theme.accent : Theme.surfaceMuted)
@@ -243,10 +247,12 @@ struct VitalSwitchRow: View {
                         .padding(.horizontal, 2.5)
                 }
                 .animation(.easeInOut(duration: 0.14), value: userTapCount)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
     }
 }
 
@@ -298,6 +304,7 @@ struct VitalTextField: View {
     @Binding var text: String
     var fontSize: CGFloat = 13
     var monospaced: Bool = false
+    var autoFocus: Bool = false
     var onSubmit: (() -> Void)? = nil
 
     @FocusState private var isFocused: Bool
@@ -317,6 +324,11 @@ struct VitalTextField: View {
             )
             .contentShape(Rectangle())
             .onTapGesture { isFocused = true }
+            .onAppear {
+                if autoFocus {
+                    DispatchQueue.main.async { isFocused = true }
+                }
+            }
             .onSubmit { onSubmit?() }
     }
 }
@@ -490,6 +502,11 @@ struct VitalDateField: View {
                 date: $draftDate,
                 isAllDay: isAllDay,
                 onMutated: { userModified = true },
+                onCancel: {
+                    committedExplicitly = true
+                    userModified = false
+                    showPopover = false
+                },
                 onClear: onClear.map { clear in
                     {
                         committedExplicitly = true
@@ -524,6 +541,7 @@ private struct VitalDatePopoverContent: View {
     @Binding var date: Date
     let isAllDay: Bool
     var onMutated: () -> Void
+    var onCancel: () -> Void
     var onClear: (() -> Void)?
     var onDone: () -> Void
 
@@ -613,12 +631,15 @@ private struct VitalDatePopoverContent: View {
 
             Divider().overlay(Theme.hairline)
 
-            HStack {
+            HStack(spacing: 8) {
                 if let onClear {
                     Button("清除") { onClear() }
                         .buttonStyle(VitalDangerButtonStyle(compact: true))
                 }
                 Spacer()
+                Button("取消") { onCancel() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .keyboardShortcut(.cancelAction)
                 Button("完成") { onDone() }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
             }
@@ -662,7 +683,7 @@ struct VitalFlowLayout: Layout {
 
         for sub in subviews {
             let size = sub.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxW {
+            if x > 0 && x + size.width > maxW + 0.5 {
                 x = 0
                 y += rowHeight + lineSpacing
                 rowHeight = 0
@@ -681,7 +702,7 @@ struct VitalFlowLayout: Layout {
 
         for sub in subviews {
             let size = sub.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
+            if x > bounds.minX && x + size.width > bounds.maxX + 0.5 {
                 x = bounds.minX
                 y += rowHeight + lineSpacing
                 rowHeight = 0

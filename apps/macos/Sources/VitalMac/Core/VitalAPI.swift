@@ -398,12 +398,35 @@ final class VitalAPI: @unchecked Sendable {
         try await request(path: "/api/v1/outcomes/\(id)/detail")
     }
 
+    /// Returns the latest valid access token after ensuring a refresh if `failedToken` is still active.
+    func refreshAccessTokenIfNeeded(failedToken: String) async throws -> String? {
+        if !failedToken.isEmpty {
+            let current = accessToken
+            if !current.isEmpty && current != failedToken {
+                return current
+            }
+        }
+        if let resp = try await forceRefreshSession(ifMatching: failedToken.isEmpty ? nil : failedToken) {
+            return resp.tokens.accessToken
+        }
+        let latest = accessToken
+        return latest.isEmpty ? nil : latest
+    }
+
     func createOutcome(name: String) async throws -> VitalOutcome {
         try await request(method: "POST", path: "/api/v1/outcomes", bodyDict: ["name": name])
     }
 
+    func patchOutcome(id: String, name: String) async throws -> VitalOutcome {
+        try await request(method: "PATCH", path: "/api/v1/outcomes/\(id)", bodyDict: ["name": name])
+    }
+
     func closeOutcome(id: String) async throws -> VitalOutcome {
         try await request(method: "POST", path: "/api/v1/outcomes/\(id)/close", bodyDict: [:])
+    }
+
+    func reopenOutcome(id: String) async throws -> VitalOutcome {
+        try await request(method: "POST", path: "/api/v1/outcomes/\(id)/reopen", bodyDict: [:])
     }
 
     // MARK: - Lists & Tags
@@ -592,6 +615,10 @@ final class VitalAPI: @unchecked Sendable {
 
     // MARK: - Uploads (Multipart Presign)
 
+    func abortUpload(id: String) async {
+        try? await requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+    }
+
     func uploadFile(data: Data, mime: String, filename: String) async throws -> UploadCompleteResponse {
         guard !data.isEmpty else {
             throw VitalError.server(status: 400, code: nil, message: "附件内容为空")
@@ -602,42 +629,57 @@ final class VitalAPI: @unchecked Sendable {
             bodyDict: ["mime": mime, "size": data.count, "filename": filename]
         )
         guard initResp.partSize > 0, initResp.totalParts > 0 else {
+            await abortUpload(id: initResp.id)
             throw VitalError.network("服务端返回的分片参数无效")
         }
-        var completedParts: [[String: Any]] = []
-        for partNumber in 1...initResp.totalParts {
-            let start = (partNumber - 1) * initResp.partSize
-            let end = min(partNumber * initResp.partSize, data.count)
-            guard start < end else { break }
-            let chunk = data.subdata(in: start..<end)
-            let presigned: PartPresignResponse = try await request(
+        do {
+            var completedParts: [[String: Any]] = []
+            for partNumber in 1...initResp.totalParts {
+                let start = (partNumber - 1) * initResp.partSize
+                let end = min(partNumber * initResp.partSize, data.count)
+                guard start < end else { break }
+                let chunk = data.subdata(in: start..<end)
+                let presigned: PartPresignResponse = try await request(
+                    method: "POST",
+                    path: "/api/v1/uploads/\(initResp.id)/parts/\(partNumber)",
+                    bodyDict: [:]
+                )
+                guard let putURL = URL(string: presigned.url) else { throw VitalError.invalidURL }
+                var putReq = URLRequest(url: putURL)
+                putReq.httpMethod = "PUT"
+                putReq.setValue(mime, forHTTPHeaderField: "Content-Type")
+                putReq.httpBody = chunk
+                let resp: URLResponse
+                do {
+                    (_, resp) = try await transport.data(for: putReq)
+                } catch is CancellationError {
+                    throw VitalError.cancelled
+                } catch let urlErr as URLError where urlErr.code == .cancelled {
+                    throw VitalError.cancelled
+                } catch {
+                    throw VitalError.network(error.localizedDescription)
+                }
+                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw VitalError.network("附件上传失败")
+                }
+                let etag = http.value(forHTTPHeaderField: "ETag") ?? http.value(forHTTPHeaderField: "Etag") ?? ""
+                guard !etag.isEmpty else {
+                    throw VitalError.network("对象存储未返回 ETag")
+                }
+                completedParts.append(["partNumber": partNumber, "etag": etag])
+            }
+            guard !completedParts.isEmpty else {
+                throw VitalError.network("附件分片为空")
+            }
+            return try await request(
                 method: "POST",
-                path: "/api/v1/uploads/\(initResp.id)/parts/\(partNumber)",
-                bodyDict: [:]
+                path: "/api/v1/uploads/\(initResp.id)/complete",
+                bodyDict: ["parts": completedParts]
             )
-            guard let putURL = URL(string: presigned.url) else { throw VitalError.invalidURL }
-            var putReq = URLRequest(url: putURL)
-            putReq.httpMethod = "PUT"
-            putReq.setValue(mime, forHTTPHeaderField: "Content-Type")
-            putReq.httpBody = chunk
-            let (_, resp) = try await transport.data(for: putReq)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw VitalError.network("附件上传失败")
-            }
-            let etag = http.value(forHTTPHeaderField: "ETag") ?? http.value(forHTTPHeaderField: "Etag") ?? ""
-            guard !etag.isEmpty else {
-                throw VitalError.network("对象存储未返回 ETag")
-            }
-            completedParts.append(["partNumber": partNumber, "etag": etag])
+        } catch {
+            await abortUpload(id: initResp.id)
+            throw error
         }
-        guard !completedParts.isEmpty else {
-            throw VitalError.network("附件分片为空")
-        }
-        return try await request(
-            method: "POST",
-            path: "/api/v1/uploads/\(initResp.id)/complete",
-            bodyDict: ["parts": completedParts]
-        )
     }
 
     func bindUpload(id: String, ownerType: String, ownerId: String) async throws {
@@ -762,14 +804,16 @@ final class VitalAPI: @unchecked Sendable {
     // MARK: - Search & Sync
 
     func searchAll(query: String, limit: Int = 8) async throws -> SearchResults {
-        try await request(
+        let clamped = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
+        return try await request(
             path: "/api/v1/search",
-            query: [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: String(limit))]
+            query: [URLQueryItem(name: "q", value: clamped), URLQueryItem(name: "limit", value: String(limit))]
         )
     }
 
     func search(query: String, types: [String]? = nil, limit: Int = 30) async throws -> SearchResponse {
-        var body: [String: Any] = ["q": query, "limit": limit]
+        let clamped = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        var body: [String: Any] = ["q": clamped, "limit": limit]
         if let types { body["types"] = types }
         return try await request(method: "POST", path: "/api/v1/search", bodyDict: body)
     }

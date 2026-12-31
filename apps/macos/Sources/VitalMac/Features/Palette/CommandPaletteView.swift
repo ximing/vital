@@ -241,7 +241,7 @@ struct CommandPaletteView: View {
                         selectedIndex = 0
                         searchTask?.cancel()
                         let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else {
+                        guard !trimmed.isEmpty, store.online else {
                             store.quickSearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
                             store.fullSearchHits = []
                             return
@@ -472,17 +472,19 @@ struct QuickCreateTaskSheet: View {
         let chosenList = targetListId.isEmpty ? nil : targetListId
         Task {
             defer { saving = false }
-            let beforeQueue = store.offlineQueue.count
-            let created = await store.createTaskQuick(
+            let res = await store.createTaskQuickWithResult(
                 title: text,
                 useAI: useAI,
                 listId: chosenList,
-                dueYmd: (!useAI && dueToday) ? VitalDate.ymd() : nil,
+                dueYmd: (!useAI && dueToday) ? VitalDate.ymd(Date(), timeZone: store.userTimeZone) : nil,
                 priority: priority,
                 notes: notes
             )
-            if created != nil || store.offlineQueue.count > beforeQueue {
+            switch res {
+            case .created, .queuedOffline:
                 dismiss()
+            case .failed:
+                break
             }
         }
     }
@@ -496,16 +498,19 @@ struct QuickCreateInboxSheet: View {
     @State private var title: String = ""
     @State private var url: String = ""
     @State private var bodyText: String = ""
-    @State private var pendingAttachment: (data: Data, mime: String, filename: String)?
+    @State private var pendingAttachments: [(data: Data, mime: String, filename: String)] = []
     @State private var saving: Bool = false
     @State private var submitTask: Task<Void, Never>?
     @FocusState private var urlFocused: Bool
 
     private func hydrateFromStore() {
-        if let media = store.quickCreatePendingMedia {
-            pendingAttachment = media
-            store.quickCreatePendingMedia = nil
-            if title.isEmpty { title = media.filename }
+        if !store.quickCreatePendingMedia.isEmpty {
+            let incoming = store.quickCreatePendingMedia
+            store.quickCreatePendingMedia = []
+            pendingAttachments.append(contentsOf: incoming)
+            if title.isEmpty, let first = incoming.first {
+                title = first.filename
+            }
         }
         let initial = store.quickCreateInitialText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !initial.isEmpty {
@@ -539,20 +544,28 @@ struct QuickCreateInboxSheet: View {
 
             VitalTextField(placeholder: "标题（若已填链接可留空自动提取）", text: $title)
 
-            if let att = pendingAttachment {
-                HStack(spacing: 8) {
-                    Image(systemName: att.mime.hasPrefix("image/") ? "photo" : "paperclip")
-                        .foregroundStyle(Theme.accent)
-                    Text("\(att.filename)（\(ByteCountFormatter.string(fromByteCount: Int64(att.data.count), countStyle: .file))）")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("移除") { pendingAttachment = nil }
-                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            if !pendingAttachments.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(Array(pendingAttachments.enumerated()), id: \.offset) { idx, att in
+                        HStack(spacing: 8) {
+                            Image(systemName: att.mime.hasPrefix("image/") ? "photo" : "paperclip")
+                                .foregroundStyle(Theme.accent)
+                            Text("\(att.filename)（\(ByteCountFormatter.string(fromByteCount: Int64(att.data.count), countStyle: .file))）")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("移除") {
+                                if idx < pendingAttachments.count {
+                                    pendingAttachments.remove(at: idx)
+                                }
+                            }
+                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        }
+                        .padding(8)
+                        .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                    }
                 }
-                .padding(8)
-                .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
             }
 
             NativeTextEditor(
@@ -579,7 +592,7 @@ struct QuickCreateInboxSheet: View {
                 }
                 .buttonStyle(VitalPrimaryButtonStyle(compact: true))
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(saving || (title.trimmingCharacters(in: .whitespaces).isEmpty && url.trimmingCharacters(in: .whitespaces).isEmpty && bodyText.trimmingCharacters(in: .whitespaces).isEmpty && pendingAttachment == nil))
+                .disabled(saving || (title.trimmingCharacters(in: .whitespaces).isEmpty && url.trimmingCharacters(in: .whitespaces).isEmpty && bodyText.trimmingCharacters(in: .whitespaces).isEmpty && pendingAttachments.isEmpty))
             }
         }
         .padding(20)
@@ -593,8 +606,8 @@ struct QuickCreateInboxSheet: View {
         .onChange(of: store.quickCreateInitialText) { _, next in
             if !next.isEmpty { hydrateFromStore() }
         }
-        .onChange(of: store.quickCreatePendingMedia?.filename) { _, next in
-            if next != nil { hydrateFromStore() }
+        .onChange(of: store.quickCreatePendingMedia.count) { _, count in
+            if count > 0 { hydrateFromStore() }
         }
         .onDisappear {
             submitTask?.cancel()
@@ -608,7 +621,7 @@ struct QuickCreateInboxSheet: View {
         submitTask?.cancel()
         submitTask = Task {
             defer { saving = false }
-            let ok = await store.captureInbox(title: title, url: url, markdown: bodyText, attachment: pendingAttachment)
+            let ok = await store.captureInbox(title: title, url: url, markdown: bodyText, attachments: pendingAttachments)
             if ok && !Task.isCancelled {
                 dismiss()
             }

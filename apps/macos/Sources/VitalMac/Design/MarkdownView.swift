@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ImageIO
 import SwiftUI
 
@@ -113,17 +114,32 @@ struct CachedRemoteImageView: View {
     }
 
     private func fetchAndCache(url: URL, key: String) async -> Bool {
+        let maxBytes = 16 * 1024 * 1024
         do {
-            let (data, resp) = try await RemoteImageCache.imageSession.data(from: url)
+            let (bytes, resp) = try await RemoteImageCache.imageSession.bytes(from: url)
             if Task.isCancelled { return false }
             guard let http = resp as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  !data.isEmpty,
-                  data.count <= 16 * 1024 * 1024 else {
+                  (200..<300).contains(http.statusCode) else {
                 return false
             }
+            if http.expectedContentLength > Int64(maxBytes) {
+                return false
+            }
+            var data = Data()
+            if http.expectedContentLength > 0 {
+                data.reserveCapacity(min(maxBytes, Int(http.expectedContentLength)))
+            }
+            for try await byte in bytes {
+                if Task.isCancelled { return false }
+                data.append(byte)
+                if data.count > maxBytes {
+                    return false
+                }
+            }
+            guard !data.isEmpty else { return false }
+            let captured = data
             let decodedCG: CGImage? = await Task.detached(priority: .utility) {
-                guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                guard let src = CGImageSourceCreateWithData(captured as CFData, nil) else { return nil }
                 let opts: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
@@ -134,14 +150,8 @@ struct CachedRemoteImageView: View {
                     ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
             }.value
             if Task.isCancelled { return false }
-            let decoded: NSImage
-            if let cg = decodedCG {
-                decoded = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            } else if let fallback = NSImage(data: data) {
-                decoded = fallback
-            } else {
-                return false
-            }
+            guard let cg = decodedCG else { return false }
+            let decoded = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             RemoteImageCache.shared.store(decoded, for: key)
             self.image = decoded
             return true
@@ -213,7 +223,7 @@ struct MarkdownDocumentView: View {
     private static let blockCache: NSCache<NSString, ParsedBlocksBox> = {
         let c = NSCache<NSString, ParsedBlocksBox>()
         c.countLimit = 40
-        c.totalCostLimit = 4 * 1024 * 1024
+        c.totalCostLimit = 16 * 1024 * 1024
         return c
     }()
 
@@ -228,13 +238,19 @@ struct MarkdownDocumentView: View {
         return AttributedString(raw)
     }
 
+    private static func cacheKey(for markdown: String) -> NSString {
+        let digest = SHA256.hash(data: Data(markdown.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "\(markdown.utf8.count):\(hex)" as NSString
+    }
+
     private static func cachedBlocks(for markdown: String) -> [Block] {
-        let key = markdown as NSString
+        let key = cacheKey(for: markdown)
         if let hit = blockCache.object(forKey: key) {
             return hit.blocks
         }
         let parsed = parseBlocks(from: markdown)
-        let cost = max(256, markdown.utf8.count * 4)
+        let cost = min(4 * 1024 * 1024, max(256, markdown.utf8.count * 2))
         blockCache.setObject(ParsedBlocksBox(parsed), forKey: key, cost: cost)
         return parsed
     }

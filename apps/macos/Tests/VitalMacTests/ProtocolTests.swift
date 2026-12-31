@@ -90,6 +90,7 @@ final class ProtocolTests: XCTestCase {
             .inbox(itemId: "inb-42")
         )
         XCTAssertEqual(VitalProtocol.parseAppRoute(from: "/reports/rep-7"), .reports(reportId: "rep-7"))
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "/today/threads/out-42"), .outcome(id: "out-42"))
         XCTAssertEqual(VitalProtocol.parseAppRoute(from: "/schedule"), .schedule)
         XCTAssertEqual(VitalProtocol.parseAppRoute(from: "/habits"), .habits)
     }
@@ -151,6 +152,7 @@ final class ProtocolTests: XCTestCase {
     func testHHMMNormalizationAndInboxMimeWhitelist() {
         XCTAssertEqual(VitalStore.normalizedHHMM("7:00"), "07:00")
         XCTAssertEqual(VitalStore.normalizedHHMM("22:30"), "22:30")
+        XCTAssertEqual(VitalStore.normalizedHHMM("22：30"), "22:30")
         XCTAssertNil(VitalStore.normalizedHHMM("25:00"))
         XCTAssertNil(VitalStore.normalizedHHMM("not-a-time"))
         XCTAssertTrue(VitalStore.supportedInboxAssetMimes.contains("image/png"))
@@ -242,5 +244,26 @@ final class ProtocolTests: XCTestCase {
             XCTAssertEqual(cal.component(.hour, from: newStart), 14)
             XCTAssertEqual(cal.component(.minute, from: newStart), 30)
         }
+    }
+
+    func testSameMinuteComparisonAndCrossYearWeekBoundary() {
+        var cal = Calendar(identifier: .gregorian)
+        let tz = TimeZone(secondsFromGMT: 8 * 3600)!
+        cal.timeZone = tz
+        let t1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 14, minute: 30, second: 45))!
+        let t2 = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 14, minute: 31, second: 0))!
+        let t3 = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 14, minute: 30, second: 0))!
+        // 15-second delta crossing a minute boundary must be treated as changed!
+        XCTAssertFalse(VitalDate.sameMinute(t1, t2, timeZone: tz))
+        XCTAssertTrue(VitalDate.sameMinute(t1, t3, timeZone: tz))
+
+        // Dec 28, 2026 (Mon) and Jan 1, 2027 (Fri) belong to the exact same Monday-start week!
+        let dec28 = cal.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 10, minute: 0))!
+        let jan01 = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 18, minute: 0))!
+        XCTAssertEqual(
+            VitalDate.startOfWeekYMD(for: dec28, weekStartsOn: 1, timeZone: tz),
+            VitalDate.startOfWeekYMD(for: jan01, weekStartsOn: 1, timeZone: tz)
+        )
+        XCTAssertEqual(VitalDate.startOfWeekYMD(for: jan01, weekStartsOn: 1, timeZone: tz), "2026-12-28")
     }
 }

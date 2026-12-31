@@ -37,15 +37,19 @@ final class SyncAndDraftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = AccountStore(baseDirectory: tempDir)
-        let op = OfflineOperation(kind: .createTask, payload: ["title": "离线任务", "listId": "l1"])
+        let op = OfflineOperation(kind: .createTask, payload: ["title": "离线任务", "listId": "l1"], label: "离线任务")
+        XCTAssertEqual(op.displaySummary, "新建任务：离线任务")
         store.saveOfflineQueue([op], origin: "https://vital.aimo.plus", userId: "u1")
         store.saveSelectedCalendarIds(["cal-work", "cal-home"], origin: "https://vital.aimo.plus", userId: "u1")
+        let cachedList = VitalList(id: "list-inbox-1", kind: "inbox", name: "收集箱", color: nil, icon: nil, parentId: nil, sortOrder: 0, pinned: false, isArchived: false, createdAt: nil, updatedAt: nil)
+        store.saveCachedLists([cachedList], origin: "https://vital.aimo.plus", userId: "u1")
         store.flushAllSync()
 
         let fresh = AccountStore(baseDirectory: tempDir)
         let loadedQueue = fresh.loadOfflineQueue(origin: "https://vital.aimo.plus", userId: "u1")
         XCTAssertEqual(loadedQueue.count, 1)
         XCTAssertEqual(loadedQueue.first?.payload["title"], "离线任务")
+        XCTAssertEqual(fresh.loadCachedLists(origin: "https://vital.aimo.plus", userId: "u1").first?.id, "list-inbox-1")
 
         let loadedCals = fresh.loadSelectedCalendarIds(origin: "https://vital.aimo.plus", userId: "u1")
         XCTAssertEqual(loadedCals, Set(["cal-work", "cal-home"]))
@@ -233,22 +237,46 @@ final class SyncAndDraftTests: XCTestCase {
 
         let engine = NotificationEngine()
         let twoMinutesBeforeMidday = VitalDate.formatISOUTC(midday.addingTimeInterval(-120))
-        let dueTask = VitalTask(
+        let unsetModeDueTask = VitalTask(
             id: "task-due-pref", listId: "l1", parentId: nil, outcomeId: nil,
             title: "到期任务", notes: "", status: .todo, priority: 2, pinned: false,
             estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
             calendarKey: nil, agentScheduled: false, isMilestone: false,
-            dueAt: twoMinutesBeforeMidday, startAt: nil, reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: nil,
+            dueAt: twoMinutesBeforeMidday, startAt: nil, reminderMode: nil, reminderOffsetMinutes: nil, reminderAt: nil,
             isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
             completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
             createdAt: twoMinutesBeforeMidday, updatedAt: twoMinutesBeforeMidday
         )
         let mutedDuePrefs = NotificationPrefs(taskRemind: true, taskDue: false)
-        let blockedByPref = engine.scanDueTasks([dueTask], now: midday, stickyEnabled: true, systemNotificationsEnabled: false, prefs: mutedDuePrefs)
+        let blockedByPref = engine.scanDueTasks([unsetModeDueTask], now: midday, stickyEnabled: true, systemNotificationsEnabled: false, prefs: mutedDuePrefs, timeZone: cal.timeZone)
         XCTAssertEqual(blockedByPref.count, 0)
 
-        let allowed = engine.scanDueTasks([dueTask], now: midday, stickyEnabled: true, systemNotificationsEnabled: false, prefs: overnightPrefs)
+        let allowed = engine.scanDueTasks([unsetModeDueTask], now: midday, stickyEnabled: true, systemNotificationsEnabled: false, prefs: overnightPrefs, timeZone: cal.timeZone)
         XCTAssertEqual(allowed.count, 1)
+
+        // All-day task fires at configured `allDayNotifyTime` (e.g. 09:30)
+        let allDayMorning = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 9, minute: 32))!
+        let createdEarlier = VitalDate.formatISOUTC(cal.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 20, minute: 0))!)
+        let allDayTask = VitalTask(
+            id: "task-allday-1", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "提交年报", notes: "", status: .todo, priority: 2, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: VitalDate.formatISOUTC(cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 0, minute: 0))!),
+            startAt: nil, reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: true, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: createdEarlier, updatedAt: createdEarlier
+        )
+        let allDayPrefs = NotificationPrefs(taskRemind: true, taskDue: true, allDayNotifyTime: "09:30")
+        let allDayFired = engine.scanDueTasks([allDayTask], now: allDayMorning, stickyEnabled: true, systemNotificationsEnabled: false, prefs: allDayPrefs, timeZone: cal.timeZone)
+        XCTAssertEqual(allDayFired.count, 1)
+
+        // Stage-aware dedup: offset alert 5 minutes before due must NOT suppress the due alert 5 minutes later
+        let offsetAlert = StickyAlertItem(id: "local:offset:t-stage:due:5", title: "站会", body: "距离任务到期还有 5 分钟", url: "/todos/lists/l1?task=t-stage")
+        let dueAlert = StickyAlertItem(id: "local:due:t-stage:due", title: "站会", body: "任务已到期", url: "/todos/lists/l1?task=t-stage")
+        XCTAssertTrue(engine.deliver(alert: offsetAlert, stickyEnabled: false, systemNotificationsEnabled: false, now: midday))
+        XCTAssertTrue(engine.deliver(alert: dueAlert, stickyEnabled: false, systemNotificationsEnabled: false, now: midday.addingTimeInterval(300)))
     }
 
     func testOpenInboxItemDeepLinkSwitchesSection() async {

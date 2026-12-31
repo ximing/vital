@@ -33,13 +33,16 @@ final class StickyAlertController: NSObject {
     private var snoozeTasks: [String: Task<Void, Never>] = [:]
     private let onOpenURL: (String) -> Void
     private let onCompleteTask: ((String) -> Void)?
+    private let shouldStillPresent: ((StickyAlertItem) async -> Bool)?
 
     init(
         onOpenURL: @escaping (String) -> Void,
-        onCompleteTask: ((String) -> Void)? = nil
+        onCompleteTask: ((String) -> Void)? = nil,
+        shouldStillPresent: ((StickyAlertItem) async -> Bool)? = nil
     ) {
         self.onOpenURL = onOpenURL
         self.onCompleteTask = onCompleteTask
+        self.shouldStillPresent = shouldStillPresent
         super.init()
     }
 
@@ -59,9 +62,13 @@ final class StickyAlertController: NSObject {
         snoozeTasks.removeValue(forKey: item.id)?.cancel()
         snoozeTasks[item.id] = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.snoozeTasks.removeValue(forKey: item.id)
-            self?.enqueue(item)
+            guard !Task.isCancelled, let self else { return }
+            self.snoozeTasks.removeValue(forKey: item.id)
+            if let check = self.shouldStillPresent {
+                let stillValid = await check(item)
+                guard !Task.isCancelled, stillValid else { return }
+            }
+            self.enqueue(item)
         }
     }
 

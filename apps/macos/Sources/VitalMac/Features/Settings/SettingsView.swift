@@ -10,7 +10,7 @@ struct SettingsView: View {
     @State private var quietStartInput: String = ""
     @State private var quietEndInput: String = ""
     @State private var allDayNotifyTimeInput: String = "09:00"
-    @State private var convertArchiveInput: Bool = true
+    @State private var convertArchiveInput: Bool = false
     @State private var showOfflineQueueList: Bool = false
 
     private func syncFromUser(_ user: UserProfile?) {
@@ -22,7 +22,7 @@ struct SettingsView: View {
         quietStartInput = user.notifications?.quietHoursStart ?? ""
         quietEndInput = user.notifications?.quietHoursEnd ?? ""
         allDayNotifyTimeInput = user.notifications?.allDayNotifyTime ?? "09:00"
-        convertArchiveInput = user.convertArchiveOnComplete ?? true
+        convertArchiveInput = user.convertArchiveOnComplete ?? false
     }
 
     var body: some View {
@@ -41,7 +41,11 @@ struct SettingsView: View {
         .tint(Theme.accent)
         .onAppear {
             syncFromUser(store.session?.user)
-            Task { await store.refreshAvailableCalendars() }
+            store.refreshCalendarAuthState()
+            Task {
+                await store.refreshUserProfile()
+                await store.refreshAvailableCalendars()
+            }
         }
         .onChange(of: store.session?.user) { _, next in
             syncFromUser(next)
@@ -154,7 +158,7 @@ struct SettingsView: View {
                                 ForEach(store.offlineQueue) { op in
                                     HStack(spacing: 8) {
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text("\(op.kind.rawValue)：\(op.payload["title"] ?? op.targetId ?? op.id.prefix(8).description)")
+                                            Text(op.displaySummary)
                                                 .font(.system(size: 12, weight: .medium))
                                                 .foregroundStyle(Theme.ink)
                                                 .lineLimit(1)
@@ -282,6 +286,10 @@ struct SettingsView: View {
                     }
                     .frame(width: 92)
                 }
+
+                Text("提示：免打扰起止相同或均留空表示关闭；支持跨午夜时段（如 22:30 – 07:30）。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.tertiary)
             }
 
             HStack {
@@ -352,7 +360,7 @@ struct SettingsView: View {
 
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("权限状态：\(store.calendarService.authorizationState.displayText)")
+                    Text("权限状态：\(store.calendarAuthState.displayText)")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.muted)
                     Text("同步状态：\(store.calendarSyncStatus)")
@@ -367,7 +375,10 @@ struct SettingsView: View {
                 .disabled(!store.isAuthenticated)
 
                 Button("系统日历权限") {
-                    store.calendarService.openSystemCalendarPrivacySettings()
+                    Task {
+                        _ = await store.calendarService.openSystemCalendarPrivacySettingsEnsuringEntry()
+                        store.refreshCalendarAuthState()
+                    }
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
             }
