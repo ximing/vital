@@ -342,13 +342,13 @@ struct TodayView: View {
             }
             if task.parentId == nil {
                 Button(task.pinned ? "取消置顶" : "置顶任务") {
-                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned], clearDraft: false) }
+                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned], draftMode: .mergeExternalPatch) }
                 }
             }
             Button("推迟到明天") {
                 let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
                 let fields = TodosView.rescheduleFields(for: task, targetDay: tmr)
-                Task { _ = await store.updateTask(task, fields: fields, clearDraft: false) }
+                Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
             }
             Button("在待办中编辑") {
                 store.activeSection = .todos

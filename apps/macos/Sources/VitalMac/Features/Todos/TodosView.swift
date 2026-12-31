@@ -602,28 +602,28 @@ struct TodosView: View {
             }
             if task.parentId == nil {
                 Button(task.pinned ? "取消置顶" : "置顶任务") {
-                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned], clearDraft: false) }
+                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned], draftMode: .mergeExternalPatch) }
                 }
             }
             Menu("改期") {
                 Button("今天") {
                     let fields = Self.rescheduleFields(for: task, targetDay: Date())
-                    Task { _ = await store.updateTask(task, fields: fields, clearDraft: false) }
+                    Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
                 }
                 Button("明天") {
                     let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
                     let fields = Self.rescheduleFields(for: task, targetDay: tmr)
-                    Task { _ = await store.updateTask(task, fields: fields, clearDraft: false) }
+                    Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
                 }
                 Button("清除日期") {
                     let clearFields = Self.clearDueFields(for: task)
-                    Task { _ = await store.updateTask(task, fields: clearFields, clearDraft: false) }
+                    Task { _ = await store.updateTask(task, fields: clearFields, draftMode: .mergeExternalPatch) }
                 }
             }
             Menu("优先级") {
                 ForEach([0, 1, 2, 3], id: \.self) { p in
                     Button(Theme.priorityLabel(p)) {
-                        Task { _ = await store.updateTask(task, fields: ["priority": p], clearDraft: false) }
+                        Task { _ = await store.updateTask(task, fields: ["priority": p], draftMode: .mergeExternalPatch) }
                     }
                 }
             }
@@ -722,6 +722,7 @@ private struct TaskDetailEditor: View {
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
+    @State private var hydrationToken: Int = 0
     @State private var editVersion: Int = 0
     @State private var autoSaveTask: Task<Void, Never>?
     @State private var newSubtaskTitle: String = ""
@@ -1255,11 +1256,69 @@ private struct TaskDetailEditor: View {
             await store.loadSubtasksForParent(task)
         }
         .onChange(of: task.updatedAt) { _, newUpdatedAt in
+            if store.lastExternalTaskPatch?.taskId == task.id,
+               store.lastExternalTaskPatch?.updatedAt == newUpdatedAt {
+                return
+            }
             guard !isHydrating, !saving, newUpdatedAt != baseUpdatedAt else { return }
             if !dirty {
                 loadFrom(task)
             } else {
                 store.taskConflictMessage = "任务已在其他设备更新，可拉取最新或覆盖保存"
+            }
+        }
+        .onChange(of: store.lastExternalTaskPatch) { _, notice in
+            guard let notice, notice.taskId == task.id else { return }
+            let latest = currentServerTask
+            hydrationToken += 1
+            let token = hydrationToken
+            isHydrating = true
+            baseUpdatedAt = notice.updatedAt
+            let changed = notice.changedFields
+            if changed.contains("pinned") {
+                pinned = latest.pinned
+            }
+            if changed.contains("priority") {
+                priority = latest.priority
+            }
+            if changed.contains("status"), latest.status != .done {
+                status = latest.status
+            }
+            if changed.contains("dueAt") || changed.contains("dueYmd") {
+                if let d = VitalDate.parseISO(latest.dueAt) {
+                    hasDueDate = true
+                    dueDate = d
+                } else {
+                    hasDueDate = false
+                }
+            }
+            if changed.contains("startAt") {
+                if let sd = VitalDate.parseISO(latest.startAt) {
+                    hasStartDate = true
+                    startDate = sd
+                } else {
+                    hasStartDate = false
+                }
+            }
+            if changed.contains("isAllDay") {
+                isAllDay = latest.isAllDay
+            }
+            if changed.contains("reminderMode") {
+                reminderMode = latest.reminderMode ?? "none"
+            }
+            if changed.contains("reminderOffsetMinutes") {
+                reminderOffsetMinutes = latest.reminderOffsetMinutes ?? 15
+            }
+            if changed.contains("reminderAt") {
+                customReminderDate = VitalDate.parseISO(latest.reminderAt) ?? dueDate.addingTimeInterval(-900)
+            }
+            if changed.contains("recurrenceKind") || changed.contains("recurrence") {
+                recurrenceKind = latest.recurrenceKind ?? (latest.recurrence != nil ? Self.customRecurrenceSentinel : "")
+            }
+            DispatchQueue.main.async {
+                if hydrationToken == token {
+                    isHydrating = false
+                }
             }
         }
         .onChange(of: store.online) { _, isOnline in
@@ -1269,7 +1328,12 @@ private struct TaskDetailEditor: View {
         }
         .onDisappear {
             autoSaveTask?.cancel()
-            if dirty {
+            if dirty && store.taskDrafts[task.id] != nil {
+                if let notice = store.lastExternalTaskPatch,
+                   notice.taskId == task.id,
+                   notice.updatedAt != baseUpdatedAt {
+                    return
+                }
                 store.saveTaskDraft(currentDraftSnapshot(), immediate: true)
             }
         }
@@ -1312,6 +1376,8 @@ private struct TaskDetailEditor: View {
     }
 
     private func loadFrom(_ source: VitalTask) {
+        hydrationToken += 1
+        let token = hydrationToken
         isHydrating = true
         if let draft = store.latestTaskDraft(taskId: source.id) {
             baseUpdatedAt = draft.baseUpdatedAt
@@ -1396,7 +1462,9 @@ private struct TaskDetailEditor: View {
             dirty = false
         }
         DispatchQueue.main.async {
-            isHydrating = false
+            if hydrationToken == token {
+                isHydrating = false
+            }
         }
     }
 
@@ -1610,7 +1678,7 @@ private struct TaskDetailEditor: View {
             enforceVersion: enforceVersion,
             expectedUpdatedAt: baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt,
             silentToast: silent,
-            clearDraft: false,
+            draftMode: .preserveEditorManaged,
             keepSelectedInPlace: silent
         )
         saving = false

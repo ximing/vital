@@ -110,6 +110,19 @@ final class VitalStore: ObservableObject {
     @Published var loadingToday: Bool = false
 
     // MARK: - Todos
+    enum TaskDraftSyncMode {
+        case clear
+        case preserveEditorManaged
+        case mergeExternalPatch
+    }
+
+    struct ExternalTaskPatchNotice: Equatable {
+        let nonce = UUID()
+        let taskId: String
+        let updatedAt: String
+        let changedFields: Set<String>
+    }
+
     @Published var lists: [VitalList] = []
     @Published var tags: [VitalTag] = []
     @Published var outcomes: [VitalOutcome] = []
@@ -121,6 +134,7 @@ final class VitalStore: ObservableObject {
     @Published var selectedTaskId: String?
     @Published var taskDrafts: [String: TaskDraft] = [:]
     @Published var taskConflictMessage: String?
+    @Published var lastExternalTaskPatch: ExternalTaskPatchNotice?
 
     /// Mirrors the currently visible grouped/filtered/sorted top-level task order from `TodosView`.
     var visibleOrderedTaskIds: [String] = []
@@ -389,6 +403,7 @@ final class VitalStore: ObservableObject {
         let gen = sessionGeneration
         hasConnectedWebSocketOnce = false
         pinnedInPlaceTaskId = nil
+        if lastExternalTaskPatch != nil { lastExternalTaskPatch = nil }
         calendarService.resetSyncDigest()
         notificationEngine.reset()
 
@@ -679,6 +694,7 @@ final class VitalStore: ObservableObject {
         quickCreateInitialText = ""
         quickCreatePendingMedia = []
         if taskConflictMessage != nil { taskConflictMessage = nil }
+        if lastExternalTaskPatch != nil { lastExternalTaskPatch = nil }
         if reportConflictMessage != nil { reportConflictMessage = nil }
         calendarSyncStatus = "未同步"
 
@@ -1156,7 +1172,7 @@ final class VitalStore: ObservableObject {
             } else if belongsToSelectedList(item, allowedListIds: allowedListIds) {
                 if pinnedInPlaceTaskId == item.id { pinnedInPlaceTaskId = nil }
                 map[item.id] = item
-            } else if item.id == selectedTaskId && (item.id == pinnedInPlaceTaskId || taskDrafts[item.id] != nil) {
+            } else if item.id == pinnedInPlaceTaskId || (item.id == selectedTaskId && taskDrafts[item.id] != nil) {
                 // Keep the actively edited/pinned task in place so a WS 1.2s self-echo never kicks it out of the editor.
                 map[item.id] = item
             } else if let pid = item.parentId, map[pid] != nil {
@@ -1675,7 +1691,13 @@ final class VitalStore: ObservableObject {
     func loadSubtasksForParent(_ parent: VitalTask, force: Bool = false) async {
         guard let api, parent.parentId == nil, (force || selectedListId.hasPrefix("smart:")) else { return }
         let gen = sessionGeneration
-        if let col = try? await api.listTasks(listId: parent.listId, limit: 100), sessionGeneration == gen {
+        let tGen = tasksGeneration
+        let listSnapshot = selectedListId
+        if let col = try? await api.listTasks(listId: parent.listId, limit: 100),
+           sessionGeneration == gen,
+           tasksGeneration == tGen,
+           selectedListId == listSnapshot,
+           tasks.contains(where: { $0.id == parent.id }) {
             let children = col.items.filter { $0.parentId == parent.id && $0.deletedAt == nil }
             guard !children.isEmpty else { return }
             let existing = Set(tasks.map(\.id))
@@ -1775,10 +1797,15 @@ final class VitalStore: ObservableObject {
 
     func selectTask(_ id: String?) {
         if let pinnedId = pinnedInPlaceTaskId, pinnedId != id {
-            pinnedInPlaceTaskId = nil
-            if let oldTask = tasks.first(where: { $0.id == pinnedId }),
-               !belongsToSelectedList(oldTask) {
-                tasks.removeAll { $0.id == pinnedId || ($0.parentId == pinnedId && !belongsToSelectedList($0)) }
+            let targetIsChild = id.flatMap { tid in
+                tasks.first(where: { $0.id == tid })?.parentId == pinnedId
+            } ?? false
+            if !targetIsChild {
+                pinnedInPlaceTaskId = nil
+                if let oldTask = tasks.first(where: { $0.id == pinnedId }),
+                   !belongsToSelectedList(oldTask) {
+                    tasks.removeAll { $0.id == pinnedId || ($0.parentId == pinnedId && !belongsToSelectedList($0)) }
+                }
             }
         }
         if selectedTaskId != id {
@@ -2027,7 +2054,7 @@ final class VitalStore: ObservableObject {
                 fields: ["status": "todo"],
                 enforceVersion: true,
                 silentToast: true,
-                clearDraft: false
+                draftMode: .mergeExternalPatch
             )
             if reopened != nil {
                 showToast("已重新打开任务")
@@ -2056,6 +2083,10 @@ final class VitalStore: ObservableObject {
                 }
                 guard sessionGeneration == gen else { return }
                 markLocalMutation()
+                syncDraftWithExternalMutation(
+                    updated: restored,
+                    changedFields: ["status", "dueAt", "startAt", "reminderAt", "isAllDay"]
+                )
                 replaceTaskLocally(restored)
                 mergeTodayTasksInPlace([restored])
                 showToast("已重新打开任务")
@@ -2063,6 +2094,10 @@ final class VitalStore: ObservableObject {
                 let res = try await api.completeTask(id: task.id)
                 guard sessionGeneration == gen else { return }
                 markLocalMutation()
+                syncDraftWithExternalMutation(
+                    updated: res.task,
+                    changedFields: ["status", "dueAt", "startAt", "reminderAt", "isAllDay"]
+                )
                 // Recurring tasks roll forward (`status: .todo` with future `dueAt`) — evict from Today / smart:today cleanly.
                 let todayKey = VitalDate.ymd(Date(), timeZone: userTimeZone)
                 if res.task.status == .todo && !isTaskForToday(res.task, todayKey: todayKey) {
@@ -2130,6 +2165,10 @@ final class VitalStore: ObservableObject {
                 guard sessionGeneration == gen else { return false }
                 lastUndo = nil
                 markLocalMutation()
+                syncDraftWithExternalMutation(
+                    updated: restored,
+                    changedFields: ["status", "dueAt", "startAt", "reminderAt", "isAllDay"]
+                )
                 replaceTaskLocally(restored)
                 mergeTodayTasksInPlace([restored])
                 if belongsToSelectedList(restored) && !tasks.contains(where: { $0.id == restored.id }) {
@@ -2178,7 +2217,7 @@ final class VitalStore: ObservableObject {
             enforceVersion: true,
             expectedUpdatedAt: expectedUpdatedAt ?? task.updatedAt,
             silentToast: true,
-            clearDraft: false
+            draftMode: .mergeExternalPatch
         )
         return updated != nil
     }
@@ -2189,7 +2228,7 @@ final class VitalStore: ObservableObject {
         enforceVersion: Bool = true,
         expectedUpdatedAt: String? = nil,
         silentToast: Bool = false,
-        clearDraft: Bool = true,
+        draftMode: TaskDraftSyncMode = .clear,
         keepSelectedInPlace: Bool = false
     ) async -> VitalTask? {
         guard let api else { return nil }
@@ -2204,6 +2243,14 @@ final class VitalStore: ObservableObject {
             let updated = try await api.patchTask(id: task.id, body: body)
             guard sessionGeneration == gen else { return nil }
             markLocalMutation()
+            switch draftMode {
+            case .clear:
+                clearTaskDraft(taskId: task.id)
+            case .preserveEditorManaged:
+                break
+            case .mergeExternalPatch:
+                syncDraftWithExternalMutation(updated: updated, changedFields: Set(fields.keys))
+            }
             // Re-evaluate list membership when listId or schedule fields change.
             // During active auto-save (`keepSelectedInPlace == true`), keep the currently edited task
             // in place and pin it against WS self-echo eviction until the user switches away.
@@ -2216,7 +2263,7 @@ final class VitalStore: ObservableObject {
                 }
                 replaceTaskLocally(updated)
             } else {
-                if !keepSelectedInPlace && pinnedInPlaceTaskId == updated.id {
+                if !keepSelectedInPlace && membershipAffected && pinnedInPlaceTaskId == updated.id {
                     pinnedInPlaceTaskId = nil
                 }
                 if membershipAffected {
@@ -2229,22 +2276,6 @@ final class VitalStore: ObservableObject {
                 }
             }
             mergeTodayTasksInPlace([updated])
-            if clearDraft {
-                clearTaskDraft(taskId: task.id)
-            } else if var draft = latestTaskDraft(taskId: updated.id) {
-                draft.baseUpdatedAt = updated.updatedAt
-                draft.savedAt = Date()
-                if fields["pinned"] != nil { draft.pinned = updated.pinned }
-                if fields["priority"] != nil { draft.priority = updated.priority }
-                if fields["status"] != nil { draft.status = updated.status }
-                if fields["dueAt"] != nil || fields["dueYmd"] != nil { draft.dueAtISO = updated.dueAt }
-                if fields["startAt"] != nil { draft.startAtISO = updated.startAt }
-                if fields["isAllDay"] != nil { draft.isAllDay = updated.isAllDay }
-                if let session {
-                    accountStore.saveTaskDraft(draft, origin: session.origin, userId: session.user.id, immediate: true)
-                }
-                taskDrafts[updated.id] = draft
-            }
             if membershipAffected {
                 await refreshTaskCounts()
             }
@@ -2271,6 +2302,60 @@ final class VitalStore: ObservableObject {
                 }
             }
             return nil
+        }
+    }
+
+    private func syncDraftWithExternalMutation(updated: VitalTask, changedFields: Set<String>) {
+        var hadDraft = false
+        if var draft = latestTaskDraft(taskId: updated.id) {
+            hadDraft = true
+            draft.baseUpdatedAt = updated.updatedAt
+            draft.savedAt = Date()
+            if changedFields.contains("pinned") { draft.pinned = updated.pinned }
+            if changedFields.contains("priority") { draft.priority = updated.priority }
+            if changedFields.contains("status") {
+                draft.status = (updated.status == .done) ? .todo : updated.status
+            }
+            if changedFields.contains("dueAt") || changedFields.contains("dueYmd") {
+                if let due = updated.dueAt {
+                    if updated.isAllDay, let parsed = VitalDate.parseISO(due) {
+                        draft.dueAtISO = VitalDate.ymd(parsed, timeZone: userTimeZone)
+                    } else {
+                        draft.dueAtISO = due
+                    }
+                } else {
+                    draft.dueAtISO = ""
+                }
+            }
+            if changedFields.contains("startAt") {
+                draft.startAtISO = updated.startAt ?? ""
+            }
+            if changedFields.contains("isAllDay") { draft.isAllDay = updated.isAllDay }
+            if changedFields.contains("reminderMode") {
+                draft.reminderMode = updated.reminderMode ?? "none"
+            }
+            if changedFields.contains("reminderOffsetMinutes") {
+                draft.reminderOffsetMinutes = updated.reminderOffsetMinutes ?? 15
+            }
+            if changedFields.contains("reminderAt") {
+                draft.reminderAtISO = updated.reminderAt
+            } else if changedFields.contains("reminderMode") && updated.reminderMode != "custom" {
+                draft.reminderAtISO = updated.reminderAt
+            }
+            if changedFields.contains("recurrenceKind") || changedFields.contains("recurrence") {
+                draft.recurrenceKind = updated.recurrenceKind ?? (updated.recurrence != nil ? "__custom__" : "")
+            }
+            if let session {
+                accountStore.saveTaskDraft(draft, origin: session.origin, userId: session.user.id, immediate: true)
+            }
+            taskDrafts[updated.id] = draft
+        }
+        if hadDraft || updated.id == selectedTaskId {
+            lastExternalTaskPatch = ExternalTaskPatchNotice(
+                taskId: updated.id,
+                updatedAt: updated.updatedAt,
+                changedFields: changedFields
+            )
         }
     }
 
@@ -2402,7 +2487,7 @@ final class VitalStore: ObservableObject {
                     selectedTaskId = restored.id
                 }
             }
-            if restored.parentId == nil {
+            if belongs && restored.parentId == nil {
                 await loadSubtasksForParent(restored, force: true)
             }
             mergeTodayTasksInPlace([restored])
@@ -2890,11 +2975,8 @@ final class VitalStore: ObservableObject {
                 if normalizedURL != nil {
                     // Server may idempotently reuse an existing inbox item for the same URL;
                     // fetch its current assets first so newly uploaded files are appended instead of wiping old ones.
-                    if let existingDetail = try? await api.getInbox(id: created.id) {
-                        existingAssets = existingDetail.assets ?? []
-                    } else {
-                        existingAssets = created.assets ?? []
-                    }
+                    let existingDetail = try await api.getInbox(id: created.id)
+                    existingAssets = existingDetail.assets ?? []
                     guard !Task.isCancelled, sessionGeneration == gen else {
                         await discardOrphanUploads(unboundUploadIds, using: api)
                         unboundUploadIds.removeAll()
@@ -3659,6 +3741,9 @@ final class VitalStore: ObservableObject {
             reportsNextCursor = col.nextCursor
             // `getCurrentReport` lazily inserts a brand-new period row; ensure it appears in the left list even if `listReports` raced ahead.
             upsertReportListItem(from: current)
+            if selectedReportReview != nil && selectedReportReview?.reportId != current.id {
+                selectedReportReview = nil
+            }
             selectedReport = current
             reportOverview = overview
             if reportConflictMessage != nil { reportConflictMessage = nil }
@@ -3722,6 +3807,9 @@ final class VitalStore: ObservableObject {
         let sGen = sessionGeneration
         reportGeneration += 1
         let rGen = reportGeneration
+        if selectedReportReview != nil && selectedReportReview?.reportId != id {
+            selectedReportReview = nil
+        }
         loadingReports = true
         defer {
             if reportGeneration == rGen { loadingReports = false }
@@ -3731,6 +3819,9 @@ final class VitalStore: ObservableObject {
             guard sessionGeneration == sGen, reportGeneration == rGen else { return }
             let typeChanged = (reportPeriodType != rep.type)
             reportPeriodType = rep.type
+            if selectedReportReview != nil && selectedReportReview?.reportId != rep.id {
+                selectedReportReview = nil
+            }
             selectedReport = rep
             if reportConflictMessage != nil { reportConflictMessage = nil }
             if let anchor = VitalDate.parseYMD(rep.periodStart, timeZone: userTimeZone) {

@@ -377,4 +377,305 @@ final class SyncAndDraftTests: XCTestCase {
         await store.openInboxItemDeepLink(itemId: "inb-demo-1")
         XCTAssertEqual(store.activeSection, .inbox)
     }
+
+    private func makeTestTask(
+        id: String,
+        listId: String = "list-work",
+        parentId: String? = nil,
+        title: String,
+        status: TaskStatus = .todo,
+        priority: Int = 2,
+        pinned: Bool = false,
+        dueAt: String? = nil,
+        isAllDay: Bool = true,
+        updatedAt: String
+    ) -> VitalTask {
+        VitalTask(
+            id: id,
+            listId: listId,
+            parentId: parentId,
+            outcomeId: nil,
+            title: title,
+            notes: "",
+            status: status,
+            priority: priority,
+            pinned: pinned,
+            estimateMinutes: nil,
+            deferCount: 0,
+            delegable: false,
+            habitId: nil,
+            habitSeq: nil,
+            calendarKey: nil,
+            agentScheduled: false,
+            isMilestone: false,
+            dueAt: dueAt,
+            startAt: nil,
+            reminderMode: "none",
+            reminderOffsetMinutes: nil,
+            reminderAt: nil,
+            isAllDay: isAllDay,
+            timezone: "Asia/Shanghai",
+            recurrence: nil,
+            recurrenceKind: nil,
+            recurrenceDtstart: nil,
+            completedAt: nil,
+            completionId: nil,
+            sortOrder: 0,
+            tagIds: [],
+            deletedAt: nil,
+            createdAt: updatedAt,
+            updatedAt: updatedAt
+        )
+    }
+
+    private func makeStubbedStore(tempDir: URL) -> VitalStore {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockVitalStoreAPIProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let store = VitalStore(transport: session, baseStorageDirectory: tempDir, persistPreferences: false)
+        let user = UserProfile(
+            id: "u-test",
+            email: "test@vital.plus",
+            displayName: "测试用户",
+            timezone: "Asia/Shanghai"
+        )
+        store.activateSession(
+            StoredSession(
+                origin: "https://vital.aimo.plus",
+                accessToken: "test-access-token",
+                refreshToken: "test-refresh-token",
+                user: user
+            ),
+            persistToKeychain: false
+        )
+        return store
+    }
+
+    func testSelectTaskPreservesDatelessSubtaskOfPinnedParentAndEvictsOnUnrelatedSwitch() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-pin-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let now = Date()
+        let todayISO = VitalDate.formatISOUTC(now)
+        let futureISO = VitalDate.formatISOUTC(now.addingTimeInterval(2 * 86_400))
+        let patchedAt = VitalDate.formatISOUTC(now.addingTimeInterval(15))
+
+        let parent = makeTestTask(id: "parent-1", title: "父任务", dueAt: todayISO, updatedAt: todayISO)
+        let datelessChild = makeTestTask(id: "child-1", parentId: parent.id, title: "无日期子任务", dueAt: nil, updatedAt: todayISO)
+        let otherToday = makeTestTask(id: "other-1", title: "今日其他任务", dueAt: todayISO, updatedAt: todayISO)
+        var movedParent = parent
+        movedParent.dueAt = futureISO
+        movedParent.updatedAt = patchedAt
+
+        let movedParentData = try JSONEncoder().encode(movedParent)
+        let countsData = try JSONEncoder().encode(TaskCounts(counts: [:]))
+        let calendarData = try JSONEncoder().encode(CalendarResponse(instances: []))
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(parent.id)" {
+                return (200, movedParentData)
+            }
+            if path == "/api/v1/tasks/counts" {
+                return (200, countsData)
+            }
+            if path == "/api/v1/tasks/calendar" {
+                return (200, calendarData)
+            }
+            return (404, Data())
+        }
+
+        store.selectedListId = SmartListId.today.rawValue
+        store.tasks = [parent, datelessChild, otherToday]
+        store.selectedTaskId = parent.id
+
+        // Auto-save moves parent out of `smart:today` while keeping it pinned in place
+        let updated = await store.updateTask(
+            parent,
+            fields: ["dueAt": futureISO],
+            silentToast: true,
+            draftMode: .preserveEditorManaged,
+            keepSelectedInPlace: true
+        )
+        XCTAssertEqual(updated?.dueAt, futureISO)
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == parent.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == datelessChild.id }))
+
+        // Clicking the dateless subtask of the pinned parent must NOT evict the target subtask or its parent
+        store.selectTask(datelessChild.id)
+        XCTAssertEqual(store.selectedTaskId, datelessChild.id)
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == datelessChild.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == parent.id }))
+
+        // Switching to an unrelated task must reclaim both the out-of-list parent and its dateless subtask
+        store.selectTask(otherToday.id)
+        XCTAssertEqual(store.selectedTaskId, otherToday.id)
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == parent.id }))
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == datelessChild.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == otherToday.id }))
+    }
+
+    func testExternalTaskPatchMergesDraftAndLoadSubtasksGuardsParentPresence() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-extpatch-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let t0 = "2026-12-31T08:00:00Z"
+        let t1 = "2026-12-31T08:05:00Z"
+        let t2 = "2026-12-31T08:06:00Z"
+
+        let task = makeTestTask(id: "t-ext-1", title: "原始标题", priority: 3, pinned: false, dueAt: t0, updatedAt: t0)
+        var afterExternal = task
+        afterExternal.pinned = true
+        afterExternal.priority = 1
+        afterExternal.updatedAt = t1
+
+        var afterEditorSave = afterExternal
+        afterEditorSave.title = "编辑中标题"
+        afterEditorSave.updatedAt = t2
+
+        let childLoaded = makeTestTask(id: "sub-loaded", parentId: task.id, title: "有效子任务", dueAt: nil, updatedAt: t2)
+        let childOrphan = makeTestTask(id: "sub-orphan", parentId: task.id, title: "滞后孤儿子任务", dueAt: nil, updatedAt: t2)
+
+        let extData = try JSONEncoder().encode(afterExternal)
+        let editorData = try JSONEncoder().encode(afterEditorSave)
+        let listWithLoaded = try JSONEncoder().encode(TaskCollection(items: [afterEditorSave, childLoaded], nextCursor: nil))
+        let listWithOrphan = try JSONEncoder().encode(TaskCollection(items: [childOrphan], nextCursor: nil))
+
+        let stateLock = NSLock()
+        var patchCallCount = 0
+        var listCallCount = 0
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(task.id)" {
+                stateLock.lock()
+                patchCallCount += 1
+                let count = patchCallCount
+                stateLock.unlock()
+                return (200, count == 1 ? extData : editorData)
+            }
+            if request.httpMethod == "GET" && path == "/api/v1/tasks" {
+                stateLock.lock()
+                listCallCount += 1
+                let count = listCallCount
+                stateLock.unlock()
+                return (200, count == 1 ? listWithLoaded : listWithOrphan)
+            }
+            return (404, Data())
+        }
+
+        store.selectedListId = SmartListId.today.rawValue
+        store.tasks = [task]
+        store.selectedTaskId = task.id
+
+        // Save a dirty draft representing active editor edits
+        let initialDraft = TaskDraft(
+            taskId: task.id,
+            title: "编辑中标题",
+            notes: "本地草稿笔记",
+            baseUpdatedAt: t0,
+            savedAt: Date(),
+            priority: 3,
+            pinned: false
+        )
+        store.saveTaskDraft(initialDraft, immediate: true)
+        XCTAssertTrue(store.hasUnsavedWork)
+        XCTAssertNotNil(store.taskDrafts[task.id])
+
+        // 1. External quick-action patch merges orthogonal fields & advances baseUpdatedAt without losing title/notes
+        let extUpdated = await store.updateTask(
+            task,
+            fields: ["pinned": true, "priority": 1],
+            silentToast: true,
+            draftMode: .mergeExternalPatch
+        )
+        XCTAssertEqual(extUpdated?.updatedAt, t1)
+        XCTAssertEqual(store.lastExternalTaskPatch?.taskId, task.id)
+        XCTAssertEqual(store.lastExternalTaskPatch?.updatedAt, t1)
+        XCTAssertEqual(store.lastExternalTaskPatch?.changedFields, Set(["pinned", "priority"]))
+
+        let mergedDraft = store.latestTaskDraft(taskId: task.id)
+        XCTAssertEqual(mergedDraft?.title, "编辑中标题")
+        XCTAssertEqual(mergedDraft?.notes, "本地草稿笔记")
+        XCTAssertEqual(mergedDraft?.baseUpdatedAt, t1)
+        XCTAssertEqual(mergedDraft?.pinned, true)
+        XCTAssertEqual(mergedDraft?.priority, 1)
+
+        // 2. Editor-managed save leaves draft lifecycle to editor and does not overwrite lastExternalTaskPatch
+        let firstNoticeNonce = store.lastExternalTaskPatch?.nonce
+        let editorUpdated = await store.updateTask(
+            afterExternal,
+            fields: ["title": "编辑中标题"],
+            silentToast: true,
+            draftMode: .preserveEditorManaged
+        )
+        XCTAssertEqual(editorUpdated?.updatedAt, t2)
+        XCTAssertNotNil(store.taskDrafts[task.id])
+        XCTAssertEqual(store.lastExternalTaskPatch?.nonce, firstNoticeNonce)
+
+        // 3. Clearing draft resets unsaved work cleanly
+        store.clearTaskDraft(taskId: task.id)
+        XCTAssertNil(store.taskDrafts[task.id])
+        XCTAssertFalse(store.hasUnsavedWork)
+
+        // 4. `loadSubtasksForParent` appends subtasks while parent is present, and ignores orphan results once parent is gone
+        await store.loadSubtasksForParent(afterEditorSave)
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == childLoaded.id }))
+
+        store.tasks.removeAll { $0.id == afterEditorSave.id }
+        await store.loadSubtasksForParent(afterEditorSave)
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == childOrphan.id }))
+    }
+}
+
+private final class MockVitalStoreAPIProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var handler: ((URLRequest) throws -> (Int, Data))?
+
+    static func setHandler(_ newHandler: ((URLRequest) throws -> (Int, Data))?) {
+        lock.lock()
+        handler = newHandler
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        let current = Self.handler
+        Self.lock.unlock()
+
+        guard let current, let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (status, data) = try current(request)
+            guard let response = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotParseResponse))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

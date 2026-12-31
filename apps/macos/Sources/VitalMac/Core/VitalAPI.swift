@@ -616,11 +616,39 @@ final class VitalAPI: @unchecked Sendable {
     // MARK: - Uploads (Multipart Presign)
 
     func abortUpload(id: String) async {
-        try? await requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+        if Task.isCancelled {
+            Task.detached(priority: .utility) { [self] in
+                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+            }
+            return
+        }
+        do {
+            try await requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+        } catch VitalError.cancelled {
+            Task.detached(priority: .utility) { [self] in
+                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:])
+            }
+        } catch {
+            // Best-effort multipart abort cleanup
+        }
     }
 
     func discardUpload(id: String) async {
-        try? await requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+        if Task.isCancelled {
+            Task.detached(priority: .utility) { [self] in
+                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+            }
+            return
+        }
+        do {
+            try await requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+        } catch VitalError.cancelled {
+            Task.detached(priority: .utility) { [self] in
+                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)")
+            }
+        } catch {
+            // Best-effort orphan upload cleanup
+        }
     }
 
     func uploadFile(data: Data, mime: String, filename: String) async throws -> UploadCompleteResponse {

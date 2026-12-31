@@ -54,13 +54,19 @@ struct ReportsView: View {
                     .background(Theme.surface)
                 }
 
-                if canShowReviewPane, let review = store.selectedReportReview {
+                if canShowReviewPane,
+                   let selectedId = store.selectedReport?.id,
+                   let review = store.selectedReportReview,
+                   review.reportId == selectedId {
                     Divider().overlay(Theme.hairline)
                     reviewSidebar(review)
                         .frame(width: 236)
                         .background(Theme.canvas)
                 }
             }
+        }
+        .onChange(of: store.selectedReport?.id) { _, _ in
+            showReviewPopover = false
         }
     }
 
@@ -78,13 +84,17 @@ struct ReportsView: View {
                     options: ReportPeriodType.allCases.map {
                         VitalSegmentedOption(value: $0, label: $0.label.replacingOccurrences(of: "复盘", with: ""))
                     },
-                    selection: $store.reportPeriodType,
+                    selection: Binding(
+                        get: { store.reportPeriodType },
+                        set: { next in
+                            guard next != store.reportPeriodType else { return }
+                            store.reportPeriodType = next
+                            store.reportAnchorDate = Date()
+                            Task { await store.refreshReports() }
+                        }
+                    ),
                     compact: true
                 )
-                .onChange(of: store.reportPeriodType) { _, _ in
-                    store.reportAnchorDate = Date()
-                    Task { await store.refreshReports() }
-                }
 
                 // Period prev / current / next navigation
                 HStack(spacing: 6) {
@@ -421,7 +431,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 .help("切换本期回顾与引用面板")
                 .popover(isPresented: $showReviewPopover, arrowEdge: .bottom) {
-                    if let review = store.selectedReportReview {
+                    if let review = store.selectedReportReview, review.reportId == report.id {
                         reviewContent(review)
                             .frame(width: 280, height: 420)
                             .background(Theme.canvas)
@@ -556,7 +566,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         }
         .onDisappear {
             autoSaveTask?.cancel()
-            if dirty {
+            if dirty && store.reportDrafts[report.id] != nil {
                 store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: true)
             }
         }
@@ -565,7 +575,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     private func mergedEmbeds() -> ReportEmbeds {
         var taskMap = report.embeds?.tasks ?? [:]
         var inboxMap = report.embeds?.inbox ?? [:]
-        if let review = store.selectedReportReview {
+        if let review = store.selectedReportReview, review.reportId == report.id {
             for t in review.completed where t.completionId != nil {
                 if taskMap[t.taskId] == nil {
                     taskMap[t.taskId] = ReportTaskEmbed(id: t.taskId, title: t.title, status: t.status, deletedAt: nil)

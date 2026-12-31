@@ -52,7 +52,8 @@ private final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @u
         let q = OperationQueue()
         q.name = "plus.aimo.vital.mac.image-downloader"
         q.qualityOfService = .utility
-        q.maxConcurrentOperationCount = 2
+        // URLSession requires a serial delegateQueue so per-task response/data/completion callbacks stay strictly ordered.
+        q.maxConcurrentOperationCount = 1
         return q
     }()
 
