@@ -1,0 +1,620 @@
+import SwiftUI
+
+struct TodayView: View {
+    @ObservedObject var store: VitalStore
+    @State private var quickTitle: String = ""
+    @State private var useAIQuick: Bool = false
+    @State private var selectedEnergy: Int = 4
+    @State private var energyMood: String = ""
+    @State private var showEnergyForm: Bool = false
+
+    private var openTasks: [VitalTask] {
+        (store.todayDashboard?.tasks ?? []).filter { $0.status == .todo || $0.status == .doing }
+    }
+
+    private var overdueTasks: [VitalTask] {
+        let now = Date()
+        let todayStart = Calendar.current.startOfDay(for: now)
+        return openTasks.filter { task in
+            guard let due = VitalDate.parseISO(task.dueAt) else { return false }
+            return task.isAllDay ? (Calendar.current.startOfDay(for: due) < todayStart) : (due < now)
+        }
+    }
+
+    private var todayRegularTasks: [VitalTask] {
+        let overdueIds = Set(overdueTasks.map(\.id))
+        return openTasks.filter { !overdueIds.contains($0.id) }
+    }
+
+    private var doneTasks: [VitalTask] {
+        (store.todayDashboard?.tasks ?? []).filter { $0.status == .done }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                headerSection
+                quickAddBar
+                if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
+                    nowRecommendationCard(dash.now)
+                }
+
+                // Main 2-column desktop overview
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !overdueTasks.isEmpty {
+                            taskGroupCard(title: "已逾期", count: overdueTasks.count, accent: Theme.danger, items: overdueTasks)
+                        }
+                        taskGroupCard(title: "今日待办", count: todayRegularTasks.count, accent: Theme.accent, items: todayRegularTasks)
+                        if !doneTasks.isEmpty {
+                            taskGroupCard(title: "今日已完成", count: doneTasks.count, accent: Theme.muted, items: doneTasks)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                    VStack(alignment: .leading, spacing: 16) {
+                        habitsStripCard
+                        energyCard
+                        todayCalendarCard
+                    }
+                    .frame(width: 310, alignment: .topLeading)
+                }
+
+                if !store.outcomes.isEmpty {
+                    threadsGridSection
+                }
+            }
+            .padding(24)
+        }
+        .background(Theme.canvas)
+        .sheet(item: $store.selectedOutcomeDetail) { detail in
+            OutcomeDetailSheet(detail: detail, store: store)
+        }
+    }
+
+    private var headerSection: some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("今天")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(Theme.ink)
+                Text(VitalDate.fullHeader())
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+            }
+
+            Spacer()
+
+            if let pulse = store.todayDashboard?.pulse {
+                HStack(spacing: 12) {
+                    pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openTasks.count)")
+                    pulseChip(icon: "tray", label: "未读收集", value: "\(pulse.inboxPending)")
+                    pulseChip(icon: "flame", label: "连续复盘", value: "\(pulse.reportStreak) 天")
+                    if let upcoming = pulse.upcomingDay, let name = upcoming.name ?? upcoming.title {
+                        let days = upcoming.daysUntil ?? 0
+                        pulseChip(icon: "calendar.badge.clock", label: name, value: days == 0 ? "今天" : "\(days) 天后")
+                    }
+                }
+            }
+
+            Button {
+                Task { await store.refreshToday() }
+            } label: {
+                if store.loadingToday {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("刷新今日总览 (⌘R)")
+            .padding(.leading, 6)
+        }
+    }
+
+    private func pulseChip(icon: String, label: String, value: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.accent)
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted)
+            Text(value)
+                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.ink)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private var quickAddBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: useAIQuick ? "sparkles" : "plus.circle.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.accent)
+            TextField(useAIQuick ? "输入自然语言，如「明天下午三点开评审会 高优先级」…" : "快速添加一条今日待办（回车提交）…", text: $quickTitle)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.ink)
+                .onSubmit { submitQuickAdd() }
+
+            Toggle("AI 解析", isOn: $useAIQuick)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted)
+
+            Button("添加") {
+                submitQuickAdd()
+            }
+            .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+            .disabled(quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private func submitQuickAdd() {
+        let text = quickTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        quickTitle = ""
+        Task {
+            _ = await store.createTaskQuick(
+                title: text,
+                useAI: useAIQuick,
+                listId: useAIQuick ? SmartListId.today.rawValue : nil,
+                dueYmd: useAIQuick ? nil : VitalDate.ymd()
+            )
+        }
+    }
+
+    private func nowRecommendationCard(_ now: TodayNow) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("当下建议", systemImage: "scope")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                Spacer()
+                if now.continuousMinutes > 0 {
+                    Text("连续空闲约 \(now.continuousMinutes) 分钟")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            if !now.reason.isEmpty {
+                Text(now.reason)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+            }
+            HStack(spacing: 10) {
+                ForEach(now.recommendations.prefix(3)) { rec in
+                    Button {
+                        store.activeSection = .todos
+                        store.selectedTaskId = rec.taskId
+                        Task { await store.loadTasks(listId: SmartListId.today.rawValue, reset: true) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(rec.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            HStack(spacing: 6) {
+                                if let mins = rec.estimateMinutes {
+                                    Text("\(mins) 分钟")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                if rec.dueSoon {
+                                    Text("临近到期")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(Theme.warning)
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private func taskGroupCard(title: String, count: Int, accent: Color, items: [VitalTask]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Text("\(count)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(accent.opacity(0.12), in: Capsule())
+                Spacer()
+            }
+
+            if items.isEmpty {
+                Text("今日待办已清空，享受专注时间。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.vertical, 8)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, task in
+                        todayTaskRow(task)
+                        if index < items.count - 1 {
+                            Divider().overlay(Theme.hairline).padding(.leading, 32)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private func todayTaskRow(_ task: VitalTask) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await store.toggleTaskCompletion(task) }
+            } label: {
+                Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(task.status == .done ? Theme.accent : Theme.priorityColor(task.priority))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.activeSection = .todos
+                store.selectedTaskId = task.id
+                Task { await store.loadTasks(listId: task.listId, reset: true) }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            if task.pinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            Text(task.title)
+                                .font(.system(size: 14))
+                                .strikethrough(task.status == .done)
+                                .foregroundStyle(task.status == .done ? Theme.muted : Theme.ink)
+                                .lineLimit(1)
+                        }
+                        if task.calendarKey != nil {
+                            Text("系统日历镜像")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.tertiary)
+                        }
+                    }
+                    Spacer()
+                    if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay) {
+                        Text(due.text)
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var habitsStripCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("今日习惯")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Button("全部") { store.activeSection = .habits }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.accent)
+            }
+            if store.habits.isEmpty {
+                Text("暂无进行中的习惯")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ForEach(store.habits.filter(\.active).prefix(6)) { habit in
+                    let target = habit.targetCount ?? max(1, habit.todayTotal)
+                    let completed = habit.todayDone >= target
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await store.tickHabit(habit) }
+                        } label: {
+                            Image(systemName: completed ? "checkmark.circle.fill" : "plus.circle")
+                                .font(.system(size: 16))
+                                .foregroundStyle(completed ? Theme.accent : Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+
+                        Text(habit.name)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(completed ? Theme.muted : Theme.ink)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(habit.todayDone)/\(target)")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(completed ? Theme.accent : Theme.muted)
+                    }
+                    .padding(.vertical, 3)
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private var energyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("精力与状态")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Button(showEnergyForm ? "收起" : "记一笔") {
+                    showEnergyForm.toggle()
+                }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            }
+
+            if let latest = store.todayEnergyLogs.first {
+                HStack(spacing: 8) {
+                    Text("最近：\(latest.energy)/5")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    if let mood = latest.mood, !mood.isEmpty {
+                        Text(mood)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+            } else {
+                Text("今天尚未记录精力状态")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+            }
+
+            if showEnergyForm {
+                HStack(spacing: 6) {
+                    ForEach(1...5, id: \.self) { level in
+                        Button {
+                            selectedEnergy = level
+                        } label: {
+                            Text("\(level)")
+                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                                .frame(width: 28, height: 28)
+                                .background(selectedEnergy == level ? Theme.accent : Theme.surfaceMuted, in: Circle())
+                                .foregroundStyle(selectedEnergy == level ? Theme.onAccent : Theme.ink)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    TextField("心情标签（可选，如专注/疲惫）", text: $energyMood)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                    Button("保存") {
+                        let mood = energyMood
+                        energyMood = ""
+                        showEnergyForm = false
+                        Task { await store.logEnergy(level: selectedEnergy, mood: mood, note: nil) }
+                    }
+                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    private var todayCalendarCard: some View {
+        let todayKey = VitalDate.ymd()
+        let todayEvents = store.calendarInstances.filter { inst in
+            guard let d = VitalDate.parseISO(inst.occurrenceAt) else { return false }
+            return VitalDate.ymd(d) == todayKey
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("今日日程")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Button("日程表") { store.activeSection = .schedule }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.accent)
+            }
+            if todayEvents.isEmpty {
+                Text("今日无时段日程")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ForEach(todayEvents.prefix(5)) { ev in
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(ev.calendarKey != nil ? Theme.warning : Theme.accent)
+                            .frame(width: 3, height: 24)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(ev.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                            if ev.isAllDay {
+                                Text("全天")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.muted)
+                            } else if let s = VitalDate.parseISO(ev.occurrenceAt) {
+                                let eStr = VitalDate.parseISO(ev.endsAt).map { " - \(VitalDate.shortTime($0))" } ?? ""
+                                Text("\(VitalDate.shortTime(s))\(eStr)")
+                                    .font(.system(size: 11).monospacedDigit())
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+
+    /// Equal-height thread cards matching Vital Harmony & Web requirement (`maxHeight: .infinity`, footer pinned to bottom).
+    private var threadsGridSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("进行中的线程")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.ink)
+
+            let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: 12, alignment: .top)]
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(store.outcomes) { outcome in
+                    Button {
+                        Task { await store.openOutcomeDetail(outcome.id) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top) {
+                                Text(outcome.name)
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                if let sig = outcome.ruleSignal {
+                                    Circle()
+                                        .fill(sig == "alert" ? Theme.danger : (sig == "up" ? Theme.accent : Theme.tertiary))
+                                        .frame(width: 8, height: 8)
+                                        .padding(.top, 5)
+                                }
+                            }
+
+                            if let headline = outcome.agentHeadline ?? outcome.ruleNextStep, !headline.isEmpty {
+                                Text(headline)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            HStack(spacing: 12) {
+                                Label("\(outcome.openTaskCount) 待办", systemImage: "checklist")
+                                Label("\(outcome.materialCount) 资料", systemImage: "doc.text")
+                                Spacer()
+                                if let done = outcome.milestoneDone, let total = outcome.milestoneTotal, total > 0 {
+                                    Text("里程碑 \(done)/\(total)")
+                                        .foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(Theme.tertiary)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, minHeight: 124, maxHeight: .infinity, alignment: .topLeading)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+private struct OutcomeDetailSheet: View {
+    let detail: OutcomeDetail
+    @ObservedObject var store: VitalStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(detail.outcome.name)
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(Theme.ink)
+                    if let next = detail.outcome.agentHeadline ?? detail.outcome.ruleNextStep {
+                        Text(next)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            }
+
+            Divider().overlay(Theme.hairline)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("关联任务（\(detail.tasks.count)）")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                    ForEach(detail.tasks) { task in
+                        HStack(spacing: 8) {
+                            Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(task.status == .done ? Theme.accent : Theme.muted)
+                            Text(task.title)
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(Theme.ink)
+                            Spacer()
+                        }
+                    }
+
+                    if !detail.materials.isEmpty {
+                        Divider().overlay(Theme.hairline)
+                        Text("关联收集资料（\(detail.materials.count)）")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                        ForEach(detail.materials) { mat in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mat.title)
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(Theme.ink)
+                                if let ex = mat.excerpt, !ex.isEmpty {
+                                    Text(ex)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 560, height: 480)
+        .background(Theme.surface)
+    }
+}
+
+extension OutcomeDetail: Identifiable {
+    var id: String { outcome.id }
+}

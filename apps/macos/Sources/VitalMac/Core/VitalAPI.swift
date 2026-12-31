@@ -1,0 +1,611 @@
+import Foundation
+
+/// Single-flight token refresher so concurrent 401s never stampede `/api/v1/auth/refresh`.
+actor TokenRefresher {
+    private var inFlight: Task<AuthResponse, Error>?
+
+    func refresh(using work: @Sendable @escaping () async throws -> AuthResponse) async throws -> AuthResponse {
+        if let existing = inFlight {
+            return try await existing.value
+        }
+        let task = Task { try await work() }
+        inFlight = task
+        defer { inFlight = nil }
+        return try await task.value
+    }
+}
+
+final class VitalAPI: @unchecked Sendable {
+    static let defaultSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 60
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }()
+
+    let origin: String
+    private let lock = NSLock()
+    private var _accessToken: String
+    private var _refreshToken: String
+    private let transport: URLSession
+    private let refresher = TokenRefresher()
+    private let onSessionRefreshed: (@Sendable (AuthResponse) -> Void)?
+    private let onAuthInvalidated: (@Sendable () -> Void)?
+
+    init(
+        origin: String,
+        accessToken: String = "",
+        refreshToken: String = "",
+        transport: URLSession = VitalAPI.defaultSession,
+        onSessionRefreshed: (@Sendable (AuthResponse) -> Void)? = nil,
+        onAuthInvalidated: (@Sendable () -> Void)? = nil
+    ) {
+        self.origin = origin.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self._accessToken = accessToken
+        self._refreshToken = refreshToken
+        self.transport = transport
+        self.onSessionRefreshed = onSessionRefreshed
+        self.onAuthInvalidated = onAuthInvalidated
+    }
+
+    var accessToken: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return _accessToken
+    }
+
+    var refreshToken: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return _refreshToken
+    }
+
+    func updateTokens(access: String, refresh: String?) {
+        lock.lock()
+        _accessToken = access
+        if let refresh, !refresh.isEmpty {
+            _refreshToken = refresh
+        }
+        lock.unlock()
+    }
+
+    // MARK: - Low-level HTTP
+
+    private struct ServerErrorEnvelope: Decodable {
+        struct Inner: Decodable {
+            let code: String?
+            let message: String?
+        }
+        let error: Inner?
+        let message: String?
+    }
+
+    private func makeURL(path: String, query: [URLQueryItem] = []) throws -> URL {
+        guard var comp = URLComponents(string: "\(origin)\(path)") else {
+            throw VitalError.invalidURL
+        }
+        if !query.isEmpty {
+            comp.queryItems = query
+        }
+        guard let url = comp.url else { throw VitalError.invalidURL }
+        return url
+    }
+
+    private func rawRequest(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        auth: Bool = true,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> (Data, HTTPURLResponse) {
+        let url = try makeURL(path: path, query: query)
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("VitalMac/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+        if body != nil {
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+        }
+        if auth {
+            let token = accessToken
+            if !token.isEmpty {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+        }
+        for (k, v) in extraHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await transport.data(for: req)
+        } catch is CancellationError {
+            throw VitalError.cancelled
+        } catch {
+            throw VitalError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw VitalError.network("无效的服务器响应")
+        }
+        return (data, http)
+    }
+
+    private func decodeError(status: Int, data: Data) -> VitalError {
+        let parsed = try? JSONDecoder().decode(ServerErrorEnvelope.self, from: data)
+        let code = parsed?.error?.code
+        let msg = parsed?.error?.message ?? parsed?.message ?? "请求失败（HTTP \(status)）"
+        if status == 401 {
+            return .unauthorized
+        }
+        if status == 409 {
+            return .conflict(message: msg)
+        }
+        return .server(status: status, code: code, message: msg)
+    }
+
+    private func performWithRefresh(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        auth: Bool = true,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> (Data, HTTPURLResponse) {
+        let (data, http) = try await rawRequest(
+            method: method,
+            path: path,
+            query: query,
+            body: body,
+            auth: auth,
+            extraHeaders: extraHeaders
+        )
+        if http.statusCode == 401 && auth && !refreshToken.isEmpty {
+            do {
+                let refreshed = try await refresher.refresh { [self] in
+                    let rt = self.refreshToken
+                    guard !rt.isEmpty else { throw VitalError.unauthorized }
+                    let payload = try JSONSerialization.data(withJSONObject: ["refreshToken": rt])
+                    let (rData, rHttp) = try await self.rawRequest(
+                        method: "POST",
+                        path: "/api/v1/auth/refresh",
+                        body: payload,
+                        auth: false
+                    )
+                    guard (200..<300).contains(rHttp.statusCode) else {
+                        throw self.decodeError(status: rHttp.statusCode, data: rData)
+                    }
+                    let decoded = try JSONDecoder().decode(AuthResponse.self, from: rData)
+                    self.updateTokens(access: decoded.tokens.accessToken, refresh: decoded.tokens.refreshToken)
+                    self.onSessionRefreshed?(decoded)
+                    return decoded
+                }
+                _ = refreshed
+                return try await rawRequest(
+                    method: method,
+                    path: path,
+                    query: query,
+                    body: body,
+                    auth: true,
+                    extraHeaders: extraHeaders
+                )
+            } catch {
+                onAuthInvalidated?()
+                throw VitalError.unauthorized
+            }
+        }
+        return (data, http)
+    }
+
+    func request<T: Decodable>(
+        method: String = "GET",
+        path: String,
+        query: [URLQueryItem] = [],
+        bodyDict: [String: Any]? = nil,
+        auth: Bool = true,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> T {
+        let bodyData = try bodyDict.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await requestRawBody(
+            method: method,
+            path: path,
+            query: query,
+            bodyData: bodyData,
+            auth: auth,
+            extraHeaders: extraHeaders
+        )
+    }
+
+    func requestEncodable<T: Decodable, B: Encodable>(
+        method: String = "POST",
+        path: String,
+        query: [URLQueryItem] = [],
+        body: B,
+        auth: Bool = true,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> T {
+        let bodyData = try JSONEncoder().encode(body)
+        return try await requestRawBody(
+            method: method,
+            path: path,
+            query: query,
+            bodyData: bodyData,
+            auth: auth,
+            extraHeaders: extraHeaders
+        )
+    }
+
+    private func requestRawBody<T: Decodable>(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        bodyData: Data? = nil,
+        auth: Bool = true,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> T {
+        let (data, http) = try await performWithRefresh(
+            method: method,
+            path: path,
+            query: query,
+            body: bodyData,
+            auth: auth,
+            extraHeaders: extraHeaders
+        )
+        guard (200..<300).contains(http.statusCode) else {
+            throw decodeError(status: http.statusCode, data: data)
+        }
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw VitalError.decoding(error.localizedDescription)
+        }
+    }
+
+    func requestVoid(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        bodyDict: [String: Any]? = nil,
+        auth: Bool = true
+    ) async throws {
+        let bodyData = try bodyDict.map { try JSONSerialization.data(withJSONObject: $0) }
+        let (data, http) = try await performWithRefresh(
+            method: method,
+            path: path,
+            query: query,
+            body: bodyData,
+            auth: auth
+        )
+        guard (200..<300).contains(http.statusCode) else {
+            throw decodeError(status: http.statusCode, data: data)
+        }
+    }
+
+    // MARK: - Auth & OIDC & QR
+
+    func getOidcStatus() async throws -> OidcStatusResponse {
+        try await request(path: "/api/auth/oidc/status", auth: false)
+    }
+
+    func exchangeOidcMobile(code: String, verifier: String) async throws -> AuthResponse {
+        try await request(
+            method: "POST",
+            path: "/api/v1/auth/oidc/mobile-exchange",
+            bodyDict: ["code": code, "verifier": verifier],
+            auth: false
+        )
+    }
+
+    func login(email: String, password: String) async throws -> AuthResponse {
+        try await request(
+            method: "POST",
+            path: "/api/v1/auth/login",
+            bodyDict: ["email": email, "password": password],
+            auth: false
+        )
+    }
+
+    func createQrLogin() async throws -> QrLoginTicket {
+        try await request(method: "POST", path: "/api/v1/auth/qr", bodyDict: [:], auth: false)
+    }
+
+    func pollQrLogin(id: String, secret: String) async throws -> QrLoginPollResponse {
+        try await request(
+            method: "POST",
+            path: "/api/v1/auth/qr/poll",
+            bodyDict: ["id": id, "secret": secret],
+            auth: false
+        )
+    }
+
+    func me() async throws -> UserProfile {
+        try await request(path: "/api/v1/auth/me")
+    }
+
+    func logout(refreshToken: String) async throws {
+        try await requestVoid(
+            method: "POST",
+            path: "/api/v1/auth/logout",
+            bodyDict: ["refreshToken": refreshToken],
+            auth: false
+        )
+    }
+
+    // MARK: - Today & Outcomes
+
+    func getToday() async throws -> TodayDashboard {
+        try await request(path: "/api/v1/today")
+    }
+
+    func listOutcomes(status: String? = "open") async throws -> [VitalOutcome] {
+        var q: [URLQueryItem] = []
+        if let status { q.append(URLQueryItem(name: "status", value: status)) }
+        return try await request(path: "/api/v1/outcomes", query: q)
+    }
+
+    func getOutcomeDetail(id: String) async throws -> OutcomeDetail {
+        try await request(path: "/api/v1/outcomes/\(id)/detail")
+    }
+
+    // MARK: - Lists & Tags
+
+    func listLists() async throws -> ListCollection {
+        try await request(path: "/api/v1/lists")
+    }
+
+    func createList(name: String, parentId: String? = nil) async throws -> VitalList {
+        var body: [String: Any] = ["name": name]
+        if let parentId { body["parentId"] = parentId }
+        return try await request(method: "POST", path: "/api/v1/lists", bodyDict: body)
+    }
+
+    func patchList(id: String, name: String) async throws -> VitalList {
+        try await request(method: "PATCH", path: "/api/v1/lists/\(id)", bodyDict: ["name": name])
+    }
+
+    func deleteList(id: String) async throws {
+        try await requestVoid(method: "DELETE", path: "/api/v1/lists/\(id)")
+    }
+
+    func listTags() async throws -> TagCollection {
+        try await request(path: "/api/v1/tags")
+    }
+
+    func createTag(name: String) async throws -> VitalTag {
+        try await request(method: "POST", path: "/api/v1/tags", bodyDict: ["name": name])
+    }
+
+    // MARK: - Tasks
+
+    func listTasks(
+        listId: String,
+        scope: String? = nil,
+        cursor: String? = nil,
+        limit: Int = 50
+    ) async throws -> TaskCollection {
+        var q = [
+            URLQueryItem(name: "listId", value: listId),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        if let scope { q.append(URLQueryItem(name: "scope", value: scope)) }
+        if let cursor { q.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await request(path: "/api/v1/tasks", query: q)
+    }
+
+    func taskCounts() async throws -> TaskCounts {
+        try await request(path: "/api/v1/tasks/counts")
+    }
+
+    func getTask(id: String) async throws -> VitalTask {
+        try await request(path: "/api/v1/tasks/\(id)")
+    }
+
+    func createTask(body: [String: Any]) async throws -> VitalTask {
+        try await request(method: "POST", path: "/api/v1/tasks", bodyDict: body)
+    }
+
+    func createTaskFromText(
+        text: String,
+        listId: String? = nil,
+        smartListId: String? = nil,
+        timezone: String = TimeZone.current.identifier
+    ) async throws -> VitalTask {
+        var body: [String: Any] = ["text": text, "timezone": timezone]
+        if let listId { body["listId"] = listId }
+        if let smartListId { body["smartListId"] = smartListId }
+        return try await request(method: "POST", path: "/api/v1/tasks/from-text", bodyDict: body)
+    }
+
+    func patchTask(id: String, body: [String: Any]) async throws -> VitalTask {
+        try await request(method: "PATCH", path: "/api/v1/tasks/\(id)", bodyDict: body)
+    }
+
+    func deleteTask(id: String) async throws {
+        try await requestVoid(method: "DELETE", path: "/api/v1/tasks/\(id)")
+    }
+
+    func completeTask(id: String) async throws -> CompleteTaskResponse {
+        try await request(method: "POST", path: "/api/v1/tasks/\(id)/complete", bodyDict: [:])
+    }
+
+    func uncompleteTask(id: String, completionId: String) async throws -> VitalTask {
+        try await request(
+            method: "POST",
+            path: "/api/v1/tasks/\(id)/uncomplete",
+            bodyDict: ["completionId": completionId]
+        )
+    }
+
+    func calendar(from: String, to: String) async throws -> CalendarResponse {
+        try await request(
+            path: "/api/v1/tasks/calendar",
+            query: [
+                URLQueryItem(name: "from", value: from),
+                URLQueryItem(name: "to", value: to),
+            ]
+        )
+    }
+
+    func syncDeviceCalendar(payload: DeviceCalendarSyncPayload) async throws -> DeviceCalendarSyncResult {
+        try await requestEncodable(method: "POST", path: "/api/v1/tasks/device-calendar", body: payload)
+    }
+
+    // MARK: - Inbox
+
+    func listInbox(
+        status: String? = nil,
+        tagId: String? = nil,
+        cursor: String? = nil,
+        limit: Int = 50
+    ) async throws -> InboxCollection {
+        var q = [URLQueryItem(name: "limit", value: String(limit))]
+        if let status { q.append(URLQueryItem(name: "status", value: status)) }
+        if let tagId { q.append(URLQueryItem(name: "tagId", value: tagId)) }
+        if let cursor { q.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await request(path: "/api/v1/inbox", query: q)
+    }
+
+    func getInbox(id: String) async throws -> InboxItem {
+        try await request(path: "/api/v1/inbox/\(id)")
+    }
+
+    func getInboxMarkdown(id: String) async throws -> InboxMarkdownResponse {
+        try await request(path: "/api/v1/inbox/\(id)/markdown")
+    }
+
+    func extractInbox(url: String) async throws -> InboxExtractPreview {
+        try await request(method: "POST", path: "/api/v1/inbox/extract", bodyDict: ["url": url])
+    }
+
+    func createInbox(body: [String: Any], idempotencyKey: String? = nil) async throws -> InboxItem {
+        var headers: [String: String] = [:]
+        if let idempotencyKey { headers["Idempotency-Key"] = idempotencyKey }
+        return try await request(method: "POST", path: "/api/v1/inbox", bodyDict: body, extraHeaders: headers)
+    }
+
+    func patchInbox(id: String, body: [String: Any]) async throws -> InboxItem {
+        try await request(method: "PATCH", path: "/api/v1/inbox/\(id)", bodyDict: body)
+    }
+
+    func deleteInbox(id: String) async throws {
+        try await requestVoid(method: "DELETE", path: "/api/v1/inbox/\(id)")
+    }
+
+    func convertInbox(id: String, listId: String? = nil, title: String? = nil) async throws -> ConvertInboxResponse {
+        var body: [String: Any] = [:]
+        if let listId { body["listId"] = listId }
+        if let title { body["title"] = title }
+        return try await request(method: "POST", path: "/api/v1/inbox/\(id)/convert", bodyDict: body)
+    }
+
+    // MARK: - Habits & Energy
+
+    func listHabits() async throws -> [VitalHabit] {
+        try await request(path: "/api/v1/habits")
+    }
+
+    func listHabitCheckins(from: String, to: String) async throws -> HabitCheckinsResponse {
+        try await request(
+            path: "/api/v1/habits/checkins",
+            query: [URLQueryItem(name: "from", value: from), URLQueryItem(name: "to", value: to)]
+        )
+    }
+
+    func createHabit(name: String, kind: String, targetCount: Int?, outcomeId: String?) async throws -> VitalHabit {
+        var body: [String: Any] = ["name": name, "kind": kind]
+        if kind == "count", let targetCount { body["targetCount"] = targetCount }
+        if let outcomeId { body["outcomeId"] = outcomeId }
+        return try await request(method: "POST", path: "/api/v1/habits", bodyDict: body)
+    }
+
+    func patchHabit(id: String, body: [String: Any]) async throws -> VitalHabit {
+        try await request(method: "PATCH", path: "/api/v1/habits/\(id)", bodyDict: body)
+    }
+
+    func tickHabit(id: String) async throws -> VitalHabit {
+        try await request(method: "POST", path: "/api/v1/habits/\(id)/tick", bodyDict: [:])
+    }
+
+    func deleteHabit(id: String) async throws {
+        try await requestVoid(method: "DELETE", path: "/api/v1/habits/\(id)")
+    }
+
+    func listEnergyLogs(date: String) async throws -> EnergyLogList {
+        try await request(path: "/api/v1/energy-logs", query: [URLQueryItem(name: "date", value: date)])
+    }
+
+    func createEnergyLog(energy: Int, mood: String?, note: String?) async throws -> EnergyLog {
+        var body: [String: Any] = ["energy": energy]
+        if let mood, !mood.isEmpty { body["mood"] = mood }
+        if let note, !note.isEmpty { body["note"] = note }
+        return try await request(method: "POST", path: "/api/v1/energy-logs", bodyDict: body)
+    }
+
+    // MARK: - Reports
+
+    func listReports(type: ReportPeriodType? = nil, cursor: String? = nil, limit: Int = 50) async throws -> ReportCollection {
+        var q = [URLQueryItem(name: "limit", value: String(limit))]
+        if let type { q.append(URLQueryItem(name: "type", value: type.rawValue)) }
+        if let cursor { q.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await request(path: "/api/v1/reports", query: q)
+    }
+
+    func getCurrentReport(type: ReportPeriodType, at: String? = nil) async throws -> VitalReport {
+        var q = [URLQueryItem(name: "type", value: type.rawValue)]
+        if let at { q.append(URLQueryItem(name: "at", value: at)) }
+        return try await request(path: "/api/v1/reports/current", query: q)
+    }
+
+    func getReportOverview(type: ReportPeriodType, at: String? = nil) async throws -> ReportOverview {
+        var q = [URLQueryItem(name: "type", value: type.rawValue)]
+        if let at { q.append(URLQueryItem(name: "at", value: at)) }
+        return try await request(path: "/api/v1/reports/overview", query: q)
+    }
+
+    func getReport(id: String) async throws -> VitalReport {
+        try await request(path: "/api/v1/reports/\(id)")
+    }
+
+    func patchReport(id: String, revision: Int, title: String?, bodyMd: String?) async throws -> VitalReport {
+        var body: [String: Any] = ["revision": revision]
+        if let title { body["title"] = title }
+        if let bodyMd { body["bodyMd"] = bodyMd }
+        return try await request(method: "PATCH", path: "/api/v1/reports/\(id)", bodyDict: body)
+    }
+
+    func fillReport(id: String, revision: Int) async throws -> VitalReport {
+        try await request(method: "POST", path: "/api/v1/reports/\(id)/fill", bodyDict: ["revision": revision])
+    }
+
+    func generateReport(id: String) async throws -> ReportGenerateTrigger {
+        try await request(method: "POST", path: "/api/v1/reports/\(id)/generate", bodyDict: [:])
+    }
+
+    // MARK: - Search & Sync
+
+    func searchAll(query: String, limit: Int = 8) async throws -> SearchResults {
+        try await request(
+            path: "/api/v1/search",
+            query: [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: String(limit))]
+        )
+    }
+
+    func search(query: String, types: [String]? = nil, limit: Int = 30) async throws -> SearchResponse {
+        var body: [String: Any] = ["q": query, "limit": limit]
+        if let types { body["types"] = types }
+        return try await request(method: "POST", path: "/api/v1/search", bodyDict: body)
+    }
+
+    func getSyncHead() async throws -> SyncHead {
+        try await request(path: "/api/v1/sync/head")
+    }
+
+    func getSyncChanges(since: String, limit: Int = 200) async throws -> SyncChanges {
+        try await request(
+            path: "/api/v1/sync/changes",
+            query: [URLQueryItem(name: "since", value: since), URLQueryItem(name: "limit", value: String(limit))]
+        )
+    }
+}

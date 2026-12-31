@@ -133,3 +133,89 @@ jobs:
           uploadUpdaterJson: 'false'
           workflowArtifactNamePattern: vital-desktop-[platform]-[arch]-[bundle]
           releaseId: ${{ github.event_name == 'release' && github.event.release.id || '' }}
+
+  build-macos-native:
+    name: Build macos-native-${{ matrix.arch_label }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_label: aarch64
+            swift_arch: arm64
+            run_tests: true
+          - arch_label: x86_64
+            swift_arch: x86_64
+            run_tests: false
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          tag="${{ github.event.release.tag_name }}"
+          if [[ -z "$tag" ]]; then
+            tag="${{ github.ref_name }}"
+          fi
+          if [[ "$tag" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+          else
+            version="$(python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json"))["version"])')"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Run macOS native tests
+        if: matrix.run_tests
+        working-directory: apps/macos
+        run: swift test
+
+      - name: Build native binary and package DMG
+        working-directory: apps/macos
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          SWIFT_ARCH: ${{ matrix.swift_arch }}
+          ARCH_LABEL: ${{ matrix.arch_label }}
+        run: |
+          set -euo pipefail
+          swift build -c release --arch "$SWIFT_ARCH"
+          BIN="$(swift build -c release --arch "$SWIFT_ARCH" --show-bin-path)/VitalMac"
+          APP_DIR=".build/Vital Native.app"
+          rm -rf "$APP_DIR" ".build/dmg-stage"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp "$BIN" "$APP_DIR/Contents/MacOS/VitalMac"
+          cp Info.plist "$APP_DIR/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP_DIR/Contents/Info.plist"
+
+          cp "../desktop/src-tauri/icons/icon.png" "$APP_DIR/Contents/Resources/brand-logo.png"
+          cp "../desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+          cp "../desktop/src-tauri/icons/tray.png" "$APP_DIR/Contents/Resources/tray.png"
+
+          codesign --force --sign - --entitlements entitlements.plist --timestamp=none "$APP_DIR"
+          codesign --verify --strict --verbose "$APP_DIR"
+
+          DMG_NAME="Vital-Native-${VERSION}-macos-${ARCH_LABEL}.dmg"
+          mkdir -p ".build/dmg-stage"
+          cp -R "$APP_DIR" ".build/dmg-stage/"
+          ln -s /Applications ".build/dmg-stage/Applications"
+          hdiutil create -volname "Vital Native ${VERSION}" \
+            -srcfolder ".build/dmg-stage" \
+            -ov -format UDZO \
+            ".build/${DMG_NAME}"
+          echo "DMG_PATH=.build/${DMG_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vital-macos-native-${{ matrix.arch_label }}-dmg
+          path: apps/macos/${{ env.DMG_PATH }}
+
+      - name: Upload DMG to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "apps/macos/${{ env.DMG_PATH }}" --clobber

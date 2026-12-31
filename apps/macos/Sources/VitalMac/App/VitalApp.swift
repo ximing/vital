@@ -1,0 +1,531 @@
+import AppKit
+import Carbon
+import Network
+import SwiftUI
+
+/// System-wide global hotkey registrar using Carbon HIToolbox (`⌃⌥⌘V` for Quick Create).
+@MainActor
+final class GlobalHotKeyManager {
+    private static let signature: OSType = 0x5649544C // 'VITL'
+    private var hotKeyRef: EventHotKeyRef?
+    private var handlerRef: EventHandlerRef?
+    private var onTrigger: (() -> Void)?
+
+    func registerQuickCapture(handler: @escaping () -> Void) {
+        unregister()
+        self.onTrigger = handler
+
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let userData = Unmanaged.passUnretained(self).toOpaque()
+        let installStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData -> OSStatus in
+                guard let userData, let event else { return OSStatus(eventNotHandledErr) }
+                var hotKeyID = EventHotKeyID()
+                let err = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard err == noErr, hotKeyID.signature == GlobalHotKeyManager.signature, hotKeyID.id == 1 else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                let manager = Unmanaged<GlobalHotKeyManager>.fromOpaque(userData).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    manager.onTrigger?()
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            userData,
+            &handlerRef
+        )
+        guard installStatus == noErr else { return }
+
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: 1)
+        let modifiers = UInt32(controlKey | optionKey | cmdKey)
+        RegisterEventHotKey(UInt32(kVK_ANSI_V), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+    }
+
+    func unregister() {
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+            self.hotKeyRef = nil
+        }
+        if let handlerRef {
+            RemoveEventHandler(handlerRef)
+            self.handlerRef = nil
+        }
+        onTrigger = nil
+    }
+}
+
+@main
+@MainActor
+final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    let store = VitalStore()
+    private var mainWindow: NSWindow?
+    private var settingsWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+    private lazy var widgetController = DesktopWidgetController(store: store)
+    private lazy var stickyAlertController = StickyAlertController { [weak self] url in
+        self?.store.openFromNotificationURL(url)
+    }
+    private let globalHotKey = GlobalHotKeyManager()
+    private let pathMonitor = NWPathMonitor()
+    private var tickTimer: Timer?
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = VitalAppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let appleEvent = NSAppleEventManager.shared().currentAppleEvent
+        let launchedAtLogin = appleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
+            == keyAELaunchedAsLogInItem
+        let backgroundFlag = CommandLine.arguments.contains("--background")
+
+        NSApp.setActivationPolicy(.regular)
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+        applyAppearance(store.appearance)
+        installMainMenu()
+
+        store.onAppearanceChanged = { [weak self] mode in
+            self?.applyAppearance(mode)
+        }
+        store.onWidgetVisibilityChanged = { [weak self] visible in
+            self?.widgetController.setVisible(visible)
+        }
+        store.onMenuBarVisibilityChanged = { [weak self] visible in
+            self?.updateMenuBarItem(visible: visible)
+        }
+        store.onOpenMainWindow = { [weak self] section in
+            self?.presentMainWindow(section: section)
+        }
+        store.onOpenSettings = { [weak self] in
+            self?.openSettingsWindow()
+        }
+        store.onShowStickyAlert = { [weak self] item in
+            self?.stickyAlertController.enqueue(item)
+        }
+        store.onBadgeChanged = { [weak self] count in
+            self?.updateBadges(count: count)
+        }
+
+        store.restoreSessionOnLaunch()
+        widgetController.setVisible(store.showDesktopWidget)
+        updateMenuBarItem(visible: store.showMenuBarIcon)
+
+        globalHotKey.registerQuickCapture { [weak self] in
+            self?.triggerGlobalQuickCreate()
+        }
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        wsCenter.addObserver(self, selector: #selector(handleWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        wsCenter.addObserver(self, selector: #selector(handleDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScreenChange),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let isOnline = (path.status == .satisfied)
+            Task { @MainActor in
+                guard let self, self.store.online != isOnline else { return }
+                self.store.online = isOnline
+                if isOnline {
+                    self.store.handleWakeOrReconnect()
+                }
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "plus.aimo.vital.mac.network"))
+
+        tickTimer = Timer.scheduledTimer(
+            timeInterval: 20,
+            target: self,
+            selector: #selector(handleTick),
+            userInfo: nil,
+            repeats: true
+        )
+        tickTimer?.tolerance = 4
+
+        let quietStart = (launchedAtLogin || backgroundFlag) && (store.showDesktopWidget || store.showMenuBarIcon) && store.isAuthenticated
+        if !quietStart {
+            presentMainWindow(section: .today)
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        presentMainWindow(section: store.activeSection)
+        return false
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if VitalProtocol.extractOidcCode(from: url) != nil {
+                presentMainWindow(section: .today)
+                store.handleIncomingOidcURL(url)
+                return
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        globalHotKey.unregister()
+        pathMonitor.cancel()
+        tickTimer?.invalidate()
+        store.syncSocket.stop()
+    }
+
+    // MARK: - Badges & Menu Bar Status Item
+
+    private func updateBadges(count: Int) {
+        NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+        if let button = statusItem?.button {
+            button.title = count > 0 ? " \(count)" : ""
+        }
+    }
+
+    private func updateMenuBarItem(visible: Bool) {
+        if visible {
+            guard statusItem == nil else { return }
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            if let button = item.button {
+                if let path = Bundle.main.path(forResource: "tray", ofType: "png"),
+                   let img = NSImage(contentsOfFile: path) {
+                    img.isTemplate = true
+                    img.size = NSSize(width: 16, height: 16)
+                    button.image = img
+                } else {
+                    let img = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: "Vital")
+                    img?.isTemplate = true
+                    button.image = img
+                }
+                button.toolTip = "Vital Native（全局快建 ⌃⌥⌘V）"
+            }
+            let menu = NSMenu()
+            menu.delegate = self
+            item.menu = menu
+            statusItem = item
+            updateBadges(count: store.widget.todayRemainingCount)
+        } else if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if store.isAuthenticated {
+            let newTask = NSMenuItem(title: "新建任务 (⌃⌥⌘V)", action: #selector(menuNewTask), keyEquivalent: "")
+            newTask.target = self
+            menu.addItem(newTask)
+
+            let newInbox = NSMenuItem(title: "快速收集", action: #selector(menuNewInbox), keyEquivalent: "")
+            newInbox.target = self
+            menu.addItem(newInbox)
+
+            menu.addItem(.separator())
+
+            let todayTasks = store.widget.todayTasks
+            if !todayTasks.isEmpty {
+                let header = NSMenuItem(title: "今日待办（点击快速完成）", action: nil, keyEquivalent: "")
+                header.isEnabled = false
+                menu.addItem(header)
+                for task in todayTasks.prefix(6) {
+                    let item = NSMenuItem(title: "○ \(task.title)", action: #selector(menuToggleQuickTask(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = task.id
+                    menu.addItem(item)
+                }
+                menu.addItem(.separator())
+            }
+
+            let openMain = NSMenuItem(title: "打开 Vital 主窗口", action: #selector(menuShowMain), keyEquivalent: "")
+            openMain.target = self
+            menu.addItem(openMain)
+        } else {
+            let loginItem = NSMenuItem(title: "打开 Vital 登录", action: #selector(menuShowMain), keyEquivalent: "")
+            loginItem.target = self
+            menu.addItem(loginItem)
+        }
+
+        menu.addItem(.separator())
+
+        let widgetItem = NSMenuItem(
+            title: store.showDesktopWidget ? "隐藏桌面小组件" : "显示桌面小组件",
+            action: #selector(menuToggleWidget),
+            keyEquivalent: ""
+        )
+        widgetItem.target = self
+        menu.addItem(widgetItem)
+
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(menuOpenSettings), keyEquivalent: "")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "退出 Vital Native", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        menu.addItem(quitItem)
+    }
+
+    @objc private func menuToggleQuickTask(_ sender: NSMenuItem) {
+        guard let taskId = sender.representedObject as? String,
+              let task = store.widget.todayTasks.first(where: { $0.id == taskId }) else { return }
+        Task { await store.toggleTaskCompletion(task) }
+    }
+
+    private func triggerGlobalQuickCreate() {
+        if store.isAuthenticated {
+            if store.showDesktopWidget {
+                widgetController.focusQuickCompose()
+            } else {
+                presentMainWindow(section: store.activeSection)
+                store.showQuickCreateTask = true
+            }
+        } else {
+            presentMainWindow(section: .today)
+        }
+    }
+
+    // MARK: - macOS System Right-Click Service ("发送到 Vital")
+
+    @objc func sendSelectionToVital(
+        _ pboard: NSPasteboard,
+        userData: String,
+        error: AutoreleasingUnsafeMutablePointer<NSString>
+    ) {
+        let text = pboard.string(forType: .string)
+        let urls = (pboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL])?.filter(\.isFileURL) ?? []
+        presentMainWindow(section: .inbox)
+        if store.isAuthenticated {
+            store.handleSystemServiceCapture(text: text, fileURLs: urls)
+        }
+    }
+
+    // MARK: - Window Lifecycle (Low-Memory Release on Close)
+
+    func presentMainWindow(section: AppSection) {
+        store.activeSection = section
+        if mainWindow == nil {
+            let hosting = NSHostingController(rootView: RootView(store: store))
+            let window = NSWindow(contentViewController: hosting)
+            window.title = "Vital Native"
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            window.isReleasedWhenClosed = false
+            window.isRestorable = false
+            window.contentMinSize = NSSize(width: 940, height: 620)
+            window.setContentSize(NSSize(width: 1260, height: 800))
+            window.center()
+            window.setFrameAutosaveName("VitalNativeMainWindow")
+            window.delegate = self
+            mainWindow = window
+            store.oidcAuthenticator.anchorWindow = window
+        }
+        let wasVisible = store.windowVisible
+        store.windowVisible = true
+        if !wasVisible {
+            store.refreshIfStaleOnWindowReopen()
+        }
+        NSApp.unhide(nil)
+        mainWindow?.deminiaturize(nil)
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === mainWindow && store.hasUnsavedWork {
+            sender.orderOut(nil)
+            store.windowVisible = false
+            return false
+        }
+        return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSWindow else { return }
+        if closed === mainWindow {
+            store.windowVisible = false
+            store.oidcAuthenticator.anchorWindow = nil
+            mainWindow = nil
+            store.trimMemoryForClosedMainWindow()
+        } else if closed === settingsWindow {
+            settingsWindow = nil
+        }
+    }
+
+    func openSettingsWindow() {
+        if settingsWindow == nil {
+            let host = NSHostingController(rootView: SettingsView(store: store))
+            let window = NSWindow(contentViewController: host)
+            window.title = "Vital Native 设置"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            window.delegate = self
+            settingsWindow = window
+        }
+        settingsWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func applyAppearance(_ mode: AppearanceMode) {
+        NSApp.appearance = mode.nsAppearance
+    }
+
+    // MARK: - System Event Handlers
+
+    @objc private func handleTick() { store.tick() }
+    @objc private func handleWillSleep() { store.asleep = true }
+    @objc private func handleDidWake() {
+        store.asleep = false
+        widgetController.reposition()
+        store.handleWakeOrReconnect()
+    }
+    @objc private func handleScreenChange() { widgetController.reposition() }
+
+    // MARK: - Main Menu Actions
+
+    @objc private func menuNewTask() {
+        presentMainWindow(section: store.activeSection)
+        if store.isAuthenticated { store.showQuickCreateTask = true }
+    }
+    @objc private func menuNewInbox() {
+        presentMainWindow(section: store.activeSection)
+        if store.isAuthenticated { store.showQuickCreateInbox = true }
+    }
+    @objc private func menuPalette() {
+        presentMainWindow(section: store.activeSection)
+        if store.isAuthenticated { store.showCommandPalette = true }
+    }
+    @objc private func menuUndo() {
+        if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.undoManager?.canUndo == true {
+            tv.undoManager?.undo()
+            return
+        }
+        Task { _ = await store.undoLastCompletion() }
+    }
+    @objc private func menuRefresh() {
+        guard store.isAuthenticated else { return }
+        Task { await store.refreshActiveSection() }
+    }
+    @objc private func menuShowMain() { presentMainWindow(section: store.activeSection) }
+    @objc private func menuGoToday() { navigate(.today) }
+    @objc private func menuGoTodos() { navigate(.todos) }
+    @objc private func menuGoSchedule() { navigate(.schedule) }
+    @objc private func menuGoInbox() { navigate(.inbox) }
+    @objc private func menuGoHabits() { navigate(.habits) }
+    @objc private func menuGoReports() { navigate(.reports) }
+    @objc private func menuToggleWidget() { store.showDesktopWidget.toggle() }
+    @objc private func menuOpenSettings() { openSettingsWindow() }
+    @objc private func menuOpenGitHub() {
+        if let url = URL(string: "https://github.com/\(VitalProtocol.githubRepo)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func navigate(_ section: AppSection) {
+        presentMainWindow(section: section)
+        if store.isAuthenticated {
+            Task { await store.refreshActiveSection() }
+        }
+    }
+
+    private func installMainMenu() {
+        let bar = NSMenu()
+        func addSubmenu(_ title: String, _ build: (NSMenu) -> Void) {
+            let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: title)
+            build(submenu)
+            root.submenu = submenu
+            bar.addItem(root)
+        }
+
+        addSubmenu("Vital Native") { m in
+            m.addItem(withTitle: "关于 Vital Native", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+            m.addItem(.separator())
+            m.addItem(withTitle: "设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+            m.addItem(.separator())
+            m.addItem(withTitle: "隐藏 Vital Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+            let hideOthers = m.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+            hideOthers.keyEquivalentModifierMask = [.command, .option]
+            m.addItem(withTitle: "显示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+            m.addItem(.separator())
+            m.addItem(withTitle: "退出 Vital Native", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        }
+
+        addSubmenu("文件") { m in
+            m.addItem(withTitle: "新建任务", action: #selector(menuNewTask), keyEquivalent: "n")
+            let inbox = m.addItem(withTitle: "快速收集", action: #selector(menuNewInbox), keyEquivalent: "n")
+            inbox.keyEquivalentModifierMask = [.command, .shift]
+            m.addItem(.separator())
+            m.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        }
+
+        addSubmenu("编辑") { m in
+            m.addItem(withTitle: "撤销", action: #selector(menuUndo), keyEquivalent: "z")
+            let redo = m.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+            redo.keyEquivalentModifierMask = [.command, .shift]
+            m.addItem(.separator())
+            m.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+            m.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            m.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            m.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+            m.addItem(.separator())
+            m.addItem(withTitle: "命令面板与搜索", action: #selector(menuPalette), keyEquivalent: "k")
+            m.addItem(withTitle: "全局搜索", action: #selector(menuPalette), keyEquivalent: "f")
+        }
+
+        addSubmenu("显示") { m in
+            m.addItem(withTitle: "今天", action: #selector(menuGoToday), keyEquivalent: "1")
+            m.addItem(withTitle: "待办", action: #selector(menuGoTodos), keyEquivalent: "2")
+            m.addItem(withTitle: "日程", action: #selector(menuGoSchedule), keyEquivalent: "3")
+            m.addItem(withTitle: "收集", action: #selector(menuGoInbox), keyEquivalent: "4")
+            m.addItem(withTitle: "习惯", action: #selector(menuGoHabits), keyEquivalent: "5")
+            m.addItem(withTitle: "回顾", action: #selector(menuGoReports), keyEquivalent: "6")
+            m.addItem(.separator())
+            m.addItem(withTitle: "刷新", action: #selector(menuRefresh), keyEquivalent: "r")
+        }
+
+        addSubmenu("窗口") { m in
+            m.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+            m.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+            m.addItem(.separator())
+            m.addItem(withTitle: "打开主窗口", action: #selector(menuShowMain), keyEquivalent: "0")
+            let widget = m.addItem(withTitle: "显示或隐藏桌面小组件", action: #selector(menuToggleWidget), keyEquivalent: "w")
+            widget.keyEquivalentModifierMask = [.command, .option]
+        }
+
+        addSubmenu("帮助") { m in
+            m.addItem(withTitle: "访问 GitHub", action: #selector(menuOpenGitHub), keyEquivalent: "")
+        }
+
+        NSApp.mainMenu = bar
+    }
+}

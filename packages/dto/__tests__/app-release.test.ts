@@ -106,6 +106,8 @@ describe('desktop release assets', () => {
   it('classifies Tauri installer names and skips updater tarballs', () => {
     expect(classifyDesktopAsset('Vital_0.3.1_aarch64.dmg')).toBe('macos-arm');
     expect(classifyDesktopAsset('Vital_0.3.1_x64.dmg')).toBe('macos-intel');
+    expect(classifyDesktopAsset('Vital-Native-0.3.1-macos-aarch64.dmg')).toBe('macos-native-arm');
+    expect(classifyDesktopAsset('Vital-Native-0.3.1-macos-x86_64.dmg')).toBe('macos-native-intel');
     expect(classifyDesktopAsset('Vital_0.3.1_x64-setup.exe')).toBe('windows-exe');
     expect(classifyDesktopAsset('Vital_0.3.1_x64_en-US.msi')).toBe('windows-msi');
     expect(classifyDesktopAsset('Vital_0.3.1_amd64.deb')).toBe('linux-deb');
@@ -135,6 +137,11 @@ describe('desktop release assets', () => {
           size: 20,
         },
         {
+          name: 'Vital-Native-0.3.1-macos-aarch64.dmg',
+          browser_download_url: 'https://github.com/ximing/vital/releases/download/v0.3.1/Vital-Native-0.3.1-macos-aarch64.dmg',
+          size: 25,
+        },
+        {
           name: 'Vital_0.3.1_x64-setup.exe',
           browser_download_url: 'https://github.com/ximing/vital/releases/download/v0.3.1/Vital_0.3.1_x64-setup.exe',
           size: 30,
@@ -148,7 +155,7 @@ describe('desktop release assets', () => {
     });
     expect(catalog?.versionName).toBe('0.3.1');
     expect(catalog?.android?.apkUrl).toContain('app-release.apk');
-    expect(catalog?.desktop.map((item) => item.id)).toEqual(['macos-arm', 'windows-exe']);
+    expect(catalog?.desktop.map((item) => item.id)).toEqual(['macos-arm', 'macos-native-arm', 'windows-exe']);
     expect(catalog?.htmlUrl).toContain('/tag/v0.3.1');
   });
 });

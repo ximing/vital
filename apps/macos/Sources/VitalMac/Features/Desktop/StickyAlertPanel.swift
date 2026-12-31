@@ -1,0 +1,170 @@
+import AppKit
+import SwiftUI
+
+private final class VitalFloatingAlertPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+@MainActor
+final class StickyAlertState: ObservableObject {
+    @Published var items: [StickyAlertItem] = []
+
+    func push(_ item: StickyAlertItem) {
+        if items.contains(where: { $0.id == item.id }) { return }
+        items.insert(item, at: 0)
+    }
+
+    func dismiss(id: String) {
+        items.removeAll { $0.id == id }
+    }
+
+    func clearAll() {
+        items.removeAll()
+    }
+}
+
+/// Native AppKit `NSPanel` floating sticky alert matching Tauri's `notify-alert` (360×162, top-right, all spaces).
+@MainActor
+final class StickyAlertController: NSObject {
+    static let panelSize = CGSize(width: 368, height: 168)
+    let state = StickyAlertState()
+    private var panel: VitalFloatingAlertPanel?
+    private let onOpenURL: (String) -> Void
+
+    init(onOpenURL: @escaping (String) -> Void) {
+        self.onOpenURL = onOpenURL
+        super.init()
+    }
+
+    func enqueue(_ item: StickyAlertItem) {
+        state.push(item)
+        presentPanel()
+        NSApp.requestUserAttention(.criticalRequest)
+    }
+
+    func closeIfEmpty() {
+        if state.items.isEmpty {
+            panel?.orderOut(nil)
+            panel = nil
+        }
+    }
+
+    private func presentPanel() {
+        if panel == nil {
+            let p = VitalFloatingAlertPanel(
+                contentRect: CGRect(origin: .zero, size: Self.panelSize),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.isReleasedWhenClosed = false
+            p.level = .floating
+            p.hasShadow = true
+            p.hidesOnDeactivate = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            p.isMovableByWindowBackground = true
+
+            let hosting = NSHostingView(rootView: StickyAlertBodyView(
+                state: state,
+                onOpen: { [weak self] item in
+                    self?.state.dismiss(id: item.id)
+                    self?.closeIfEmpty()
+                    self?.onOpenURL(item.url)
+                },
+                onDismiss: { [weak self] id in
+                    self?.state.dismiss(id: id)
+                    self?.closeIfEmpty()
+                },
+                onDismissAll: { [weak self] in
+                    self?.state.clearAll()
+                    self?.closeIfEmpty()
+                }
+            ))
+            hosting.frame = CGRect(origin: .zero, size: Self.panelSize)
+            p.contentView = hosting
+            panel = p
+        }
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let area = screen.visibleFrame
+            let x = max(area.minX + 16, area.maxX - Self.panelSize.width - 16)
+            let y = max(area.minY + 16, area.maxY - Self.panelSize.height - 16)
+            panel?.setFrame(CGRect(origin: CGPoint(x: x, y: y), size: Self.panelSize), display: true)
+        }
+        panel?.orderFrontRegardless()
+    }
+}
+
+struct StickyAlertBodyView: View {
+    @ObservedObject var state: StickyAlertState
+    let onOpen: (StickyAlertItem) -> Void
+    let onDismiss: (String) -> Void
+    let onDismissAll: () -> Void
+
+    var body: some View {
+        if let current = state.items.first {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    VitalBrandMark(size: 18, cornerRadius: 4)
+                    Text("Vital 提醒")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    if state.items.count > 1 {
+                        Text("+\(state.items.count - 1) 条")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.warning)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Theme.warningSoft, in: Capsule())
+                    }
+                    Spacer()
+                    Button {
+                        onDismiss(current.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text(current.title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(2)
+
+                if !current.body.isEmpty {
+                    Text(current.body)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 8) {
+                    if state.items.count > 1 {
+                        Button("全部忽略") { onDismissAll() }
+                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    }
+                    Spacer()
+                    Button("稍后处理") { onDismiss(current.id) }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    Button("前往查看") { onOpen(current) }
+                        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                }
+            }
+            .padding(14)
+            .frame(width: StickyAlertController.panelSize.width, height: StickyAlertController.panelSize.height)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Theme.accent.opacity(0.45), lineWidth: 1.5)
+            )
+            .shadow(color: .black.opacity(0.2), radius: 18, y: 8)
+        }
+    }
+}

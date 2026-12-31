@@ -8,7 +8,7 @@ import { requireAuth } from '../plugins/auth.js';
 import {
   beginOidc,
   clearOidcCookie,
-  completeOidc,
+  completeOidcResult,
   oidcAccount,
   oidcFailureLocation,
   oidcStatus,
@@ -42,7 +42,11 @@ export function registerOidcRoutes(app: FastifyInstance): void {
 
   app.get('/api/auth/oidc/callback', async (req, reply) => {
     try {
-      const location = await completeOidc(req, reply);
+      const { location, directMobile } = await completeOidcResult(req, reply);
+      if (directMobile) {
+        reply.header('Cache-Control', 'no-store');
+        return await reply.redirect(location);
+      }
       const page = mobilePage(location);
       if (page) return await reply.headers(page.headers).type('text/html; charset=utf-8').send(page.html);
       return await reply.redirect(location);

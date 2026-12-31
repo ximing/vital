@@ -10,10 +10,18 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 type Grant = { userId: string; expires: number; code: string; attempts: number };
 const grants = new Map<string, Grant>();
 
+export type MobileClient = 'harmony' | 'macos';
+
+export function mobileClientOf(query: unknown): MobileClient | undefined {
+  const q = query as { client?: unknown } | null | undefined;
+  if (q?.client === 'harmony' || q?.client === 'macos') return q.client;
+  return undefined;
+}
+
 export function mobileChallenge(query: unknown): string | undefined {
   const q = query as { client?: unknown; challenge?: unknown } | null | undefined;
-  if (q?.client !== 'harmony') return undefined;
-  if (typeof q.challenge !== 'string' || !challengePattern.test(q.challenge)) {
+  if (!mobileClientOf(q)) return undefined;
+  if (typeof q?.challenge !== 'string' || !challengePattern.test(q.challenge)) {
     throw new Error('INVALID_MOBILE_CHALLENGE');
   }
   return q.challenge;

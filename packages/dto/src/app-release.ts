@@ -110,6 +110,8 @@ export function androidReleaseFromGitHubRelease(input: unknown): AndroidRelease 
 export const desktopAssetIdSchema = z.enum([
   'macos-arm',
   'macos-intel',
+  'macos-native-arm',
+  'macos-native-intel',
   'windows-exe',
   'windows-msi',
   'linux-deb',
@@ -160,8 +162,11 @@ export function classifyDesktopAsset(name: string): DesktopAssetId | null {
   const n = name.toLowerCase();
   if (n.endsWith('.tar.gz') || n.endsWith('.tgz')) return null;
   if (n.endsWith('.dmg')) {
-    if (n.includes('aarch64') || n.includes('arm64')) return 'macos-arm';
-    return 'macos-intel';
+    const isNative = n.includes('native');
+    if (n.includes('aarch64') || n.includes('arm64')) {
+      return isNative ? 'macos-native-arm' : 'macos-arm';
+    }
+    return isNative ? 'macos-native-intel' : 'macos-intel';
   }
   if (n.endsWith('.msi')) return 'windows-msi';
   if (n.endsWith('.exe')) return 'windows-exe';

@@ -1,0 +1,334 @@
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import SwiftUI
+
+struct AuthView: View {
+    @ObservedObject var store: VitalStore
+
+    enum LoginTab: String, CaseIterable, Identifiable {
+        case oidc = "统一登录"
+        case password = "邮箱登录"
+        case qr = "扫码登录"
+        var id: String { rawValue }
+    }
+
+    @State private var tab: LoginTab = .oidc
+    @State private var email: String = ""
+    @State private var password: String = ""
+    @State private var manualCode: String = ""
+    @State private var showManualCode: Bool = false
+    @State private var showServerConfig: Bool = false
+
+    @State private var qrTicket: QrLoginTicket?
+    @State private var qrStatusText: String = "正在生成二维码…"
+    @State private var qrPollTask: Task<Void, Never>?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            // Left brand panel
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    VitalBrandMark(size: 38, cornerRadius: 10)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Vital")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(Theme.ink)
+                        Text("macOS 原生版")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+
+                Text("把待办、日程、收集与复盘\n装进轻巧常驻的原生工作台。")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .lineSpacing(5)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    featureRow("bolt.fill", "纯 SwiftUI + AppKit，零 WebView 低占用后台常驻")
+                    featureRow("calendar", "原生 EventKit 读取系统日历，跨午夜镜像保护")
+                    featureRow("bell.badge", "WebSocket 实时同步，系统通知与置顶强提醒")
+                    featureRow("lock.shield", "凭据仅存系统钥匙串，多账号本地草稿严格隔离")
+                }
+                .padding(.top, 8)
+
+                Spacer()
+
+                Button {
+                    showServerConfig.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "server.rack")
+                        Text("服务端：\(store.serverOriginInput)")
+                            .lineLimit(1)
+                        Image(systemName: showServerConfig ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.plain)
+
+                if showServerConfig {
+                    TextField("https://vital.aimo.plus", text: $store.serverOriginInput)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                }
+            }
+            .padding(36)
+            .frame(maxWidth: 360, maxHeight: .infinity, alignment: .leading)
+            .background(Theme.surfaceMuted.opacity(0.55))
+
+            Divider().overlay(Theme.hairline)
+
+            // Right sign-in form
+            VStack(alignment: .leading, spacing: 20) {
+                Spacer()
+
+                Picker("登录方式", selection: $tab) {
+                    ForEach(LoginTab.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: tab) { _, next in
+                    store.authError = nil
+                    if next == .qr {
+                        startQrFlow()
+                    } else {
+                        stopQrFlow()
+                    }
+                }
+
+                switch tab {
+                case .oidc:
+                    oidcSection
+                case .password:
+                    passwordSection
+                case .qr:
+                    qrSection
+                }
+
+                if let err = store.authError, !err.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(Theme.danger)
+                        Text(err)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.danger)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.dangerSoft, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                Spacer()
+            }
+            .padding(40)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.surface)
+        }
+        .background(Theme.canvas)
+        .onDisappear { stopQrFlow() }
+    }
+
+    private func featureRow(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 18)
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private var oidcSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("统一账号登录")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Theme.ink)
+            Text("通过系统安全认证窗口完成 Aimo 统一账号登录（PKCE + vital:// 回调）。")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+                .lineSpacing(3)
+
+            Button {
+                Task { await store.signInWithOIDC() }
+            } label: {
+                HStack(spacing: 8) {
+                    if store.authLoading {
+                        ProgressView().controlSize(.small).tint(Theme.onAccent)
+                    } else {
+                        Image(systemName: "person.badge.key.fill")
+                    }
+                    Text("使用统一账号登录")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(VitalPrimaryButtonStyle())
+            .disabled(store.authLoading)
+
+            Button {
+                showManualCode.toggle()
+            } label: {
+                Text(showManualCode ? "收起手动登录码" : "浏览器未自动返回？输入 8 位登录码")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.muted)
+            }
+            .buttonStyle(.plain)
+
+            if showManualCode {
+                HStack(spacing: 8) {
+                    TextField("输入 8 位数字登录码", text: $manualCode)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13, design: .monospaced))
+                    Button("验证登录") {
+                        Task { await store.redeemManualOIDCCode(manualCode) }
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .disabled(store.authLoading || manualCode.trimmingCharacters(in: .whitespaces).count != 8)
+                }
+            }
+        }
+    }
+
+    private var passwordSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("邮箱密码登录")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Theme.ink)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("邮箱")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                TextField("name@example.com", text: $email)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("密码")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                SecureField("请输入密码", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        Task { await store.signInWithPassword(email: email, password: password) }
+                    }
+            }
+
+            Button {
+                Task { await store.signInWithPassword(email: email, password: password) }
+            } label: {
+                HStack {
+                    if store.authLoading {
+                        ProgressView().controlSize(.small).tint(Theme.onAccent)
+                    }
+                    Text("登录")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(VitalPrimaryButtonStyle())
+            .disabled(store.authLoading || email.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+        }
+    }
+
+    private var qrSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("手机扫码登录")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Theme.ink)
+            Text("打开已登录 Vital 的手机客户端（鸿蒙或安卓），扫描下方二维码确认登录。")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+
+            HStack(spacing: 20) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white)
+                        .frame(width: 176, height: 176)
+                    if let ticket = qrTicket, let qrImg = generateQRImage(from: ticket.qrPayload) {
+                        Image(nsImage: qrImg)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 152, height: 152)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                )
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(qrStatusText)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                    Button("刷新二维码") {
+                        startQrFlow()
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                }
+            }
+        }
+    }
+
+    private func startQrFlow() {
+        stopQrFlow()
+        qrTicket = nil
+        qrStatusText = "正在生成二维码…"
+        qrPollTask = Task {
+            do {
+                let ticket = try await store.createQrLoginTicket()
+                qrTicket = ticket
+                qrStatusText = "等待手机扫码…"
+                while !Task.isCancelled && !store.isAuthenticated {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    let status = try await store.pollQrLoginTicket(ticket)
+                    switch status {
+                    case "pending":
+                        qrStatusText = "等待手机扫码…"
+                    case "scanned":
+                        qrStatusText = "已扫码，请在手机上确认"
+                    case "confirmed":
+                        qrStatusText = "登录成功！"
+                        return
+                    case "expired":
+                        qrStatusText = "二维码已过期，请点击刷新"
+                        return
+                    case "cancelled":
+                        qrStatusText = "已在手机端取消"
+                        return
+                    default:
+                        break
+                    }
+                }
+            } catch {
+                if !Task.isCancelled {
+                    qrStatusText = "获取二维码失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func stopQrFlow() {
+        qrPollTask?.cancel()
+        qrPollTask = nil
+    }
+
+    private func generateQRImage(from string: String) -> NSImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(string.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: 152, height: 152))
+    }
+}

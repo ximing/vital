@@ -1,0 +1,151 @@
+import AppKit
+import SwiftUI
+
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+/// Mineral Garden semantic palette matching Vital Web & HarmonyOS (`apps/harmony/DESIGN.md`).
+enum Theme {
+    private static func dynamic(light: UInt32, dark: UInt32, alphaLight: CGFloat = 1, alphaDark: CGFloat = 1) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            let alpha = isDark ? alphaDark : alphaLight
+            return NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255.0,
+                green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(hex & 0xFF) / 255.0,
+                alpha: alpha
+            )
+        })
+    }
+
+    static let canvas = dynamic(light: 0xF3F5F2, dark: 0x0F1210)
+    static let surface = dynamic(light: 0xFFFFFF, dark: 0x161B18)
+    static let surfaceMuted = dynamic(light: 0xE9EEE9, dark: 0x1E2521)
+    static let ink = dynamic(light: 0x1B211D, dark: 0xECEFEB)
+    static let muted = dynamic(light: 0x4F5A52, dark: 0xABB5AC)
+    static let tertiary = dynamic(light: 0x7A877D, dark: 0x768279)
+    static let accent = dynamic(light: 0x186E47, dark: 0x5FD3A1)
+    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0B1D15)
+    static let selected = dynamic(light: 0xEAF4EE, dark: 0x1C3529)
+    static let hairline = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.08, alphaDark: 0.10)
+    static let danger = dynamic(light: 0xB93834, dark: 0xF5918A)
+    static let dangerSoft = dynamic(light: 0xB93834, dark: 0xF5918A, alphaLight: 0.12, alphaDark: 0.16)
+    static let warning = dynamic(light: 0xB4690E, dark: 0xF2B968)
+    static let warningSoft = dynamic(light: 0xB4690E, dark: 0xF2B968, alphaLight: 0.13, alphaDark: 0.16)
+
+    static func priorityColor(_ priority: Int) -> Color {
+        switch priority {
+        case 3: return danger
+        case 2: return warning
+        case 1: return accent
+        default: return tertiary
+        }
+    }
+
+    static func priorityLabel(_ priority: Int) -> String {
+        switch priority {
+        case 3: return "紧急"
+        case 2: return "高"
+        case 1: return "中"
+        default: return "普通"
+        }
+    }
+}
+
+struct VitalBrandMark: View {
+    var size: CGFloat = 24
+    var cornerRadius: CGFloat = 6
+
+    var body: some View {
+        Group {
+            if let path = Bundle.main.path(forResource: "brand-logo", ofType: "png"),
+               let nsImage = NSImage(contentsOfFile: path) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Theme.accent)
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: size * 0.5, weight: .semibold))
+                        .foregroundStyle(Theme.onAccent)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+struct VitalPrimaryButtonStyle: ButtonStyle {
+    var compact: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, compact ? 11 : 14)
+            .padding(.vertical, compact ? 5.5 : 7.5)
+            .background(
+                Theme.accent.opacity(configuration.isPressed ? 0.82 : 1.0),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
+}
+
+struct VitalSecondaryButtonStyle: ButtonStyle {
+    var compact: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: compact ? 12.5 : 13, weight: .medium))
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, compact ? 10 : 12)
+            .padding(.vertical, compact ? 5 : 6.5)
+            .background(
+                Theme.surfaceMuted.opacity(configuration.isPressed ? 0.7 : 1.0),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
+}
+
+struct VitalDangerButtonStyle: ButtonStyle {
+    var compact: Bool = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: compact ? 12 : 13, weight: .medium))
+            .foregroundStyle(Theme.danger)
+            .padding(.horizontal, compact ? 10 : 12)
+            .padding(.vertical, compact ? 5 : 6.5)
+            .background(
+                Theme.dangerSoft.opacity(configuration.isPressed ? 0.7 : 1.0),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
+}

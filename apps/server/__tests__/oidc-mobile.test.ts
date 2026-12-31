@@ -1,14 +1,26 @@
 import { expect, test } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
-import { mobileChallenge, mobileFailure, mobilePage, mobileReturn, redeemMobile } from '../src/auth/oidc-mobile.js';
+import {
+  mobileChallenge,
+  mobileClientOf,
+  mobileFailure,
+  mobilePage,
+  mobileReturn,
+  redeemMobile,
+} from '../src/auth/oidc-mobile.js';
 
 const verifier = randomBytes(32).toString('hex');
 const challenge = createHash('sha256').update(verifier).digest('hex');
 
-test('only an explicit Harmony request with a valid challenge gets a browser handoff', () => {
+test('only an explicit Harmony or macOS request with a valid challenge gets a browser handoff', () => {
   expect(mobileChallenge({ challenge })).toBeUndefined();
+  expect(mobileClientOf({ client: 'web' })).toBeUndefined();
+  expect(mobileClientOf({ client: 'harmony' })).toBe('harmony');
+  expect(mobileClientOf({ client: 'macos' })).toBe('macos');
   expect(() => mobileChallenge({ client: 'harmony', challenge: 'bad' })).toThrow();
+  expect(() => mobileChallenge({ client: 'macos', challenge: 'bad' })).toThrow();
   expect(mobileChallenge({ client: 'harmony', challenge })).toBe(challenge);
+  expect(mobileChallenge({ client: 'macos', challenge })).toBe(challenge);
   expect(mobilePage('https://site.test')).toBeUndefined();
   expect(mobilePage(mobileFailure)?.html).not.toContain('<script');
   expect(mobilePage('vital://auth/callback?code=<img>')?.html).not.toContain('<img>');

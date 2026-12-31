@@ -1,4 +1,4 @@
-import { mobileChallenge, mobileFailure, mobileReturn } from './oidc-mobile.js';
+import { mobileChallenge, mobileClientOf, mobileFailure, mobileReturn } from './oidc-mobile.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -48,6 +48,7 @@ type Discovery = {
 
 type Tx = {
   mobile?: string;
+  mobileDirect?: boolean;
   state: string;
   nonce: string;
   verifier: string;
@@ -133,6 +134,7 @@ function readTx(req: FastifyRequest): Tx | null {
     if (Date.now() / 1000 - record.iat > COOKIE_TTL_SECONDS) return null;
     const tx: Tx = {
       ...(typeof record.mobile === 'string' && record.mode === 'login' ? { mobile: record.mobile } : {}),
+      ...(record.mobileDirect === true && record.mode === 'login' ? { mobileDirect: true } : {}),
       state: record.state,
       nonce: record.nonce,
       verifier: record.verifier,
@@ -502,8 +504,10 @@ export async function beginOidc(
     return oidcFailureLocation(mode, 'OIDC_UNAVAILABLE');
   }
   const mobile = mode === 'login' ? mobileChallenge(req.query) : undefined;
+  const mobileDirect = mobile !== undefined && mobileClientOf(req.query) === 'macos';
   const tx: Tx = {
     ...(mobile ? { mobile } : {}),
+    ...(mobileDirect ? { mobileDirect: true } : {}),
     state: randomBytes(32).toString('base64url'),
     nonce: randomBytes(32).toString('base64url'),
     verifier: randomBytes(32).toString('base64url'),
@@ -520,16 +524,28 @@ export async function beginOidc(
   return authorizeUrl(doc, cfg, tx);
 }
 
-export async function completeOidc(req: FastifyRequest, reply: FastifyReply): Promise<string> {
+export type CompleteOidcResult = {
+  location: string;
+  directMobile: boolean;
+};
+
+export async function completeOidcResult(
+  req: FastifyRequest,
+  reply: FastifyReply,
+): Promise<CompleteOidcResult> {
   clearOidcCookie(reply);
   const cfg = enabledConfig();
   const query = req.query as { code?: string; state?: string; error?: string };
   const tx = readTx(req);
   const mode = tx?.mode ?? 'login';
-  if (!cfg) return web('/login');
-  const fail = (code: OidcErrorCode, extra: Record<string, unknown> = {}) => {
+  const directMobile = Boolean(tx?.mobile && tx.mobileDirect);
+  if (!cfg) return { location: web('/login'), directMobile: false };
+  const fail = (code: OidcErrorCode, extra: Record<string, unknown> = {}): CompleteOidcResult => {
     logOidc({ oidcError: code, issuerHost: cfg.issuerHost, mode, ...extra });
-    return tx?.mobile ? mobileFailure : oidcFailureLocation(mode, code);
+    return {
+      location: tx?.mobile ? mobileFailure : oidcFailureLocation(mode, code),
+      directMobile,
+    };
   };
   if (!tx) return fail('OIDC_STATE');
   if (query.error) return fail('OIDC_DENIED');
@@ -573,15 +589,21 @@ export async function completeOidc(req: FastifyRequest, reply: FastifyReply): Pr
     const linked = await bindIdentity(cfg, sub, current);
     if ('error' in linked) return fail(linked.error);
     logOidc({ oidcError: null, mode, jit: false, issuerHost: cfg.issuerHost });
-    return finish(reply, linked.user.id, tx.returnTo);
+    return { location: await finish(reply, linked.user.id, tx.returnTo), directMobile: false };
   }
   const logged = await loginIdentity(cfg, sub, id.payload);
   if ('error' in logged) {
     return fail(logged.error, logged.error === 'OIDC_EMAIL_CONFLICT' ? { emailConflict: true } : {});
   }
   logOidc({ oidcError: null, mode, jit: logged.jit, issuerHost: cfg.issuerHost });
-  if (tx.mobile) return mobileReturn(tx.mobile, logged.user.id);
-  return finish(reply, logged.user.id, tx.returnTo);
+  if (tx.mobile) {
+    return { location: mobileReturn(tx.mobile, logged.user.id), directMobile };
+  }
+  return { location: await finish(reply, logged.user.id, tx.returnTo), directMobile: false };
+}
+
+export async function completeOidc(req: FastifyRequest, reply: FastifyReply): Promise<string> {
+  return (await completeOidcResult(req, reply)).location;
 }
 
 function realmOf(issuer: string): { origin: string; realm: string } {
