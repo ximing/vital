@@ -98,13 +98,29 @@ struct TodayView: View {
             Spacer()
 
             if let pulse = store.todayDashboard?.pulse {
-                HStack(spacing: 12) {
-                    pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openCount)")
-                    pulseChip(icon: "tray", label: "未读收集", value: "\(pulse.inboxPending)")
-                    pulseChip(icon: "flame", label: "连续复盘", value: "\(pulse.reportStreak) 天")
+                HStack(spacing: 10) {
+                    pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openCount)") {
+                        store.activeSection = .todos
+                        Task { await store.loadTasks(listId: SmartListId.today.rawValue, reset: true) }
+                    }
+                    pulseChip(icon: "tray", label: "未读收集", value: "\(pulse.inboxPending)") {
+                        store.activeSection = .inbox
+                        store.inboxFilter = .unread
+                        Task { await store.loadInbox(reset: true) }
+                    }
+                    pulseChip(icon: "flame", label: "连续复盘", value: "\(pulse.reportStreak) 天") {
+                        store.activeSection = .reports
+                        Task {
+                            if let rid = pulse.todayReportId {
+                                await store.openReport(id: rid)
+                            } else {
+                                await store.refreshReports()
+                            }
+                        }
+                    }
                     if let upcoming = pulse.upcomingDay, let name = upcoming.name ?? upcoming.title {
                         let days = upcoming.daysUntil ?? 0
-                        pulseChip(icon: "calendar.badge.clock", label: name, value: days == 0 ? "今天" : "\(days) 天后")
+                        pulseChip(icon: "calendar.badge.clock", label: name, value: days == 0 ? "今天" : "\(days) 天后", action: nil)
                     }
                 }
             }
@@ -126,8 +142,9 @@ struct TodayView: View {
         }
     }
 
-    private func pulseChip(icon: String, label: String, value: String) -> some View {
-        HStack(spacing: 6) {
+    @ViewBuilder
+    private func pulseChip(icon: String, label: String, value: String, action: (() -> Void)?) -> some View {
+        let content = HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.accent)
@@ -142,6 +159,13 @@ struct TodayView: View {
         .padding(.vertical, 6)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+
+        if let action {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+        } else {
+            content
+        }
     }
 
     private var quickAddBar: some View {
@@ -155,10 +179,7 @@ struct TodayView: View {
                 .foregroundStyle(Theme.ink)
                 .onSubmit { submitQuickAdd() }
 
-            Toggle("AI 解析", isOn: $useAIQuick)
-                .toggleStyle(.checkbox)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.muted)
+            VitalToggleChip(label: "AI 解析", icon: "sparkles", isOn: $useAIQuick)
 
             Button("添加") {
                 submitQuickAdd()
@@ -325,6 +346,28 @@ struct TodayView: View {
             .buttonStyle(.plain)
         }
         .padding(.vertical, 8)
+        .contextMenu {
+            Button(task.status == .done ? "标记为未完成" : "标记为完成") {
+                Task { await store.toggleTaskCompletion(task) }
+            }
+            if task.parentId == nil {
+                Button(task.pinned ? "取消置顶" : "置顶任务") {
+                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned]) }
+                }
+            }
+            Button("推迟到明天") {
+                let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                Task { _ = await store.updateTask(task, fields: ["dueYmd": VitalDate.ymd(tmr), "isAllDay": true]) }
+            }
+            Button("在待办中编辑") {
+                store.activeSection = .todos
+                Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
+            }
+            Divider()
+            Button("删除任务", role: .destructive) {
+                Task { await store.deleteTask(task) }
+            }
+        }
     }
 
     private var habitsStripCard: some View {
@@ -426,9 +469,12 @@ struct TodayView: View {
                     Spacer()
                 }
                 HStack(spacing: 8) {
-                    TextField("心情标签（可选，如专注/疲惫）", text: $energyMood)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5))
+                    VitalTextField(placeholder: "心情标签（可选，如专注/疲惫）", text: $energyMood, fontSize: 12.5) {
+                        let mood = energyMood
+                        energyMood = ""
+                        showEnergyForm = false
+                        Task { await store.logEnergy(level: selectedEnergy, mood: mood, note: nil) }
+                    }
                     Button("保存") {
                         let mood = energyMood
                         energyMood = ""
@@ -446,8 +492,8 @@ struct TodayView: View {
 
     private var todayCalendarCard: some View {
         let todayKey = VitalDate.ymd()
-        let source = store.todayCalendarInstances.isEmpty ? store.calendarInstances : store.todayCalendarInstances
-        let todayEvents = source.filter { inst in
+        // Strictly read the dedicated today snapshot so browsing other weeks in Schedule never leaks future events here.
+        let todayEvents = store.todayCalendarInstances.filter { inst in
             guard let d = VitalDate.parseISO(inst.occurrenceAt) else { return false }
             return VitalDate.ymd(d) == todayKey
         }
@@ -594,14 +640,78 @@ private struct OutcomeDetailSheet: View {
                     Text("关联任务（\(detail.tasks.count)）")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.ink)
-                    ForEach(detail.tasks) { task in
-                        HStack(spacing: 8) {
-                            Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(task.status == .done ? Theme.accent : Theme.muted)
-                            Text(task.title)
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(Theme.ink)
-                            Spacer()
+                    if detail.tasks.isEmpty {
+                        Text("暂无关联任务")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.tertiary)
+                    } else {
+                        ForEach(detail.tasks) { task in
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task {
+                                        await store.toggleTaskCompletion(task)
+                                        await store.openOutcomeDetail(detail.outcome.id)
+                                    }
+                                } label: {
+                                    Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(task.status == .done ? Theme.accent : Theme.priorityColor(task.priority))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    dismiss()
+                                    store.activeSection = .todos
+                                    Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
+                                } label: {
+                                    HStack {
+                                        Text(task.title)
+                                            .font(.system(size: 13.5))
+                                            .strikethrough(task.status == .done)
+                                            .foregroundStyle(task.status == .done ? Theme.muted : Theme.ink)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(Theme.tertiary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    if !detail.habits.isEmpty {
+                        Divider().overlay(Theme.hairline)
+                        Text("关联习惯（\(detail.habits.count)）")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                        ForEach(detail.habits) { habit in
+                            let target = habit.targetCount ?? max(1, habit.todayTotal)
+                            let done = habit.todayDone >= target
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task {
+                                        await store.tickHabit(habit)
+                                        await store.openOutcomeDetail(detail.outcome.id)
+                                    }
+                                } label: {
+                                    Image(systemName: done ? "checkmark.circle.fill" : "plus.circle")
+                                        .foregroundStyle(done ? Theme.accent : Theme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!habit.active || done)
+
+                                Text(habit.name)
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(habit.active ? Theme.ink : Theme.muted)
+                                Spacer()
+                                Text("\(habit.todayDone)/\(target)")
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(done ? Theme.accent : Theme.muted)
+                            }
+                            .padding(.vertical, 2)
                         }
                     }
 
@@ -611,17 +721,33 @@ private struct OutcomeDetailSheet: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Theme.ink)
                         ForEach(detail.materials) { mat in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(mat.title)
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(Theme.ink)
-                                if let ex = mat.excerpt, !ex.isEmpty {
-                                    Text(ex)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.muted)
-                                        .lineLimit(2)
+                            Button {
+                                dismiss()
+                                Task { await store.openInboxItemDeepLink(itemId: mat.id) }
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(mat.title)
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(Theme.ink)
+                                            .lineLimit(1)
+                                        if let ex = mat.excerpt, !ex.isEmpty {
+                                            Text(ex)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(Theme.muted)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(Theme.tertiary)
+                                        .padding(.top, 3)
                                 }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, 2)
                         }
                     }
                 }
@@ -630,6 +756,7 @@ private struct OutcomeDetailSheet: View {
         .padding(20)
         .frame(width: 560, height: 480)
         .background(Theme.surface)
+        .tint(Theme.accent)
     }
 }
 

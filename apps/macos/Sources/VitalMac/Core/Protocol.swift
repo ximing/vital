@@ -230,7 +230,10 @@ enum VitalDate {
         guard let raw, !raw.isEmpty else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        return isoWithFrac.date(from: raw) ?? isoPlain.date(from: raw)
+        if raw.contains(".") {
+            return isoWithFrac.date(from: raw) ?? isoPlain.date(from: raw)
+        }
+        return isoPlain.date(from: raw) ?? isoWithFrac.date(from: raw)
     }
 
     static func formatISO(_ date: Date, timeZone: TimeZone = .current) -> String {

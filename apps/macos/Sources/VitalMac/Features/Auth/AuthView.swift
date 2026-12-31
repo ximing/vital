@@ -26,6 +26,11 @@ struct AuthView: View {
     @State private var qrImage: NSImage?
     @State private var qrStatusText: String = "正在生成二维码…"
     @State private var qrPollTask: Task<Void, Never>?
+    @State private var probeTask: Task<Void, Never>?
+
+    private var availableTabs: [LoginTab] {
+        store.oidcAvailable ? LoginTab.allCases : [.password, .qr]
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -73,9 +78,17 @@ struct AuthView: View {
                 .buttonStyle(.plain)
 
                 if showServerConfig {
-                    TextField("https://vital.aimo.plus", text: $store.serverOriginInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5))
+                    VitalTextField(placeholder: "https://vital.aimo.plus", text: $store.serverOriginInput, fontSize: 12.5, monospaced: true) {
+                        Task { await store.probeOidcAvailability() }
+                    }
+                    .onChange(of: store.serverOriginInput) { _, _ in
+                        probeTask?.cancel()
+                        probeTask = Task {
+                            try? await Task.sleep(nanoseconds: 450_000_000)
+                            guard !Task.isCancelled else { return }
+                            await store.probeOidcAvailability()
+                        }
+                    }
                 }
             }
             .padding(36)
@@ -88,19 +101,26 @@ struct AuthView: View {
             VStack(alignment: .leading, spacing: 20) {
                 Spacer()
 
-                Picker("登录方式", selection: $tab) {
-                    ForEach(LoginTab.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                VitalSegmentedControl(
+                    options: availableTabs.map { VitalSegmentedOption(value: $0, label: $0.rawValue) },
+                    selection: $tab
+                )
                 .onChange(of: tab) { _, next in
                     store.authError = nil
                     if next == .qr {
                         startQrFlow()
                     } else {
                         stopQrFlow()
+                    }
+                }
+                .onChange(of: store.oidcAvailable) { _, available in
+                    if !available && tab == .oidc {
+                        tab = .password
+                    }
+                }
+                .onAppear {
+                    if !store.oidcAvailable && tab == .oidc {
+                        tab = .password
                     }
                 }
 
@@ -133,7 +153,11 @@ struct AuthView: View {
             .background(Theme.surface)
         }
         .background(Theme.canvas)
-        .onDisappear { stopQrFlow() }
+        .tint(Theme.accent)
+        .onDisappear {
+            stopQrFlow()
+            probeTask?.cancel()
+        }
     }
 
     private func featureRow(_ icon: String, _ text: String) -> some View {
@@ -185,9 +209,11 @@ struct AuthView: View {
 
             if showManualCode {
                 HStack(spacing: 8) {
-                    TextField("输入 8 位数字登录码", text: $manualCode)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13, design: .monospaced))
+                    VitalTextField(placeholder: "输入 8 位数字登录码", text: $manualCode, fontSize: 13, monospaced: true) {
+                        if manualCode.trimmingCharacters(in: .whitespaces).count == 8 {
+                            Task { await store.redeemManualOIDCCode(manualCode) }
+                        }
+                    }
                     Button("验证登录") {
                         Task { await store.redeemManualOIDCCode(manualCode) }
                     }
@@ -208,19 +234,16 @@ struct AuthView: View {
                 Text("邮箱")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Theme.muted)
-                TextField("name@example.com", text: $email)
-                    .textFieldStyle(.roundedBorder)
+                VitalTextField(placeholder: "name@example.com", text: $email)
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("密码")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Theme.muted)
-                SecureField("请输入密码", text: $password)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        Task { await store.signInWithPassword(email: email, password: password) }
-                    }
+                VitalSecureField(placeholder: "请输入密码", text: $password) {
+                    Task { await store.signInWithPassword(email: email, password: password) }
+                }
             }
 
             Button {

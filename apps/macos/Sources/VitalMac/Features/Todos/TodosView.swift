@@ -28,7 +28,8 @@ struct TodosView: View {
     }
 
     private func computeGroupedTasks() -> GroupedTasks {
-        var filtered = store.tasks.filter { $0.parentId == nil }
+        let loadedIds = Set(store.tasks.map(\.id))
+        var filtered = store.tasks.filter { $0.parentId == nil || !loadedIds.contains($0.parentId!) }
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !q.isEmpty {
             filtered = filtered.filter {
@@ -36,8 +37,9 @@ struct TodosView: View {
             }
         }
         if sortByPriority {
+            // Vital server priority scale: 0 = 紧急 (highest) ... 3 = 普通 (lowest)
             filtered.sort { lhs, rhs in
-                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
                 return lhs.sortOrder < rhs.sortOrder
             }
         }
@@ -108,9 +110,8 @@ struct TodosView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("新建清单")
                     .font(.system(size: 16, weight: .bold))
-                TextField("输入清单名称", text: $newListName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { commitNewList() }
+                    .foregroundStyle(Theme.ink)
+                VitalTextField(placeholder: "输入清单名称", text: $newListName, onSubmit: commitNewList)
                 HStack {
                     Spacer()
                     Button("取消") { showNewListSheet = false }
@@ -122,28 +123,54 @@ struct TodosView: View {
             }
             .padding(20)
             .frame(width: 320)
+            .background(Theme.surface)
+            .tint(Theme.accent)
         }
         .sheet(item: $renamingList) { list in
             VStack(alignment: .leading, spacing: 14) {
                 Text("重命名清单")
                     .font(.system(size: 16, weight: .bold))
-                TextField("清单名称", text: $renameListText)
-                    .textFieldStyle(.roundedBorder)
+                    .foregroundStyle(Theme.ink)
+                VitalTextField(placeholder: "清单名称", text: $renameListText) {
+                    let name = renameListText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    renamingList = nil
+                    Task { await store.renameList(id: list.id, name: name) }
+                }
                 HStack {
                     Spacer()
                     Button("取消") { renamingList = nil }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     Button("保存") {
-                        let name = renameListText
+                        let name = renameListText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
                         renamingList = nil
                         Task { await store.renameList(id: list.id, name: name) }
                     }
                     .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .disabled(renameListText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(20)
             .frame(width: 320)
+            .background(Theme.surface)
+            .tint(Theme.accent)
         }
+    }
+
+    /// Server forbids PATCH containing both `recurrence` and `recurrenceKind` in the same payload.
+    static func clearDueFields(for task: VitalTask) -> [String: Any] {
+        var fields: [String: Any] = [
+            "dueAt": NSNull(),
+            "reminderMode": "none",
+            "reminderOffsetMinutes": NSNull(),
+        ]
+        if task.recurrenceKind != nil {
+            fields["recurrenceKind"] = NSNull()
+        } else if task.recurrence != nil {
+            fields["recurrence"] = NSNull()
+        }
+        return fields
     }
 
     private func commitNewList() {
@@ -259,7 +286,13 @@ struct TodosView: View {
     }
 
     private var taskListColumn: some View {
-        VStack(spacing: 0) {
+        let groups = computeGroupedTasks()
+        let visibleOrder = groups.visibleIds(
+            isDoneList: store.selectedListId == SmartListId.done.rawValue,
+            showCompleted: showCompletedSection
+        )
+
+        return VStack(spacing: 0) {
             VStack(spacing: 10) {
                 HStack {
                     Text(selectedListTitle)
@@ -324,12 +357,6 @@ struct TodosView: View {
 
             Divider().overlay(Theme.hairline)
 
-            let groups = computeGroupedTasks()
-            let visibleOrder = groups.visibleIds(
-                isDoneList: store.selectedListId == SmartListId.done.rawValue,
-                showCompleted: showCompletedSection
-            )
-
             if store.loadingTasks && store.tasks.isEmpty {
                 Spacer()
                 ProgressView()
@@ -346,77 +373,86 @@ struct TodosView: View {
                 }
                 Spacer()
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        if !groups.doing.isEmpty {
-                            groupSection(title: "进行中", color: Theme.accent, items: groups.doing)
-                        }
-                        if !groups.overdue.isEmpty {
-                            groupSection(title: "已逾期", color: Theme.danger, items: groups.overdue)
-                        }
-                        if !groups.regular.isEmpty {
-                            let title = (groups.doing.isEmpty && groups.overdue.isEmpty) ? nil : "待办"
-                            groupSection(title: title, color: Theme.muted, items: groups.regular)
-                        }
-                        if !groups.closed.isEmpty {
-                            if store.selectedListId == SmartListId.done.rawValue {
-                                groupSection(title: nil, color: Theme.muted, items: groups.closed)
-                            } else {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.15)) {
-                                        showCompletedSection.toggle()
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: showCompletedSection ? "chevron.down" : "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
-                                        Text("已完成 / 已取消（\(groups.closed.count)）")
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                        Spacer()
-                                    }
-                                    .foregroundStyle(Theme.tertiary)
-                                    .padding(.horizontal, 4)
-                                    .padding(.top, 8)
-                                }
-                                .buttonStyle(.plain)
-
-                                if showCompletedSection {
-                                    ForEach(groups.closed) { task in
-                                        taskRow(task)
-                                    }
-                                }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            if !groups.doing.isEmpty {
+                                groupSection(title: "进行中", color: Theme.accent, items: groups.doing)
                             }
-                        }
-
-                        if store.tasksNextCursor != nil {
-                            Color.clear
-                                .frame(height: 1)
-                                .onAppear {
-                                    if !store.loadingTasks {
-                                        Task { await store.loadTasks(listId: store.selectedListId, reset: false) }
-                                    }
-                                }
-                            HStack {
-                                Spacer()
-                                if store.loadingTasks {
-                                    ProgressView().controlSize(.small)
+                            if !groups.overdue.isEmpty {
+                                groupSection(title: "已逾期", color: Theme.danger, items: groups.overdue)
+                            }
+                            if !groups.regular.isEmpty {
+                                let title = (groups.doing.isEmpty && groups.overdue.isEmpty) ? nil : "待办"
+                                groupSection(title: title, color: Theme.muted, items: groups.regular)
+                            }
+                            if !groups.closed.isEmpty {
+                                if store.selectedListId == SmartListId.done.rawValue {
+                                    groupSection(title: nil, color: Theme.muted, items: groups.closed)
                                 } else {
-                                    Button("加载更多") {
-                                        Task { await store.loadTasks(listId: store.selectedListId, reset: false) }
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.15)) {
+                                            showCompletedSection.toggle()
+                                        }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: showCompletedSection ? "chevron.down" : "chevron.right")
+                                                .font(.system(size: 10, weight: .semibold))
+                                            Text("已完成 / 已取消（\(groups.closed.count)）")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                            Spacer()
+                                        }
+                                        .foregroundStyle(Theme.tertiary)
+                                        .padding(.horizontal, 4)
+                                        .padding(.top, 8)
                                     }
-                                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                                    .buttonStyle(.plain)
+
+                                    if showCompletedSection {
+                                        ForEach(groups.closed) { task in
+                                            taskRow(task)
+                                        }
+                                    }
                                 }
-                                Spacer()
                             }
-                            .padding(.vertical, 8)
+
+                            if store.tasksNextCursor != nil {
+                                Color.clear
+                                    .frame(height: 1)
+                                    .onAppear {
+                                        if !store.loadingTasks {
+                                            Task { await store.loadTasks(listId: store.selectedListId, reset: false) }
+                                        }
+                                    }
+                                HStack {
+                                    Spacer()
+                                    if store.loadingTasks {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Button("加载更多") {
+                                            Task { await store.loadTasks(listId: store.selectedListId, reset: false) }
+                                        }
+                                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 8)
+                            }
+                        }
+                        .padding(10)
+                    }
+                    .onChange(of: store.selectedTaskId) { _, nextId in
+                        if let nextId {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                proxy.scrollTo(nextId, anchor: .center)
+                            }
                         }
                     }
-                    .padding(10)
                 }
-                .onAppear { store.visibleOrderedTaskIds = visibleOrder }
-                .onChange(of: visibleOrder) { _, next in store.visibleOrderedTaskIds = next }
             }
         }
+        .onAppear { store.visibleOrderedTaskIds = visibleOrder }
+        .onChange(of: visibleOrder) { _, next in store.visibleOrderedTaskIds = next }
     }
 
     @ViewBuilder
@@ -490,7 +526,7 @@ struct TodosView: View {
                             .font(.system(size: 10.5).monospacedDigit())
                             .foregroundStyle(Theme.tertiary)
                     }
-                    if task.priority > 0 {
+                    if Theme.isElevatedPriority(task.priority) {
                         Text(Theme.priorityLabel(task.priority))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Theme.priorityColor(task.priority))
@@ -499,6 +535,7 @@ struct TodosView: View {
             }
             Spacer()
         }
+        .id(task.id)
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .background(selected ? Theme.selected : Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -508,6 +545,7 @@ struct TodosView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
+            NSApp.keyWindow?.makeFirstResponder(nil)
             store.selectedTaskId = task.id
             store.taskConflictMessage = nil
         }
@@ -515,8 +553,10 @@ struct TodosView: View {
             Button(task.status == .done ? "标记为未完成" : "标记为完成") {
                 Task { await store.toggleTaskCompletion(task) }
             }
-            Button(task.pinned ? "取消置顶" : "置顶任务") {
-                Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned]) }
+            if task.parentId == nil {
+                Button(task.pinned ? "取消置顶" : "置顶任务") {
+                    Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned]) }
+                }
             }
             Menu("改期") {
                 Button("今天") {
@@ -527,19 +567,12 @@ struct TodosView: View {
                     Task { _ = await store.updateTask(task, fields: ["dueYmd": VitalDate.ymd(tmr), "isAllDay": true]) }
                 }
                 Button("清除日期") {
-                    Task {
-                        _ = await store.updateTask(task, fields: [
-                            "dueAt": NSNull(),
-                            "reminderMode": "none",
-                            "reminderOffsetMinutes": NSNull(),
-                            "recurrenceKind": NSNull(),
-                            "recurrence": NSNull(),
-                        ])
-                    }
+                    let clearFields = Self.clearDueFields(for: task)
+                    Task { _ = await store.updateTask(task, fields: clearFields) }
                 }
             }
             Menu("优先级") {
-                ForEach([3, 2, 1, 0], id: \.self) { p in
+                ForEach([0, 1, 2, 3], id: \.self) { p in
                     Button(Theme.priorityLabel(p)) {
                         Task { _ = await store.updateTask(task, fields: ["priority": p]) }
                     }
@@ -578,7 +611,7 @@ private struct TaskDetailEditor: View {
     @State private var title: String = ""
     @State private var notes: String = ""
     @State private var status: TaskStatus = .todo
-    @State private var priority: Int = 0
+    @State private var priority: Int = Theme.defaultTaskPriority
     @State private var pinned: Bool = false
     @State private var delegable: Bool = false
     @State private var isMilestone: Bool = false
@@ -612,11 +645,12 @@ private struct TaskDetailEditor: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button {
-                    Task { await store.toggleTaskCompletion(task) }
+                    Task { await toggleCompletionFromEditor() }
                 } label: {
                     Label(task.status == .done ? "已完成" : "完成任务", systemImage: task.status == .done ? "checkmark.circle.fill" : "circle")
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .disabled(saving)
 
                 if recoveredDraft {
                     Text("已恢复本机草稿")
@@ -691,23 +725,31 @@ private struct TaskDetailEditor: View {
                         .foregroundStyle(Theme.ink)
                         .onChange(of: title) { _, _ in onFieldEdited() }
 
-                    // Metadata grid (adaptive 2-column, tracks every field)
-                    VStack(alignment: .leading, spacing: 10) {
+                    // Metadata grid (Mineral Garden custom controls, 0 Aqua blue/grey widgets)
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 12) {
                             metadataField("状态") {
                                 if task.status == .done {
-                                    Text("已完成（点击左上角按钮可重新打开）")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(Theme.accent)
-                                        .padding(.vertical, 4)
-                                } else {
-                                    Picker("", selection: $status) {
-                                        Text("待办").tag(TaskStatus.todo)
-                                        Text("进行中").tag(TaskStatus.doing)
-                                        Text("已取消").tag(TaskStatus.canceled)
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.accent)
+                                        Text("已完成（点击左上角按钮可重新打开）")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(Theme.accent)
                                     }
-                                    .labelsHidden()
-                                    .pickerStyle(.segmented)
+                                    .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)
+                                    .padding(.horizontal, 10)
+                                    .background(Theme.selected, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                } else {
+                                    VitalSegmentedControl(
+                                        options: [
+                                            VitalSegmentedOption(value: TaskStatus.todo, label: "待办"),
+                                            VitalSegmentedOption(value: TaskStatus.doing, label: "进行中", tint: Theme.accent),
+                                            VitalSegmentedOption(value: TaskStatus.canceled, label: "已取消", tint: Theme.muted),
+                                        ],
+                                        selection: $status
+                                    )
                                     .onChange(of: status) { _, next in
                                         if next == .canceled && delegable { delegable = false }
                                         onFieldEdited()
@@ -717,14 +759,15 @@ private struct TaskDetailEditor: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                             metadataField("优先级") {
-                                Picker("", selection: $priority) {
-                                    Text("普通").tag(0)
-                                    Text("中").tag(1)
-                                    Text("高").tag(2)
-                                    Text("紧急").tag(3)
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
+                                VitalSegmentedControl(
+                                    options: [
+                                        VitalSegmentedOption(value: 3, label: "普通"),
+                                        VitalSegmentedOption(value: 2, label: "中", tint: Theme.accent),
+                                        VitalSegmentedOption(value: 1, label: "高", tint: Theme.warning),
+                                        VitalSegmentedOption(value: 0, label: "紧急", tint: Theme.danger),
+                                    ],
+                                    selection: $priority
+                                )
                                 .onChange(of: priority) { _, _ in onFieldEdited() }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -732,26 +775,25 @@ private struct TaskDetailEditor: View {
 
                         HStack(spacing: 12) {
                             metadataField("所属清单") {
-                                Picker("", selection: $listId) {
-                                    ForEach(store.lists) { l in
-                                        Text(l.name).tag(l.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                VitalDropdown(
+                                    options: store.lists.map { VitalMenuOption(value: $0.id, label: $0.name, icon: $0.kind == "inbox" ? "tray" : "list.bullet") },
+                                    selection: $listId,
+                                    placeholder: "选择清单",
+                                    leadingIcon: "tray",
+                                    disabled: task.parentId != nil
+                                )
                                 .onChange(of: listId) { _, _ in onFieldEdited() }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                             metadataField("关联线程") {
-                                Picker("", selection: $outcomeId) {
-                                    Text("无").tag("")
-                                    ForEach(store.outcomes) { o in
-                                        Text(o.name).tag(o.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                VitalDropdown(
+                                    options: [VitalMenuOption(value: "", label: "无")]
+                                        + store.outcomes.map { VitalMenuOption(value: $0.id, label: $0.name, icon: "point.3.connected.trianglepath.dotted") },
+                                    selection: $outcomeId,
+                                    placeholder: "无",
+                                    leadingIcon: "point.3.connected.trianglepath.dotted"
+                                )
                                 .onChange(of: outcomeId) { _, next in
                                     if next.isEmpty && isMilestone { isMilestone = false }
                                     onFieldEdited()
@@ -761,9 +803,19 @@ private struct TaskDetailEditor: View {
                         }
 
                         HStack(spacing: 12) {
-                            Toggle("截止日期", isOn: $hasDueDate)
-                                .toggleStyle(.checkbox)
-                                .font(.system(size: 12.5))
+                            metadataField("截止日期") {
+                                VitalDateField(
+                                    placeholder: "添加截止日期",
+                                    date: $dueDate,
+                                    isAllDay: isAllDay,
+                                    isSet: hasDueDate,
+                                    onEnable: {
+                                        hasDueDate = true
+                                    },
+                                    onClear: {
+                                        hasDueDate = false
+                                    }
+                                )
                                 .onChange(of: hasDueDate) { _, on in
                                     if !on {
                                         if reminderMode != "none" { reminderMode = "none" }
@@ -771,66 +823,56 @@ private struct TaskDetailEditor: View {
                                     }
                                     onFieldEdited()
                                 }
-                            if hasDueDate {
-                                DatePicker("", selection: $dueDate, displayedComponents: isAllDay ? [.date] : [.date, .hourAndMinute])
-                                    .labelsHidden()
-                                    .onChange(of: dueDate) { _, _ in onFieldEdited() }
-                                Toggle("全天", isOn: $isAllDay)
-                                    .toggleStyle(.checkbox)
-                                    .font(.system(size: 12.5))
-                                    .onChange(of: isAllDay) { _, _ in onFieldEdited() }
+                                .onChange(of: dueDate) { _, _ in onFieldEdited() }
                             }
-                            Spacer(minLength: 0)
-                        }
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                        HStack(spacing: 12) {
-                            Toggle("开始时间", isOn: $hasStartDate)
-                                .toggleStyle(.checkbox)
-                                .font(.system(size: 12.5))
+                            metadataField("开始时间") {
+                                VitalDateField(
+                                    placeholder: "添加开始时间",
+                                    date: $startDate,
+                                    isAllDay: isAllDay,
+                                    isSet: hasStartDate,
+                                    onEnable: {
+                                        hasStartDate = true
+                                    },
+                                    onClear: {
+                                        hasStartDate = false
+                                    }
+                                )
                                 .onChange(of: hasStartDate) { _, _ in onFieldEdited() }
-                            if hasStartDate {
-                                DatePicker("", selection: $startDate, displayedComponents: isAllDay ? [.date] : [.date, .hourAndMinute])
-                                    .labelsHidden()
-                                    .onChange(of: startDate) { _, _ in onFieldEdited() }
+                                .onChange(of: startDate) { _, _ in onFieldEdited() }
                             }
-                            Spacer(minLength: 0)
-                            metadataField("预估耗时") {
-                                Picker("", selection: $estimateMinutes) {
-                                    Text("未设").tag(0)
-                                    Text("15 分钟").tag(15)
-                                    Text("30 分钟").tag(30)
-                                    Text("45 分钟").tag(45)
-                                    Text("1 小时").tag(60)
-                                    Text("2 小时").tag(120)
-                                }
-                                .labelsHidden()
-                                .frame(width: 100)
-                                .onChange(of: estimateMinutes) { _, _ in onFieldEdited() }
-                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         HStack(spacing: 12) {
                             metadataField("提醒") {
                                 HStack(spacing: 6) {
-                                    Picker("", selection: $reminderMode) {
-                                        Text("不提醒").tag("none")
-                                        Text("到期时").tag("due")
-                                        Text("提前提醒").tag("offset")
-                                    }
-                                    .labelsHidden()
-                                    .disabled(!hasDueDate)
+                                    VitalDropdown(
+                                        options: [
+                                            VitalMenuOption(value: "none", label: "不提醒"),
+                                            VitalMenuOption(value: "due", label: "到期时"),
+                                            VitalMenuOption(value: "offset", label: "提前提醒"),
+                                        ],
+                                        selection: $reminderMode,
+                                        leadingIcon: "bell",
+                                        disabled: !hasDueDate
+                                    )
                                     .onChange(of: reminderMode) { _, _ in onFieldEdited() }
 
                                     if reminderMode == "offset" && hasDueDate {
-                                        Picker("", selection: $reminderOffsetMinutes) {
-                                            Text("5 分钟").tag(5)
-                                            Text("15 分钟").tag(15)
-                                            Text("30 分钟").tag(30)
-                                            Text("1 小时").tag(60)
-                                            Text("1 天").tag(1440)
-                                        }
-                                        .labelsHidden()
-                                        .frame(width: 84)
+                                        VitalDropdown(
+                                            options: [
+                                                VitalMenuOption(value: 5, label: "5 分钟"),
+                                                VitalMenuOption(value: 15, label: "15 分钟"),
+                                                VitalMenuOption(value: 30, label: "30 分钟"),
+                                                VitalMenuOption(value: 60, label: "1 小时"),
+                                                VitalMenuOption(value: 1440, label: "1 天"),
+                                            ],
+                                            selection: $reminderOffsetMinutes
+                                        )
+                                        .frame(width: 88)
                                         .onChange(of: reminderOffsetMinutes) { _, _ in onFieldEdited() }
                                     }
                                 }
@@ -838,48 +880,90 @@ private struct TaskDetailEditor: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                             metadataField("重复") {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Picker("", selection: $recurrenceKind) {
-                                        Text(task.recurrence != nil && recurrenceKind.isEmpty ? "自定义规则" : "不重复").tag("")
-                                        Text("每天").tag("daily")
-                                        Text("每周").tag("weekly")
-                                        Text("每月").tag("monthly")
-                                        Text("每年").tag("yearly")
-                                        Text("工作日").tag("weekdays")
-                                        Text("周末").tag("weekends")
-                                        Text("法定工作日").tag("legal_workdays")
-                                        Text("法定节假日").tag("holidays")
-                                    }
-                                    .labelsHidden()
-                                    .disabled(!hasDueDate)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .onChange(of: recurrenceKind) { _, _ in onFieldEdited() }
-                                }
+                                VitalDropdown(
+                                    options: [
+                                        VitalMenuOption(value: "", label: task.recurrence != nil && recurrenceKind.isEmpty ? "自定义规则" : "不重复"),
+                                        VitalMenuOption(value: "daily", label: "每天"),
+                                        VitalMenuOption(value: "weekly", label: "每周"),
+                                        VitalMenuOption(value: "monthly", label: "每月"),
+                                        VitalMenuOption(value: "yearly", label: "每年"),
+                                        VitalMenuOption(value: "weekdays", label: "工作日"),
+                                        VitalMenuOption(value: "weekends", label: "周末"),
+                                        VitalMenuOption(value: "legal_workdays", label: "法定工作日"),
+                                        VitalMenuOption(value: "holidays", label: "法定节假日"),
+                                    ],
+                                    selection: $recurrenceKind,
+                                    leadingIcon: "repeat",
+                                    disabled: !hasDueDate
+                                )
+                                .onChange(of: recurrenceKind) { _, _ in onFieldEdited() }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(width: (reminderMode == "offset" && hasDueDate) ? 132 : nil, alignment: .leading)
+                            .frame(maxWidth: (reminderMode == "offset" && hasDueDate) ? nil : .infinity, alignment: .leading)
+
+                            metadataField("预估耗时") {
+                                VitalDropdown(
+                                    options: [
+                                        VitalMenuOption(value: 0, label: "未设"),
+                                        VitalMenuOption(value: 15, label: "15 分钟"),
+                                        VitalMenuOption(value: 30, label: "30 分钟"),
+                                        VitalMenuOption(value: 45, label: "45 分钟"),
+                                        VitalMenuOption(value: 60, label: "1 小时"),
+                                        VitalMenuOption(value: 120, label: "2 小时"),
+                                    ],
+                                    selection: $estimateMinutes,
+                                    leadingIcon: "hourglass"
+                                )
+                                .onChange(of: estimateMinutes) { _, _ in onFieldEdited() }
+                            }
+                            .frame(width: 108, alignment: .leading)
                         }
 
-                        HStack(spacing: 16) {
-                            Toggle("置顶任务", isOn: $pinned)
-                                .toggleStyle(.checkbox)
-                                .font(.system(size: 12.5))
-                                .onChange(of: pinned) { _, _ in onFieldEdited() }
-                            Toggle("可委托助手", isOn: $delegable)
-                                .toggleStyle(.checkbox)
-                                .font(.system(size: 12.5))
-                                .disabled(task.status == .done || status == .canceled)
-                                .onChange(of: delegable) { _, _ in onFieldEdited() }
-                            Toggle("里程碑", isOn: $isMilestone)
-                                .toggleStyle(.checkbox)
-                                .font(.system(size: 12.5))
-                                .disabled(outcomeId.isEmpty)
-                                .help(outcomeId.isEmpty ? "需先关联线程后才可设为里程碑" : "标记为关联线程的关键里程碑")
-                                .onChange(of: isMilestone) { _, _ in onFieldEdited() }
+                        Divider().overlay(Theme.hairline)
+
+                        HStack(spacing: 8) {
+                            VitalToggleChip(
+                                label: "全天",
+                                icon: "sun.max",
+                                isOn: $isAllDay,
+                                disabled: !hasDueDate && !hasStartDate
+                            )
+                            .onChange(of: isAllDay) { _, _ in onFieldEdited() }
+
+                            VitalToggleChip(
+                                label: "置顶任务",
+                                icon: "pin.fill",
+                                isOn: $pinned,
+                                disabled: task.parentId != nil
+                            )
+                            .onChange(of: pinned) { _, _ in onFieldEdited() }
+
+                            VitalToggleChip(
+                                label: "可委托助手",
+                                icon: "sparkles",
+                                isOn: $delegable,
+                                disabled: task.status == .done || status == .canceled
+                            )
+                            .onChange(of: delegable) { _, _ in onFieldEdited() }
+
+                            VitalToggleChip(
+                                label: "里程碑",
+                                icon: "flag.fill",
+                                isOn: $isMilestone,
+                                disabled: outcomeId.isEmpty
+                            )
+                            .help(outcomeId.isEmpty ? "需先关联线程后才可设为里程碑" : "标记为关联线程的关键里程碑")
+                            .onChange(of: isMilestone) { _, _ in onFieldEdited() }
+
                             Spacer(minLength: 0)
                         }
                     }
-                    .padding(12)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(14)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Theme.hairline, lineWidth: 1)
+                    )
 
                     // Tags + Inline Create Tag
                     VStack(alignment: .leading, spacing: 6) {
@@ -899,10 +983,7 @@ private struct TaskDetailEditor: View {
 
                         if showNewTagInput {
                             HStack(spacing: 6) {
-                                TextField("输入新标签名…", text: $newTagName)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 12))
-                                    .onSubmit { createAndAttachTag() }
+                                VitalTextField(placeholder: "输入新标签名…", text: $newTagName, fontSize: 12, onSubmit: createAndAttachTag)
                                 Button("添加") { createAndAttachTag() }
                                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                                     .disabled(newTagName.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -981,10 +1062,7 @@ private struct TaskDetailEditor: View {
                             }
                         }
                         HStack(spacing: 8) {
-                            TextField("添加子任务…", text: $newSubtaskTitle)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12.5))
-                                .onSubmit { addSubtask() }
+                            VitalTextField(placeholder: "添加子任务…", text: $newSubtaskTitle, fontSize: 12.5, onSubmit: addSubtask)
                             Button("添加") { addSubtask() }
                                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                                 .disabled(newSubtaskTitle.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -1077,9 +1155,13 @@ private struct TaskDetailEditor: View {
             } else {
                 hasDueDate = false
             }
-            if let startRaw = draft.startAtISO, !startRaw.isEmpty, let sd = VitalDate.parseISO(startRaw) {
-                hasStartDate = true
-                startDate = sd
+            if let startRaw = draft.startAtISO {
+                if startRaw.isEmpty {
+                    hasStartDate = false
+                } else if let sd = VitalDate.parseISO(startRaw) {
+                    hasStartDate = true
+                    startDate = sd
+                }
             } else if let sd = VitalDate.parseISO(source.startAt) {
                 hasStartDate = true
                 startDate = sd
@@ -1153,7 +1235,7 @@ private struct TaskDetailEditor: View {
         if notes != task.notes { fields["notes"] = notes }
         if task.status != .done && status != task.status { fields["status"] = status.rawValue }
         if priority != task.priority { fields["priority"] = priority }
-        if pinned != task.pinned { fields["pinned"] = pinned }
+        if task.parentId == nil && pinned != task.pinned { fields["pinned"] = pinned }
         let effectiveDelegable = (task.status == .done || status == .canceled) ? false : delegable
         let effectiveMilestone = outcomeId.isEmpty ? false : isMilestone
         let effectiveReminder = hasDueDate ? reminderMode : "none"
@@ -1163,26 +1245,9 @@ private struct TaskDetailEditor: View {
         if effectiveMilestone != (task.isMilestone ?? false) { fields["isMilestone"] = effectiveMilestone }
         let origEst = task.estimateMinutes ?? 0
         if estimateMinutes != origEst { fields["estimateMinutes"] = estimateMinutes > 0 ? estimateMinutes : NSNull() }
-        if !listId.isEmpty && !listId.hasPrefix("smart:") && listId != task.listId { fields["listId"] = listId }
+        if task.parentId == nil && !listId.isEmpty && !listId.hasPrefix("smart:") && listId != task.listId { fields["listId"] = listId }
         if outcomeId != (task.outcomeId ?? "") { fields["outcomeId"] = outcomeId.isEmpty ? NSNull() : outcomeId }
         if Set(task.tagIds) != selectedTagIds { fields["tagIds"] = Array(selectedTagIds) }
-        if effectiveRecurrence != (task.recurrenceKind ?? "") {
-            fields["recurrenceKind"] = effectiveRecurrence.isEmpty ? NSNull() : effectiveRecurrence
-            if !hasDueDate && task.recurrence != nil {
-                fields["recurrence"] = NSNull()
-            }
-        }
-
-        let origReminder = task.reminderMode ?? "none"
-        let origOffset = task.reminderOffsetMinutes ?? 15
-        if effectiveReminder != origReminder || (effectiveReminder == "offset" && reminderOffsetMinutes != origOffset) {
-            fields["reminderMode"] = effectiveReminder
-            if effectiveReminder == "offset" {
-                fields["reminderOffsetMinutes"] = reminderOffsetMinutes
-            } else {
-                fields["reminderOffsetMinutes"] = NSNull()
-            }
-        }
 
         let origHasDue = (task.dueAt != nil)
         let origDueDate = VitalDate.parseISO(task.dueAt)
@@ -1196,20 +1261,34 @@ private struct TaskDetailEditor: View {
             }
             return abs(dueDate.timeIntervalSince(origDueDate)) >= 60
         }()
+
+        if hasDueDate && effectiveRecurrence != (task.recurrenceKind ?? "") {
+            fields["recurrenceKind"] = effectiveRecurrence.isEmpty ? NSNull() : effectiveRecurrence
+        }
+
+        let origReminder = task.reminderMode ?? "none"
+        let origOffset = task.reminderOffsetMinutes ?? 15
+        if hasDueDate && (effectiveReminder != origReminder || (effectiveReminder == "offset" && reminderOffsetMinutes != origOffset)) {
+            fields["reminderMode"] = effectiveReminder
+            if effectiveReminder == "offset" {
+                fields["reminderOffsetMinutes"] = reminderOffsetMinutes
+            } else {
+                fields["reminderOffsetMinutes"] = NSNull()
+            }
+        }
+
         if dueChanged {
-            fields["isAllDay"] = isAllDay
             if hasDueDate {
+                fields["isAllDay"] = isAllDay
                 if isAllDay {
                     fields["dueYmd"] = VitalDate.ymd(dueDate)
                 } else {
                     fields["dueAt"] = VitalDate.formatISO(dueDate)
                 }
             } else {
-                fields["dueAt"] = NSNull()
-                fields["reminderMode"] = "none"
-                fields["reminderOffsetMinutes"] = NSNull()
-                fields["recurrenceKind"] = NSNull()
-                fields["recurrence"] = NSNull()
+                for (k, v) in TodosView.clearDueFields(for: task) {
+                    fields[k] = v
+                }
             }
         }
 
@@ -1246,6 +1325,23 @@ private struct TaskDetailEditor: View {
         newSubtaskTitle = ""
         Task {
             _ = await store.createTaskQuick(title: text, listId: task.listId, parentId: task.id)
+        }
+    }
+
+    private func toggleCompletionFromEditor() async {
+        autoSaveTask?.cancel()
+        if dirty {
+            await saveChanges(enforceVersion: true, silent: true)
+            guard store.taskConflictMessage == nil else { return }
+        }
+        saving = true
+        defer { saving = false }
+        let target = store.tasks.first(where: { $0.id == task.id }) ?? task
+        await store.toggleTaskCompletion(target)
+        if let fresh = store.tasks.first(where: { $0.id == task.id }) {
+            baseUpdatedAt = fresh.updatedAt
+            status = fresh.status == .done ? .todo : fresh.status
+            if fresh.status == .done { delegable = false }
         }
     }
 

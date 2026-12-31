@@ -73,6 +73,7 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
             onDragChanged: { [weak self] in self?.updateDrag() },
             onDragEnded: { [weak self] in self?.endDrag() },
             onResetPosition: { [weak self] in self?.resetToPrimaryScreen() },
+            onEnterCompose: { [weak self] in self?.focusQuickCompose() },
             onExitCompose: { [weak self] in self?.restoreDesktopLevel() }
         )
         hostingView.frame = CGRect(origin: .zero, size: VitalWidgetPlacement.size)
@@ -97,11 +98,12 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
     func focusQuickCompose() {
         store.showDesktopWidget = true
         store.widget.composeMode = true
-        // Temporarily elevate above normal windows during global quick-capture so user sees & types immediately
+        store.widget.statusMessage = nil
+        // Activate app FIRST, then elevate & make widget panel key so mainWindow doesn't steal key and trigger windowDidResignKey.
+        NSApp.activate(ignoringOtherApps: true)
         panel.level = .floating
         reposition()
         panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func restoreDesktopLevel() {
@@ -123,7 +125,8 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
 
     private func updateDrag() {
         let mouse = NSEvent.mouseLocation
-        if dragStartMouse == nil {
+        // Guard against a previously cancelled drag gesture leaving stale anchor points.
+        if dragStartMouse == nil || NSApp.currentEvent?.type == .leftMouseDown {
             dragStartMouse = mouse
             dragStartOrigin = panel.frame.origin
             return
@@ -139,7 +142,12 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
     private func endDrag() {
         dragStartMouse = nil
         dragStartOrigin = nil
-        UserDefaults.standard.set(VitalWidgetPlacement.encode(panel.frame), forKey: VitalWidgetPlacement.defaultsKey)
+        let clamped = VitalWidgetPlacement.resolveFrame(
+            saved: VitalWidgetPlacement.encode(panel.frame),
+            screens: NSScreen.screens.map(\.visibleFrame)
+        )
+        panel.setFrame(clamped, display: true)
+        UserDefaults.standard.set(VitalWidgetPlacement.encode(clamped), forKey: VitalWidgetPlacement.defaultsKey)
     }
 }
 
@@ -149,6 +157,7 @@ struct DesktopWidgetBodyView: View {
     var onDragChanged: (() -> Void)?
     var onDragEnded: (() -> Void)?
     var onResetPosition: (() -> Void)?
+    var onEnterCompose: (() -> Void)?
     var onExitCompose: (() -> Void)?
     @FocusState private var composeFieldFocused: Bool
 
@@ -157,6 +166,7 @@ struct DesktopWidgetBodyView: View {
         onDragChanged: (() -> Void)? = nil,
         onDragEnded: (() -> Void)? = nil,
         onResetPosition: (() -> Void)? = nil,
+        onEnterCompose: (() -> Void)? = nil,
         onExitCompose: (() -> Void)? = nil
     ) {
         self.store = store
@@ -164,6 +174,7 @@ struct DesktopWidgetBodyView: View {
         self.onDragChanged = onDragChanged
         self.onDragEnded = onDragEnded
         self.onResetPosition = onResetPosition
+        self.onEnterCompose = onEnterCompose
         self.onExitCompose = onExitCompose
     }
 
@@ -197,8 +208,16 @@ struct DesktopWidgetBodyView: View {
                     .help("刷新今日待办")
 
                     Button {
-                        widget.composeMode.toggle()
-                        widget.statusMessage = nil
+                        if widget.composeMode {
+                            widget.composeMode = false
+                            widget.statusMessage = nil
+                            onExitCompose?()
+                        } else if let onEnterCompose {
+                            onEnterCompose()
+                        } else {
+                            widget.composeMode = true
+                            widget.statusMessage = nil
+                        }
                     } label: {
                         Image(systemName: widget.composeMode ? "checklist" : "plus")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -253,21 +272,26 @@ struct DesktopWidgetBodyView: View {
                 .padding(14)
             } else if widget.composeMode {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("", selection: $widget.captureTarget) {
-                        ForEach(VitalWidgetState.CaptureTarget.allCases) { target in
-                            Text(target.rawValue).tag(target)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    VitalSegmentedControl(
+                        options: VitalWidgetState.CaptureTarget.allCases.map {
+                            VitalSegmentedOption(value: $0, label: $0.rawValue)
+                        },
+                        selection: $widget.captureTarget,
+                        compact: true
+                    )
 
                     TextField(
                         widget.captureTarget == .task ? "快速添加到今天（回车保存）…" : "输入链接或随手收集内容（回车保存）…",
                         text: $widget.quickInputText
                     )
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 13.5))
+                    .foregroundStyle(Theme.ink)
                     .focused($composeFieldFocused)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                     .onSubmit {
                         Task {
                             await store.submitWidgetQuickCapture()
@@ -290,6 +314,7 @@ struct DesktopWidgetBodyView: View {
                             onExitCompose?()
                         }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .keyboardShortcut(.escape, modifiers: [])
                         Spacer()
                         Button("保存") {
                             Task {
@@ -380,5 +405,6 @@ struct DesktopWidgetBodyView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(Theme.hairline, lineWidth: 1)
         )
+        .tint(Theme.accent)
     }
 }

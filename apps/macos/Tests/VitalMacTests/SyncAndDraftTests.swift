@@ -180,4 +180,37 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertFalse(delivered)
         XCTAssertEqual(triggered.count, 1)
     }
+
+    func testNotificationEngineRespectsReminderModeNoneAndNoDoubleFireOffset() {
+        let engine = NotificationEngine()
+        var triggered: [StickyAlertItem] = []
+        engine.onTriggerStickyAlert = { triggered.append($0) }
+
+        let now = Date()
+        let twoMinutesAgo = VitalDate.formatISOUTC(now.addingTimeInterval(-120))
+        let silentTask = VitalTask(
+            id: "task-silent-1", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "无需提醒的任务", notes: "", status: .todo, priority: 3, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: twoMinutesAgo, startAt: nil, reminderMode: "none", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: twoMinutesAgo, updatedAt: twoMinutesAgo
+        )
+        let offsetTaskAtDue = VitalTask(
+            id: "task-offset-due", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "已过提前提醒窗口的任务", notes: "", status: .todo, priority: 2, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: twoMinutesAgo, startAt: nil, reminderMode: "offset", reminderOffsetMinutes: 15, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 1, tagIds: [], deletedAt: nil,
+            createdAt: twoMinutesAgo, updatedAt: twoMinutesAgo
+        )
+
+        let fired = engine.scanDueTasks([silentTask, offsetTaskAtDue], now: now, stickyEnabled: true, systemNotificationsEnabled: false)
+        XCTAssertEqual(fired.count, 0)
+        XCTAssertEqual(triggered.count, 0)
+    }
 }

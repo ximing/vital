@@ -19,6 +19,7 @@ struct SettingsView: View {
         }
         .frame(width: 560, height: 660)
         .background(Theme.canvas)
+        .tint(Theme.accent)
         .onAppear {
             if let user = store.session?.user {
                 displayNameInput = user.displayName
@@ -67,21 +68,23 @@ struct SettingsView: View {
                     Text("昵称")
                         .font(.system(size: 12.5))
                         .foregroundStyle(Theme.muted)
-                        .frame(width: 56, alignment: .leading)
-                    TextField("显示名称", text: $displayNameInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5))
-                    Picker("每周起始", selection: $weekStartsOnInput) {
-                        Text("周一").tag(1)
-                        Text("周日").tag(0)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                        .frame(width: 42, alignment: .leading)
+                    VitalTextField(placeholder: "显示名称", text: $displayNameInput, fontSize: 12.5)
+                    VitalSegmentedControl(
+                        options: [
+                            VitalSegmentedOption(value: 1, label: "周一"),
+                            VitalSegmentedOption(value: 0, label: "周日"),
+                        ],
+                        selection: $weekStartsOnInput,
+                        compact: true
+                    )
                     .frame(width: 108)
                     Button("保存偏好") {
+                        let cleanName = String(displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines).prefix(50))
+                        displayNameInput = cleanName
                         Task {
                             await store.updateUserPreferences(
-                                displayName: displayNameInput,
+                                displayName: cleanName,
                                 weekStartsOn: weekStartsOnInput
                             )
                         }
@@ -142,54 +145,58 @@ struct SettingsView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                Picker("", selection: $store.appearance) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 210)
+                VitalSegmentedControl(
+                    options: AppearanceMode.allCases.map { VitalSegmentedOption(value: $0, label: $0.label) },
+                    selection: $store.appearance,
+                    compact: true
+                )
+                .frame(width: 216)
             }
 
             Divider().overlay(Theme.hairline)
 
-            Toggle("登录 macOS 时自动启动 Vital", isOn: Binding(
-                get: { store.launchAtLogin },
-                set: { store.setLaunchAtLogin($0) }
-            ))
-            .font(.system(size: 13))
+            VitalSwitchRow(
+                title: "登录 macOS 时自动启动 Vital",
+                isOn: Binding(
+                    get: { store.launchAtLogin },
+                    set: { store.setLaunchAtLogin($0) }
+                )
+            )
 
-            Toggle("在顶部菜单栏显示 Vital 图标与今日计数", isOn: $store.showMenuBarIcon)
-                .font(.system(size: 13))
+            VitalSwitchRow(
+                title: "在顶部菜单栏显示 Vital 图标与今日计数",
+                isOn: $store.showMenuBarIcon
+            )
 
-            Toggle("显示桌面常驻小组件（今日待办 & 速记，⌥⌘W）", isOn: $store.showDesktopWidget)
-                .font(.system(size: 13))
+            VitalSwitchRow(
+                title: "显示桌面常驻小组件",
+                subtitle: "今日待办与快速收集常驻桌面（⌥⌘W）",
+                isOn: $store.showDesktopWidget
+            )
 
-            HStack {
-                Toggle("启用全局快速新建热键（⌃⌥⌘V）", isOn: $store.globalHotKeyEnabled)
-                    .font(.system(size: 13))
-                Spacer()
-                Text("⌃⌥⌘V")
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(store.globalHotKeyEnabled ? Theme.accent : Theme.tertiary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(store.globalHotKeyEnabled ? Theme.selected : Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 6))
-            }
+            VitalSwitchRow(
+                title: "启用全局快速新建热键",
+                isOn: $store.globalHotKeyEnabled,
+                trailingBadge: "⌃⌥⌘V"
+            )
         }
     }
 
     private var notificationsSection: some View {
         settingsCard(title: "提醒与悬浮强提醒") {
-            Toggle("启用 macOS 系统通知中心横幅", isOn: $store.systemNotificationsEnabled)
-                .font(.system(size: 13))
-                .onChange(of: store.systemNotificationsEnabled) { _, on in
-                    if on { Task { _ = await store.notificationEngine.requestPermission() } }
-                }
+            VitalSwitchRow(
+                title: "启用 macOS 系统通知中心横幅",
+                isOn: $store.systemNotificationsEnabled
+            )
+            .onChange(of: store.systemNotificationsEnabled) { _, on in
+                if on { Task { _ = await store.notificationEngine.requestPermission() } }
+            }
 
-            Toggle("启用置顶悬浮强提醒卡片（跨桌面空间，必须手动关闭）", isOn: $store.stickyAlertsEnabled)
-                .font(.system(size: 13))
+            VitalSwitchRow(
+                title: "启用置顶悬浮强提醒卡片",
+                subtitle: "跨桌面空间浮窗，支持 10 分钟稍后提醒与手动关闭",
+                isOn: $store.stickyAlertsEnabled
+            )
 
             HStack {
                 Spacer()
@@ -209,8 +216,11 @@ struct SettingsView: View {
 
     private var calendarSection: some View {
         settingsCard(title: "macOS 系统日历同步（EventKit）") {
-            Toggle("自动将本机未来 8 天日历日程镜像到 Vital（只读，不修改系统日历）", isOn: $store.calendarSyncEnabled)
-                .font(.system(size: 13))
+            VitalSwitchRow(
+                title: "自动镜像本机未来 8 天日历日程",
+                subtitle: "只读同步到 Vital，绝不修改系统日历",
+                isOn: $store.calendarSyncEnabled
+            )
 
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -239,7 +249,7 @@ struct SettingsView: View {
                 Text("选择需要同步的日历源（默认排除节假日与订阅日历，避免超 200 条上限）")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.muted)
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 7) {
                     ForEach(store.availableCalendars) { cal in
                         let checked: Bool = {
                             if let selected = store.selectedCalendarIds {
@@ -247,20 +257,21 @@ struct SettingsView: View {
                             }
                             return !cal.isSubscribed
                         }()
-                        Toggle(isOn: Binding(
-                            get: { checked },
-                            set: { _ in store.toggleCalendarSelection(cal.id) }
-                        )) {
-                            HStack(spacing: 6) {
-                                Text(cal.title)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(Theme.ink)
-                                Text("(\(cal.sourceTitle)\(cal.isSubscribed ? " · 订阅" : ""))")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.tertiary)
-                            }
+                        HStack(spacing: 6) {
+                            VitalCheckbox(
+                                label: cal.title,
+                                isOn: Binding(
+                                    get: { checked },
+                                    set: { _ in store.toggleCalendarSelection(cal.id) }
+                                ),
+                                fontSize: 12.5
+                            )
+                            Text("(\(cal.sourceTitle)\(cal.isSubscribed ? " · 订阅" : ""))")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.tertiary)
+                                .lineLimit(1)
+                            Spacer()
                         }
-                        .toggleStyle(.checkbox)
                     }
                 }
             }

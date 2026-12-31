@@ -157,4 +157,52 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(VitalStore.supportedInboxAssetMimes.contains("video/mp4"))
         XCTAssertFalse(VitalStore.supportedInboxAssetMimes.contains("application/pdf"))
     }
+
+    @MainActor
+    func testPriorityScaleMatchesVitalServerAndClearDueFieldsExclusive() {
+        // Vital server scale: 0 = 紧急, 1 = 高, 2 = 中, 3 = 普通 (default)
+        XCTAssertEqual(Theme.defaultTaskPriority, 3)
+        XCTAssertEqual(Theme.priorityLabel(0), "紧急")
+        XCTAssertEqual(Theme.priorityLabel(1), "高")
+        XCTAssertEqual(Theme.priorityLabel(2), "中")
+        XCTAssertEqual(Theme.priorityLabel(3), "普通")
+        XCTAssertTrue(Theme.isElevatedPriority(0))
+        XCTAssertTrue(Theme.isElevatedPriority(1))
+        XCTAssertTrue(Theme.isElevatedPriority(2))
+        XCTAssertFalse(Theme.isElevatedPriority(3))
+
+        let now = "2026-12-31T08:00:00Z"
+        let presetTask = VitalTask(
+            id: "t-preset", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "A", notes: "", status: .todo, priority: 3, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: now, startAt: nil, reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: now,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: "FREQ=DAILY", recurrenceKind: "daily", recurrenceDtstart: now,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: now, updatedAt: now
+        )
+        let f1 = TodosView.clearDueFields(for: presetTask)
+        XCTAssertFalse(f1["recurrence"] != nil && f1["recurrenceKind"] != nil)
+        XCTAssertNotNil(f1["recurrenceKind"])
+
+        let customTask = VitalTask(
+            id: "t-custom", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "B", notes: "", status: .todo, priority: 3, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: now, startAt: nil, reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: now,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: "FREQ=WEEKLY;INTERVAL=2", recurrenceKind: nil, recurrenceDtstart: now,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: now, updatedAt: now
+        )
+        let f2 = TodosView.clearDueFields(for: customTask)
+        XCTAssertFalse(f2["recurrence"] != nil && f2["recurrenceKind"] != nil)
+        XCTAssertNotNil(f2["recurrence"])
+
+        XCTAssertEqual(VitalStore.normalizedWebURL("vital.aimo.plus/guide"), "https://vital.aimo.plus/guide")
+        XCTAssertEqual(VitalStore.normalizedWebURL("https://example.com/x"), "https://example.com/x")
+        XCTAssertNil(VitalStore.normalizedWebURL("   "))
+        XCTAssertNil(VitalStore.normalizedWebURL("just plain text"))
+    }
 }

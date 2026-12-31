@@ -8,6 +8,7 @@ struct CommandPaletteView: View {
     @State private var query: String = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var selectedIndex: Int = 0
+    @FocusState private var queryFocused: Bool
 
     private struct PaletteRow: Identifiable {
         let id: String
@@ -15,34 +16,56 @@ struct CommandPaletteView: View {
         let icon: String
         let title: String
         let hint: String
+        let keywords: String
         let action: () -> Void
+    }
+
+    private func staticCommands() -> [PaletteRow] {
+        var rows: [PaletteRow] = [
+            PaletteRow(id: "act:new-task", section: "快捷动作", icon: "plus.circle", title: "新建任务", hint: "⌘N", keywords: "new task xinjian renwu") {
+                dismiss()
+                store.showQuickCreateTask = true
+            },
+            PaletteRow(id: "act:new-inbox", section: "快捷动作", icon: "tray.and.arrow.down", title: "快速收集", hint: "⌘⇧N", keywords: "inbox collect shouji") {
+                dismiss()
+                store.showQuickCreateInbox = true
+            },
+            PaletteRow(id: "act:sync-cal", section: "快捷动作", icon: "calendar.badge.checkmark", title: "立即同步 macOS 系统日历", hint: "", keywords: "calendar sync rili tongbu") {
+                dismiss()
+                Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
+            },
+        ]
+        for sec in AppSection.allCases {
+            rows.append(PaletteRow(
+                id: "nav:\(sec.rawValue)",
+                section: "跳转到栏目",
+                icon: sec.systemImage,
+                title: sec.title,
+                hint: "⌘\(sec.shortcutDigit)",
+                keywords: sec.rawValue
+            ) {
+                dismiss()
+                store.activeSection = sec
+                Task { await store.refreshActiveSection() }
+            })
+        }
+        return rows
     }
 
     private func buildRows() -> [PaletteRow] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return staticCommands()
+        }
+
+        let needle = trimmed.lowercased()
         var rows: [PaletteRow] = []
 
-        if trimmed.isEmpty {
-            rows.append(PaletteRow(id: "act:new-task", section: "快捷动作", icon: "plus.circle", title: "新建任务", hint: "⌘N") {
-                dismiss()
-                store.showQuickCreateTask = true
-            })
-            rows.append(PaletteRow(id: "act:new-inbox", section: "快捷动作", icon: "tray.and.arrow.down", title: "快速收集", hint: "⌘⇧N") {
-                dismiss()
-                store.showQuickCreateInbox = true
-            })
-            rows.append(PaletteRow(id: "act:sync-cal", section: "快捷动作", icon: "calendar.badge.checkmark", title: "立即同步 macOS 系统日历", hint: "") {
-                dismiss()
-                Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
-            })
-            for sec in AppSection.allCases {
-                rows.append(PaletteRow(id: "nav:\(sec.rawValue)", section: "跳转到栏目", icon: sec.systemImage, title: sec.title, hint: "⌘\(sec.shortcutDigit)") {
-                    dismiss()
-                    store.activeSection = sec
-                    Task { await store.refreshActiveSection() }
-                })
+        // Matching built-in actions & sections remain searchable while typing
+        for cmd in staticCommands() {
+            if cmd.title.lowercased().contains(needle) || cmd.keywords.lowercased().contains(needle) {
+                rows.append(cmd)
             }
-            return rows
         }
 
         // Merge quickSearchResults (Meili) + fullSearchHits (Postgres FTS fallback) deduplicated by ID
@@ -54,7 +77,8 @@ struct CommandPaletteView: View {
                 section: "待办",
                 icon: t.status == "done" ? "checkmark.circle.fill" : "circle",
                 title: t.title,
-                hint: ""
+                hint: "",
+                keywords: ""
             ) {
                 dismiss()
                 store.activeSection = .todos
@@ -69,7 +93,8 @@ struct CommandPaletteView: View {
                     section: "待办",
                     icon: t.status == .done ? "checkmark.circle.fill" : "circle",
                     title: t.title,
-                    hint: ""
+                    hint: "",
+                    keywords: ""
                 ) {
                     dismiss()
                     store.activeSection = .todos
@@ -81,31 +106,23 @@ struct CommandPaletteView: View {
         var seenInboxIds = Set<String>()
         for item in store.quickSearchResults.inbox {
             seenInboxIds.insert(item.id)
-            rows.append(PaletteRow(id: "inbox:\(item.id)", section: "收集箱", icon: "doc.text", title: item.title, hint: "") {
+            rows.append(PaletteRow(id: "inbox:\(item.id)", section: "收集箱", icon: "doc.text", title: item.title, hint: "", keywords: "") {
                 dismiss()
-                store.activeSection = .inbox
-                Task {
-                    await store.loadInbox(reset: true)
-                    await store.selectInboxItem(item.id)
-                }
+                Task { await store.openInboxItemDeepLink(itemId: item.id) }
             })
         }
         for hit in store.fullSearchHits {
             if let item = hit.inbox, !seenInboxIds.contains(item.id) {
                 seenInboxIds.insert(item.id)
-                rows.append(PaletteRow(id: "inbox:\(item.id)", section: "收集箱", icon: "doc.text", title: item.title, hint: "") {
+                rows.append(PaletteRow(id: "inbox:\(item.id)", section: "收集箱", icon: "doc.text", title: item.title, hint: "", keywords: "") {
                     dismiss()
-                    store.activeSection = .inbox
-                    Task {
-                        await store.loadInbox(reset: true)
-                        await store.selectInboxItem(item.id)
-                    }
+                    Task { await store.openInboxItemDeepLink(itemId: item.id) }
                 })
             }
         }
 
         for o in store.quickSearchResults.outcomes {
-            rows.append(PaletteRow(id: "out:\(o.id)", section: "线程", icon: "point.3.connected.trianglepath.dotted", title: o.name, hint: "") {
+            rows.append(PaletteRow(id: "out:\(o.id)", section: "线程", icon: "point.3.connected.trianglepath.dotted", title: o.name, hint: "", keywords: "") {
                 dismiss()
                 store.activeSection = .today
                 Task { await store.openOutcomeDetail(o.id) }
@@ -118,7 +135,8 @@ struct CommandPaletteView: View {
                 section: "复盘",
                 icon: "book.pages",
                 title: rep.title,
-                hint: VitalDate.displayReportPeriod(start: rep.periodStart, end: rep.periodEnd)
+                hint: VitalDate.displayReportPeriod(start: rep.periodStart, end: rep.periodEnd),
+                keywords: ""
             ) {
                 dismiss()
                 store.activeSection = .reports
@@ -140,18 +158,19 @@ struct CommandPaletteView: View {
                 TextField("搜索待办、收集、复盘、线程，或输入跳转命令…（↑↓ 选择，↵ 打开）", text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 14.5))
+                    .focused($queryFocused)
                     .onSubmit {
                         if !rows.isEmpty {
                             rows[clampedIndex].action()
                         }
                     }
-                    .onKeyPress(.downArrow) {
-                        if !rows.isEmpty { selectedIndex = min(rows.count - 1, clampedIndex + 1) }
-                        return .handled
-                    }
-                    .onKeyPress(.upArrow) {
-                        if !rows.isEmpty { selectedIndex = max(0, clampedIndex - 1) }
-                        return .handled
+                    .onMoveCommand { dir in
+                        guard !rows.isEmpty else { return }
+                        switch dir {
+                        case .down: selectedIndex = min(rows.count - 1, clampedIndex + 1)
+                        case .up: selectedIndex = max(0, clampedIndex - 1)
+                        default: break
+                        }
                     }
                     .onChange(of: query) { _, next in
                         selectedIndex = 0
@@ -215,6 +234,18 @@ struct CommandPaletteView: View {
         }
         .frame(width: 560, height: 440)
         .background(Theme.surface)
+        .tint(Theme.accent)
+        .onAppear {
+            store.quickSearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
+            store.fullSearchHits = []
+            selectedIndex = 0
+            DispatchQueue.main.async { queryFocused = true }
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            store.quickSearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
+            store.fullSearchHits = []
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -262,9 +293,10 @@ struct QuickCreateTaskSheet: View {
     @State private var title: String = ""
     @State private var notes: String = ""
     @State private var useAI: Bool = false
-    @State private var priority: Int = 0
+    @State private var priority: Int = Theme.defaultTaskPriority
     @State private var dueToday: Bool = true
     @State private var saving: Bool = false
+    @FocusState private var titleFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -273,29 +305,35 @@ struct QuickCreateTaskSheet: View {
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                Toggle("AI 智能解析", isOn: $useAI)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 12.5))
+                VitalToggleChip(label: "AI 智能解析", icon: "sparkles", isOn: $useAI)
             }
 
             TextField(useAI ? "输入自然语言，例如「周五下午 3 点提交季度汇报 紧急」…" : "任务标题", text: $title)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
                 .font(.system(size: 14))
+                .foregroundStyle(Theme.ink)
+                .focused($titleFocused)
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                 .onSubmit { submit() }
 
             if !useAI {
-                HStack(spacing: 14) {
-                    Toggle("安排在今天", isOn: $dueToday)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 12.5))
-                    Picker("优先级", selection: $priority) {
-                        Text("普通").tag(0)
-                        Text("中").tag(1)
-                        Text("高").tag(2)
-                        Text("紧急").tag(3)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 210)
+                HStack(spacing: 12) {
+                    VitalCheckbox(label: "安排在今天", isOn: $dueToday)
+                    Spacer()
+                    VitalSegmentedControl(
+                        options: [
+                            VitalSegmentedOption(value: 3, label: "普通"),
+                            VitalSegmentedOption(value: 2, label: "中", tint: Theme.accent),
+                            VitalSegmentedOption(value: 1, label: "高", tint: Theme.warning),
+                            VitalSegmentedOption(value: 0, label: "紧急", tint: Theme.danger),
+                        ],
+                        selection: $priority,
+                        compact: true
+                    )
+                    .frame(width: 226)
                 }
 
                 NativeTextEditor(
@@ -306,7 +344,8 @@ struct QuickCreateTaskSheet: View {
                 )
                 .frame(height: 110)
                 .padding(6)
-                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
             }
 
             HStack {
@@ -326,8 +365,12 @@ struct QuickCreateTaskSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 470)
         .background(Theme.surface)
+        .tint(Theme.accent)
+        .onAppear {
+            DispatchQueue.main.async { titleFocused = true }
+        }
     }
 
     private func submit() {
@@ -340,7 +383,7 @@ struct QuickCreateTaskSheet: View {
             let created = await store.createTaskQuick(
                 title: text,
                 useAI: useAI,
-                listId: useAI ? SmartListId.today.rawValue : store.selectedListId,
+                listId: store.selectedListId,
                 dueYmd: (!useAI && dueToday) ? VitalDate.ymd() : nil,
                 priority: priority,
                 notes: notes
@@ -362,6 +405,7 @@ struct QuickCreateInboxSheet: View {
     @State private var bodyText: String = ""
     @State private var pendingAttachment: (data: Data, mime: String, filename: String)?
     @State private var saving: Bool = false
+    @FocusState private var urlFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -370,10 +414,16 @@ struct QuickCreateInboxSheet: View {
                 .foregroundStyle(Theme.ink)
 
             TextField("链接 URL（可选，填链接可自动抓取网页正文）", text: $url)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.ink)
+                .focused($urlFocused)
+                .padding(.horizontal, 10)
+                .frame(height: 31)
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
 
-            TextField("标题（若已填链接可留空自动提取）", text: $title)
-                .textFieldStyle(.roundedBorder)
+            VitalTextField(placeholder: "标题（若已填链接可留空自动提取）", text: $title)
 
             if let att = pendingAttachment {
                 HStack(spacing: 8) {
@@ -399,7 +449,8 @@ struct QuickCreateInboxSheet: View {
             )
             .frame(height: 140)
             .padding(6)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
 
             HStack {
                 Spacer()
@@ -420,6 +471,7 @@ struct QuickCreateInboxSheet: View {
         .padding(20)
         .frame(width: 480)
         .background(Theme.surface)
+        .tint(Theme.accent)
         .onAppear {
             if let media = store.quickCreatePendingMedia {
                 pendingAttachment = media
@@ -438,6 +490,7 @@ struct QuickCreateInboxSheet: View {
                 }
                 store.quickCreateInitialText = ""
             }
+            DispatchQueue.main.async { urlFocused = true }
         }
     }
 

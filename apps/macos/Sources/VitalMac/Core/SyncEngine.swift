@@ -1,7 +1,12 @@
 import Foundation
 
-private final class SyncSocketDelegateProxy: NSObject, URLSessionWebSocketDelegate {
-    var onClose: ((URLSessionWebSocketTask, Int) -> Void)?
+private final class SyncSocketDelegateProxy: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    private let onClose: (URLSessionWebSocketTask, Int) -> Void
+
+    init(onClose: @escaping (URLSessionWebSocketTask, Int) -> Void) {
+        self.onClose = onClose
+        super.init()
+    }
 
     func urlSession(
         _ session: URLSession,
@@ -9,7 +14,7 @@ private final class SyncSocketDelegateProxy: NSObject, URLSessionWebSocketDelega
         didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
         reason: Data?
     ) {
-        onClose?(webSocketTask, closeCode.rawValue)
+        onClose(webSocketTask, closeCode.rawValue)
     }
 }
 
@@ -35,16 +40,25 @@ final class SyncSocketClient {
     private var tokenProvider: (() -> String)?
     private var tokenRefresher: (() async -> String?)?
     private var delegateProxy: SyncSocketDelegateProxy?
-    private var session: URLSession?
-    private var task: URLSessionWebSocketTask?
-    private var reconnectTask: Task<Void, Never>?
-    private var receiveTask: Task<Void, Never>?
-    private var handshakeTask: Task<Void, Never>?
-    private var pingTask: Task<Void, Never>?
+    nonisolated(unsafe) private var session: URLSession?
+    nonisolated(unsafe) private var task: URLSessionWebSocketTask?
+    nonisolated(unsafe) private var reconnectTask: Task<Void, Never>?
+    nonisolated(unsafe) private var receiveTask: Task<Void, Never>?
+    nonisolated(unsafe) private var handshakeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var pingTask: Task<Void, Never>?
     private var attempt = 0
     private var stopped = true
     private var sleeping = false
     private var lastAuthRefreshAt: Date?
+
+    deinit {
+        reconnectTask?.cancel()
+        receiveTask?.cancel()
+        handshakeTask?.cancel()
+        pingTask?.cancel()
+        task?.cancel(with: .goingAway, reason: nil)
+        session?.invalidateAndCancel()
+    }
 
     func start(
         origin: String,
@@ -86,11 +100,14 @@ final class SyncSocketClient {
     func reconnectIfNeeded(force: Bool = false) {
         guard !stopped, !sleeping else { return }
         if force {
+            reconnectTask?.cancel()
+            reconnectTask = nil
             teardownSocketOnly()
+        } else if reconnectTask != nil {
+            // Respect active exponential backoff or in-flight 4401 token refresh
+            return
         }
         guard state == .disconnected else { return }
-        reconnectTask?.cancel()
-        reconnectTask = nil
         attempt = 0
         connect()
     }
@@ -108,7 +125,6 @@ final class SyncSocketClient {
         handshakeTask = nil
         pingTask?.cancel()
         pingTask = nil
-        delegateProxy?.onClose = nil
         delegateProxy = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
@@ -128,8 +144,7 @@ final class SyncSocketClient {
 
         let cfg = URLSessionConfiguration.default
         cfg.waitsForConnectivity = false
-        let proxy = SyncSocketDelegateProxy()
-        proxy.onClose = { [weak self] closedTask, code in
+        let proxy = SyncSocketDelegateProxy { [weak self] closedTask, code in
             Task { @MainActor in
                 self?.handleDisconnect(ws: closedTask, closeCode: code)
             }
@@ -267,6 +282,7 @@ final class SyncSocketClient {
                 let refreshed = await refresher()
                 guard !Task.isCancelled, !self.stopped, !self.sleeping else { return }
                 if refreshed != nil {
+                    self.reconnectTask = nil
                     self.attempt = 0
                     self.connect()
                 } else {
@@ -286,6 +302,7 @@ final class SyncSocketClient {
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
             guard !Task.isCancelled, let self, !self.stopped, !self.sleeping else { return }
+            self.reconnectTask = nil
             self.connect()
         }
     }

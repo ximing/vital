@@ -152,7 +152,7 @@ struct InboxView: View {
                     Text("这里还没有收集条目")
                         .font(.system(size: 13.5))
                         .foregroundStyle(Theme.muted)
-                    Text("按 ⌘⇧N 或直接拖入文本、链接、图片与 PDF")
+                    Text("按 ⌘⇧N 或直接拖入文本、链接、图片与视频")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.tertiary)
                 }
@@ -267,12 +267,25 @@ struct InboxView: View {
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
 
-                    Button {
-                        Task { await store.convertInboxToTask(item) }
-                    } label: {
-                        Label("转待办", systemImage: "checklist")
+                    if item.status == "converted", let taskId = item.convertedTaskId {
+                        Button {
+                            store.activeSection = .todos
+                            Task {
+                                let targetList = store.tasks.first(where: { $0.id == taskId })?.listId ?? SmartListId.today.rawValue
+                                await store.openTaskDeepLink(listId: targetList, taskId: taskId)
+                            }
+                        } label: {
+                            Label("查看待办", systemImage: "arrow.up.forward.app")
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    } else {
+                        Button {
+                            Task { await store.convertInboxToTask(item) }
+                        } label: {
+                            Label("转待办", systemImage: "checklist")
+                        }
+                        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
                     }
-                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
 
                     Button {
                         if editingMode {
@@ -328,26 +341,29 @@ struct InboxView: View {
 
                 // Metadata bar: Thread & Tags
                 HStack(spacing: 10) {
-                    HStack(spacing: 5) {
-                        Text("线程:")
-                            .font(.system(size: 11.5))
+                    HStack(spacing: 6) {
+                        Text("线程")
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(Theme.tertiary)
-                        Picker("", selection: Binding(
-                            get: { item.outcomeId ?? "" },
-                            set: { next in
-                                Task {
-                                    await store.updateInboxItem(item, fields: ["outcomeId": next.isEmpty ? NSNull() : next])
+                            .fixedSize()
+                        VitalDropdown(
+                            options: [VitalMenuOption(value: "", label: "未归属")]
+                                + store.outcomes.map { VitalMenuOption(value: $0.id, label: $0.name, icon: "point.3.connected.trianglepath.dotted") },
+                            selection: Binding(
+                                get: { item.outcomeId ?? "" },
+                                set: { next in
+                                    Task {
+                                        await store.updateInboxItem(item, fields: ["outcomeId": next.isEmpty ? NSNull() : next])
+                                    }
                                 }
-                            }
-                        )) {
-                            Text("未归属").tag("")
-                            ForEach(store.outcomes) { o in
-                                Text(o.name).tag(o.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 150)
+                            ),
+                            placeholder: "未归属",
+                            leadingIcon: "point.3.connected.trianglepath.dotted",
+                            compact: true
+                        )
+                        .frame(width: 184)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
 
                     Divider().frame(height: 14).overlay(Theme.hairline)
 
@@ -419,8 +435,10 @@ struct InboxView: View {
                             placeholder: "编辑 Markdown 正文（⌘↵ 保存）…",
                             onCommit: { saveEdits(item) }
                         )
+                        .id(item.id)
                         .padding(8)
                         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 1))
                         HStack {
                             Spacer()
                             Button("取消") { editingMode = false }
@@ -428,6 +446,7 @@ struct InboxView: View {
                             Button("保存修改 (⌘↵)") { saveEdits(item) }
                                 .buttonStyle(VitalPrimaryButtonStyle(compact: true))
                                 .keyboardShortcut(.return, modifiers: .command)
+                                .disabled(editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                     .padding(20)
@@ -512,8 +531,15 @@ struct InboxView: View {
     private func assetCard(_ asset: InboxAsset) -> some View {
         let isImage = asset.mime.hasPrefix("image/")
         Button {
-            if let urlStr = asset.url, let url = VitalProtocol.externalSafeURL(urlStr) {
-                NSWorkspace.shared.open(url)
+            Task {
+                // Refresh presigned attachment URL before opening externally so expired links never 403.
+                let freshURL = await store.resolveUploadURL(attachmentId: asset.attachmentId)
+                    ?? asset.url.flatMap(VitalProtocol.externalSafeURL)
+                if let url = freshURL {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    store.showToast("无法获取附件访问链接", isError: true)
+                }
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -649,6 +675,20 @@ struct InboxView: View {
                     guard let str else { return }
                     Task { @MainActor in
                         store.handleSystemServiceCapture(text: str, fileURLs: [])
+                    }
+                }
+                return
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.png.identifier) { data, _ in
+                    guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return }
+                    let filename = "drop-\(Int(Date().timeIntervalSince1970)).png"
+                    Task { @MainActor in
+                        if selectedItem != nil {
+                            await store.uploadAssetToSelectedInbox(data: data, mime: "image/png", filename: filename)
+                        } else {
+                            store.handleSystemServiceCapture(text: nil, fileURLs: [], imageData: (data, "image/png", filename))
+                        }
                     }
                 }
                 return

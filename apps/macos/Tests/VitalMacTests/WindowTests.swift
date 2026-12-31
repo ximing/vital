@@ -39,10 +39,10 @@ final class WindowTests: XCTestCase {
             id: "t-1", listId: "list-work", parentId: nil, outcomeId: "out-1",
             title: "完成 Vital macOS 原生 Swift 首期验收",
             notes: "## 检查项\n- 统一账号 PKCE 登录\n- EventKit 系统日历同步\n- 置顶悬浮强提醒卡片",
-            status: .doing, priority: 3, pinned: true, estimateMinutes: 45, deferCount: 0, delegable: true,
+            status: .doing, priority: 0, pinned: true, estimateMinutes: 45, deferCount: 0, delegable: true,
             habitId: nil, habitSeq: nil, calendarKey: nil, agentScheduled: false, isMilestone: true,
-            dueAt: nowISO, startAt: nil, reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: nowISO,
-            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            dueAt: nowISO, startAt: nowISO, reminderMode: "offset", reminderOffsetMinutes: 15, reminderAt: nowISO,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: "weekdays", recurrenceDtstart: nil,
             completedAt: nil, completionId: nil, sortOrder: 0, tagIds: ["tag-1", "tag-2"], deletedAt: nil,
             createdAt: nowISO, updatedAt: nowISO
         )
@@ -50,7 +50,7 @@ final class WindowTests: XCTestCase {
             id: "t-2", listId: "list-inbox", parentId: nil, outcomeId: "out-2",
             title: "复核年底桌面端发布说明",
             notes: "保留 Tauri 三端包，同时挂载 Vital-Native DMG。",
-            status: .todo, priority: 1, pinned: false, estimateMinutes: 20, deferCount: 0, delegable: false,
+            status: .todo, priority: 3, pinned: false, estimateMinutes: 20, deferCount: 0, delegable: false,
             habitId: nil, habitSeq: nil, calendarKey: "mac:cal-demo-1", agentScheduled: false, isMilestone: false,
             dueAt: nowISO, startAt: nil, reminderMode: nil, reminderOffsetMinutes: nil, reminderAt: nil,
             isAllDay: true, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
@@ -182,7 +182,7 @@ final class WindowTests: XCTestCase {
         _ = RootView(store: reportsStore)
         _ = SettingsView(store: todayStore)
         _ = DesktopWidgetBodyView(store: todayStore)
-        _ = StickyAlertBodyView(state: alertState, onOpen: { _ in }, onDismiss: { _ in }, onDismissAll: {})
+        _ = StickyAlertBodyView(state: alertState, onOpen: { _ in }, onSnooze: { _ in }, onDismiss: { _ in }, onDismissAll: {})
 
         let hasWindowServer = (CGSessionCopyCurrentDictionary() != nil)
         let isHeadlessCI = (ProcessInfo.processInfo.environment["CI"] != nil && outDir == nil)
@@ -193,12 +193,14 @@ final class WindowTests: XCTestCase {
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: false, to: outDir?.appendingPathComponent("today-light.png"))
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("today-dark.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: false, to: outDir?.appendingPathComponent("todos-light.png"))
+        try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: true, to: outDir?.appendingPathComponent("todos-dark.png"))
         try render(RootView(store: scheduleStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("schedule-dark.png"))
         try render(RootView(store: inboxStore), size: CGSize(width: 1180, height: 760), dark: false, to: outDir?.appendingPathComponent("inbox-light.png"))
         try render(RootView(store: reportsStore), size: CGSize(width: 1180, height: 760), dark: true, to: outDir?.appendingPathComponent("reports-dark.png"))
         try render(DesktopWidgetBodyView(store: todayStore), size: VitalWidgetPlacement.size, dark: false, to: outDir?.appendingPathComponent("widget-light.png"))
-        try render(StickyAlertBodyView(state: alertState, onOpen: { _ in }, onDismiss: { _ in }, onDismissAll: {}), size: StickyAlertController.panelSize, dark: true, to: outDir?.appendingPathComponent("sticky-alert-dark.png"))
-        try render(SettingsView(store: todayStore), size: CGSize(width: 540, height: 610), dark: false, to: outDir?.appendingPathComponent("settings-light.png"))
+        try render(StickyAlertBodyView(state: alertState, onOpen: { _ in }, onSnooze: { _ in }, onDismiss: { _ in }, onDismissAll: {}), size: StickyAlertController.panelSize, dark: true, to: outDir?.appendingPathComponent("sticky-alert-dark.png"))
+        try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 660), dark: false, to: outDir?.appendingPathComponent("settings-light.png"))
+        try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 660), dark: true, to: outDir?.appendingPathComponent("settings-dark.png"))
     }
 
     private func render<V: View>(_ view: V, size: CGSize, dark: Bool, to fileURL: URL?) throws {

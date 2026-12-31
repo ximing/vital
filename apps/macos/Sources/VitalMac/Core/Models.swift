@@ -599,7 +599,7 @@ struct ReportReviewTask: Codable, Equatable, Identifiable {
     let completedAt: String?
     let completionId: String?
     let listId: String
-    var id: String { taskId }
+    var id: String { completionId ?? taskId }
 }
 
 struct ReportCarriedTask: Codable, Equatable, Identifiable {

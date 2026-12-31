@@ -210,7 +210,11 @@ final class VitalAPI: @unchecked Sendable {
             auth: auth,
             extraHeaders: extraHeaders
         )
-        if http.statusCode == 401 && auth && !refreshToken.isEmpty {
+        if http.statusCode == 401 && auth {
+            if refreshToken.isEmpty {
+                onAuthInvalidated?()
+                return (data, http)
+            }
             // If another concurrent request already rotated the access token, retry immediately without refreshing again.
             if accessToken == sentToken || accessToken.isEmpty {
                 _ = try await forceRefreshSession()

@@ -29,6 +29,8 @@ final class StickyAlertController: NSObject {
     static let panelSize = CGSize(width: 368, height: 168)
     let state = StickyAlertState()
     private var panel: VitalFloatingAlertPanel?
+    private var attentionRequestId: Int?
+    private var snoozeTasks: [String: Task<Void, Never>] = [:]
     private let onOpenURL: (String) -> Void
 
     init(onOpenURL: @escaping (String) -> Void) {
@@ -37,13 +39,33 @@ final class StickyAlertController: NSObject {
     }
 
     func enqueue(_ item: StickyAlertItem) {
+        snoozeTasks.removeValue(forKey: item.id)?.cancel()
         state.push(item)
         presentPanel()
-        NSApp.requestUserAttention(.criticalRequest)
+        if let prev = attentionRequestId {
+            NSApp.cancelUserAttentionRequest(prev)
+        }
+        attentionRequestId = NSApp.requestUserAttention(.criticalRequest)
+    }
+
+    func snooze(_ item: StickyAlertItem, minutes: Int = 10) {
+        state.dismiss(id: item.id)
+        closeIfEmpty()
+        snoozeTasks.removeValue(forKey: item.id)?.cancel()
+        snoozeTasks[item.id] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.snoozeTasks.removeValue(forKey: item.id)
+            self?.enqueue(item)
+        }
     }
 
     func closeIfEmpty() {
         if state.items.isEmpty {
+            if let req = attentionRequestId {
+                NSApp.cancelUserAttentionRequest(req)
+                attentionRequestId = nil
+            }
             panel?.orderOut(nil)
             panel = nil
         }
@@ -69,15 +91,22 @@ final class StickyAlertController: NSObject {
             let hosting = NSHostingView(rootView: StickyAlertBodyView(
                 state: state,
                 onOpen: { [weak self] item in
+                    self?.snoozeTasks.removeValue(forKey: item.id)?.cancel()
                     self?.state.dismiss(id: item.id)
                     self?.closeIfEmpty()
                     self?.onOpenURL(item.url)
                 },
+                onSnooze: { [weak self] item in
+                    self?.snooze(item, minutes: 10)
+                },
                 onDismiss: { [weak self] id in
+                    self?.snoozeTasks.removeValue(forKey: id)?.cancel()
                     self?.state.dismiss(id: id)
                     self?.closeIfEmpty()
                 },
                 onDismissAll: { [weak self] in
+                    self?.snoozeTasks.values.forEach { $0.cancel() }
+                    self?.snoozeTasks.removeAll()
                     self?.state.clearAll()
                     self?.closeIfEmpty()
                 }
@@ -100,6 +129,7 @@ final class StickyAlertController: NSObject {
 struct StickyAlertBodyView: View {
     @ObservedObject var state: StickyAlertState
     let onOpen: (StickyAlertItem) -> Void
+    let onSnooze: (StickyAlertItem) -> Void
     let onDismiss: (String) -> Void
     let onDismissAll: () -> Void
 
@@ -129,6 +159,7 @@ struct StickyAlertBodyView: View {
                             .frame(width: 22, height: 22)
                     }
                     .buttonStyle(.plain)
+                    .help("关闭提醒")
                 }
 
                 Text(current.title)
@@ -151,7 +182,7 @@ struct StickyAlertBodyView: View {
                             .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     }
                     Spacer()
-                    Button("稍后处理") { onDismiss(current.id) }
+                    Button("10 分钟后") { onSnooze(current) }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     Button("前往查看") { onOpen(current) }
                         .buttonStyle(VitalPrimaryButtonStyle(compact: true))
@@ -165,6 +196,7 @@ struct StickyAlertBodyView: View {
                     .strokeBorder(Theme.accent.opacity(0.45), lineWidth: 1.5)
             )
             .shadow(color: .black.opacity(0.2), radius: 18, y: 8)
+            .tint(Theme.accent)
         }
     }
 }

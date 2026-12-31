@@ -200,7 +200,10 @@ final class VitalStore: ObservableObject {
     private var scheduleGeneration: Int = 0
     private var searchGeneration: Int = 0
     private var pullingSync: Bool = false
+    private var pendingPullSync: Bool = false
     private var syncingCalendar: Bool = false
+    private var pendingCalendarSync: Bool = false
+    private var lastKnownYMD: String = VitalDate.ymd()
     private var lastLocalMutationAt: Date?
 
     private let transport: URLSession
@@ -287,6 +290,7 @@ final class VitalStore: ObservableObject {
 
     func flushDraftsSync() {
         accountStore.flushAllSync()
+        KeychainStore.flushSync()
     }
 
     private func markLocalMutation() {
@@ -483,7 +487,7 @@ final class VitalStore: ObservableObject {
             guard sessionGeneration == gen else { return }
             current.user = updated
             session = current
-            try? KeychainStore.saveSession(current)
+            KeychainStore.saveSessionAsync(current)
             if activeSection == .schedule {
                 await refreshSchedule()
             }
@@ -616,7 +620,9 @@ final class VitalStore: ObservableObject {
 
     func tick() {
         guard isAuthenticated, !asleep, online else { return }
+        if checkDayRolloverIfNeeded() { return }
         scanLocalDueNotifications()
+        syncWidgetAndBadge()
         if !offlineQueue.isEmpty && !flushingOfflineQueue {
             Task { await flushOfflineQueue() }
         }
@@ -630,12 +636,32 @@ final class VitalStore: ObservableObject {
                 Task { await syncMacCalendarNow(requestPermissionIfNeeded: false) }
             }
         }
-        if windowVisible {
+        if windowVisible && wsState != .connected {
             let sinceRefresh = Date().timeIntervalSince(lastFullRefreshAt ?? .distantPast)
             if sinceRefresh >= 120 {
                 Task { await pullIncrementalSync() }
             }
         }
+    }
+
+    @discardableResult
+    func checkDayRolloverIfNeeded() -> Bool {
+        let nowYMD = VitalDate.ymd()
+        guard nowYMD != lastKnownYMD else { return false }
+        lastKnownYMD = nowYMD
+        guard isAuthenticated else { return true }
+        Task {
+            await refreshToday()
+            await refreshHabits()
+            await refreshTodaySchedule()
+            await refreshTaskCounts()
+            if activeSection == .schedule {
+                await refreshSchedule()
+            } else if activeSection == .todos && selectedListId.hasPrefix("smart:") {
+                await loadTasks(listId: selectedListId, reset: true)
+            }
+        }
+        return true
     }
 
     func handleWillSleep() {
@@ -647,6 +673,13 @@ final class VitalStore: ObservableObject {
         asleep = false
         guard isAuthenticated else { return }
         syncSocket.resumeFromWake()
+        if checkDayRolloverIfNeeded() {
+            Task {
+                if !offlineQueue.isEmpty { await flushOfflineQueue() }
+                if calendarSyncEnabled { await syncMacCalendarNow(requestPermissionIfNeeded: false) }
+            }
+            return
+        }
         Task {
             if !offlineQueue.isEmpty {
                 await flushOfflineQueue()
@@ -660,6 +693,7 @@ final class VitalStore: ObservableObject {
 
     func refreshIfStaleOnWindowReopen() {
         guard isAuthenticated else { return }
+        if checkDayRolloverIfNeeded() { return }
         let stale = Date().timeIntervalSince(lastFullRefreshAt ?? .distantPast) > 30
         if stale || (activeSection == .reports && selectedReport == nil) || (activeSection == .todos && tasks.isEmpty) {
             Task { await refreshActiveSection() }
@@ -712,10 +746,20 @@ final class VitalStore: ObservableObject {
     }
 
     func pullIncrementalSync(isSelfEcho: Bool = false) async {
-        guard let api, let session, !pullingSync else { return }
+        guard let api, let session else { return }
+        if pullingSync {
+            pendingPullSync = true
+            return
+        }
         let gen = sessionGeneration
         pullingSync = true
-        defer { pullingSync = false }
+        defer {
+            pullingSync = false
+            if pendingPullSync && sessionGeneration == gen {
+                pendingPullSync = false
+                Task { [weak self] in await self?.pullIncrementalSync(isSelfEcho: false) }
+            }
+        }
 
         let savedCursor = accountStore.loadSyncCursor(origin: session.origin, userId: session.user.id)
         let since = savedCursor ?? VitalDate.formatISOUTC(Date().addingTimeInterval(-300))
@@ -725,6 +769,7 @@ final class VitalStore: ObservableObject {
         var changedInbox: [InboxItem] = []
         var changedReports: [ReportListItem] = []
         var pages = 0
+        var fetchedAnyPage = false
 
         do {
             while pages < 12 {
@@ -735,14 +780,18 @@ final class VitalStore: ObservableObject {
                 changedInbox.append(contentsOf: batch.inbox)
                 changedReports.append(contentsOf: batch.reports)
                 cursor = batch.nextSince
-                accountStore.saveSyncCursor(cursor, origin: session.origin, userId: session.user.id)
+                fetchedAnyPage = true
                 if !batch.truncated { break }
             }
         } catch {
+            // Do NOT advance cursor if mid-pagination failed — prevents permanently skipping earlier pages
             return
         }
 
         guard sessionGeneration == gen else { return }
+        if fetchedAnyPage {
+            accountStore.saveSyncCursor(cursor, origin: session.origin, userId: session.user.id)
+        }
 
         if !changedTasks.isEmpty {
             mergeTasks(changedTasks)
@@ -783,9 +832,21 @@ final class VitalStore: ObservableObject {
         scanLocalDueNotifications()
     }
 
+    private func descendantListIds(of rootId: String) -> Set<String> {
+        var result: Set<String> = [rootId]
+        var frontier: [String] = [rootId]
+        while let current = frontier.popLast() {
+            for child in lists where child.parentId == current && !result.contains(child.id) {
+                result.insert(child.id)
+                frontier.append(child.id)
+            }
+        }
+        return result
+    }
+
     private func belongsToSelectedList(_ item: VitalTask) -> Bool {
         if !selectedListId.hasPrefix("smart:") {
-            return item.listId == selectedListId
+            return descendantListIds(of: selectedListId).contains(item.listId)
         }
         let todayKey = VitalDate.ymd()
         switch selectedListId {
@@ -795,17 +856,24 @@ final class VitalStore: ObservableObject {
             if let start = VitalDate.parseISO(item.startAt), VitalDate.ymd(start) <= todayKey { return true }
             return false
         case SmartListId.inbox.rawValue:
-            return item.listId == defaultInboxListUUID() && (item.status == .todo || item.status == .doing)
+            return (item.status == .todo || item.status == .doing) && (item.listId == defaultInboxListUUID() || (item.dueAt == nil && item.startAt == nil))
         case SmartListId.upcoming.rawValue:
             guard item.status == .todo || item.status == .doing,
-                  let due = VitalDate.parseISO(item.dueAt),
                   let horizon = Calendar.current.date(byAdding: .day, value: 7, to: Calendar.current.startOfDay(for: Date())) else {
                 return false
             }
-            let dueKey = VitalDate.ymd(due)
-            return dueKey >= todayKey && dueKey <= VitalDate.ymd(horizon)
+            let horizonKey = VitalDate.ymd(horizon)
+            if let due = VitalDate.parseISO(item.dueAt) {
+                let k = VitalDate.ymd(due)
+                if k >= todayKey && k <= horizonKey { return true }
+            }
+            if let start = VitalDate.parseISO(item.startAt) {
+                let k = VitalDate.ymd(start)
+                if k >= todayKey && k <= horizonKey { return true }
+            }
+            return false
         case SmartListId.someday.rawValue:
-            return (item.status == .todo || item.status == .doing) && item.dueAt == nil
+            return (item.status == .todo || item.status == .doing) && item.dueAt == nil && item.startAt == nil
         case SmartListId.done.rawValue:
             return item.status == .done
         default:
@@ -820,10 +888,12 @@ final class VitalStore: ObservableObject {
                 map.removeValue(forKey: item.id)
             } else if belongsToSelectedList(item) {
                 map[item.id] = item
-            } else if !selectedListId.hasPrefix("smart:") && item.listId != selectedListId {
+            } else if let pid = item.parentId, map[pid] != nil {
+                // Keep subtasks of visible parent tasks
+                map[item.id] = item
+            } else if !selectedListId.hasPrefix("smart:") && !descendantListIds(of: selectedListId).contains(item.listId) {
                 map.removeValue(forKey: item.id)
             } else if selectedListId == SmartListId.today.rawValue {
-                // Keep recently completed today items, evict tasks rescheduled past today
                 if item.status == .done && map[item.id] != nil {
                     map[item.id] = item
                 } else {
@@ -927,7 +997,7 @@ final class VitalStore: ObservableObject {
                     var body: [String: Any] = [
                         "title": title,
                         "listId": listId,
-                        "priority": Int(op.payload["priority"] ?? "0") ?? 0,
+                        "priority": Int(op.payload["priority"] ?? "\(Theme.defaultTaskPriority)") ?? Theme.defaultTaskPriority,
                         "isAllDay": (op.payload["isAllDay"] ?? "true") == "true",
                         "timezone": session.user.timezone,
                     ]
@@ -941,26 +1011,41 @@ final class VitalStore: ObservableObject {
                     if let notes = op.payload["notes"], !notes.isEmpty { body["notes"] = notes }
                     _ = try await api.createTask(body: body)
                 case .completeTask:
-                    guard let tid = op.targetId else { continue }
+                    guard let tid = op.targetId else {
+                        offlineQueue.removeAll { $0.id == opId }
+                        accountStore.saveOfflineQueue(offlineQueue, origin: session.origin, userId: session.user.id)
+                        continue
+                    }
                     _ = try await api.completeTask(id: tid)
                 case .uncompleteTask:
-                    guard let tid = op.targetId else { continue }
+                    guard let tid = op.targetId else {
+                        offlineQueue.removeAll { $0.id == opId }
+                        accountStore.saveOfflineQueue(offlineQueue, origin: session.origin, userId: session.user.id)
+                        continue
+                    }
                     if let cid = op.payload["completionId"], !cid.isEmpty {
                         _ = try await api.uncompleteTask(id: tid, completionId: cid)
                     } else {
                         _ = try await api.patchTask(id: tid, body: ["status": "todo"])
                     }
                 case .tickHabit:
-                    guard let hid = op.targetId else { continue }
+                    guard let hid = op.targetId else {
+                        offlineQueue.removeAll { $0.id == opId }
+                        accountStore.saveOfflineQueue(offlineQueue, origin: session.origin, userId: session.user.id)
+                        continue
+                    }
                     _ = try await api.tickHabit(id: hid)
                 case .createInbox:
                     var body: [String: Any] = [
                         "title": op.payload["title"] ?? "离线收集",
                         "source": "manual",
                     ]
-                    if let url = op.payload["url"], !url.isEmpty { body["originalUrl"] = url }
+                    let cleanURL = Self.normalizedWebURL(op.payload["url"])
+                    if let url = cleanURL { body["originalUrl"] = url }
                     if let md = op.payload["markdown"], !md.isEmpty { body["markdown"] = md }
-                    _ = try await api.createInbox(body: body, idempotencyKey: op.id)
+                    // Server requires 64-hex SHA-256 `Idempotency-Key` AND rejects custom keys when `originalUrl` is set.
+                    let idemKey: String? = (cleanURL == nil) ? PKCEHelper.sha256Hex(op.id) : nil
+                    _ = try await api.createInbox(body: body, idempotencyKey: idemKey)
                 }
                 guard sessionGeneration == gen else { return }
                 // Persist incrementally so quitting mid-flush never replays already-succeeded ops
@@ -970,24 +1055,26 @@ final class VitalStore: ObservableObject {
             } catch VitalError.cancelled {
                 break
             } catch VitalError.network(let msg) {
+                guard sessionGeneration == gen else { return }
                 if let curIdx = offlineQueue.firstIndex(where: { $0.id == opId }) {
                     offlineQueue[curIdx].attempts += 1
                     offlineQueue[curIdx].lastError = msg
                     accountStore.saveOfflineQueue(offlineQueue, origin: session.origin, userId: session.user.id)
                 }
-                // Stop flushing remaining ops while network is down
                 break
             } catch let VitalError.server(status, _, msg) where status == 429 || status >= 500 {
-                // Retryable transient server error — preserve in queue
+                guard sessionGeneration == gen else { return }
                 if let curIdx = offlineQueue.firstIndex(where: { $0.id == opId }) {
                     offlineQueue[curIdx].attempts += 1
                     offlineQueue[curIdx].lastError = msg
                     accountStore.saveOfflineQueue(offlineQueue, origin: session.origin, userId: session.user.id)
                 }
+                // Stop flushing remaining ops to preserve chronological order & respect rate limit
+                break
             } catch VitalError.unauthorized {
                 break
             } catch {
-                // Permanent 4xx error — drop so it doesn't poison the queue and inform user
+                guard sessionGeneration == gen else { return }
                 op.lastError = error.localizedDescription
                 offlineQueue.removeAll { $0.id == opId }
                 accountStore.saveOfflineQueue(offlineQueue, origin: session.origin, userId: session.user.id)
@@ -1050,12 +1137,16 @@ final class VitalStore: ObservableObject {
 
     func logEnergy(level: Int, mood: String?, note: String?) async {
         guard let api else { return }
+        let gen = sessionGeneration
         do {
             let created = try await api.createEnergyLog(energy: level, mood: mood, note: note)
+            guard sessionGeneration == gen else { return }
             todayEnergyLogs.insert(created, at: 0)
             showToast("已记录当前精力（\(level)/5）")
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
@@ -1190,50 +1281,64 @@ final class VitalStore: ObservableObject {
 
     func createList(name: String, parentId: String? = nil) async {
         guard let api else { return }
+        let gen = sessionGeneration
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
             let created = try await api.createList(name: trimmed, parentId: parentId)
+            guard sessionGeneration == gen else { return }
             lists.append(created)
             selectedListId = created.id
             await loadTasks(listId: created.id, reset: true)
             showToast("已创建清单「\(created.name)」")
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
     func renameList(id: String, name: String) async {
         guard let api else { return }
+        let gen = sessionGeneration
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
             let updated = try await api.patchList(id: id, name: trimmed)
+            guard sessionGeneration == gen else { return }
             if let idx = lists.firstIndex(where: { $0.id == id }) {
                 lists[idx] = updated
             }
             showToast("已重命名清单")
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
     func deleteList(id: String) async {
         guard let api else { return }
+        let gen = sessionGeneration
         do {
             try await api.deleteList(id: id)
-            lists.removeAll { $0.id == id }
+            guard sessionGeneration == gen else { return }
+            await refreshListsTagsOutcomes()
+            await refreshTaskCounts()
             if selectedListId == id {
                 await loadTasks(listId: SmartListId.today.rawValue, reset: true)
             }
             showToast("已删除清单")
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
     func createTag(name: String) async -> VitalTag? {
         guard let api else { return nil }
+        let gen = sessionGeneration
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let existing = tags.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
@@ -1241,10 +1346,13 @@ final class VitalStore: ObservableObject {
         }
         do {
             let created = try await api.createTag(name: trimmed)
+            guard sessionGeneration == gen else { return nil }
             tags.append(created)
             return created
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
             return nil
         }
     }
@@ -1258,7 +1366,7 @@ final class VitalStore: ObservableObject {
         dueAt: Date? = nil,
         startAt: Date? = nil,
         isAllDay: Bool = true,
-        priority: Int = 0,
+        priority: Int = Theme.defaultTaskPriority,
         notes: String = "",
         parentId: String? = nil
     ) async -> VitalTask? {
@@ -1307,7 +1415,9 @@ final class VitalStore: ObservableObject {
             }
             guard sessionGeneration == gen else { return nil }
             markLocalMutation()
-            if belongsToSelectedList(created) {
+            let belongs = belongsToSelectedList(created)
+            let isChildOfVisibleParent = (parentId != nil && tasks.contains(where: { $0.id == parentId }))
+            if belongs || isChildOfVisibleParent {
                 tasks.removeAll { $0.id == created.id }
                 tasks.insert(created, at: 0)
             }
@@ -1475,6 +1585,9 @@ final class VitalStore: ObservableObject {
             replaceTaskLocally(updated)
             mergeTodayTasksInPlace([updated])
             clearTaskDraft(taskId: task.id)
+            if fields["listId"] != nil || fields["dueAt"] != nil || fields["dueYmd"] != nil || fields["status"] != nil {
+                await refreshTaskCounts()
+            }
             if activeSection == .schedule {
                 await refreshSchedule()
             }
@@ -1504,6 +1617,13 @@ final class VitalStore: ObservableObject {
             return true
         }
         return false
+    }
+
+    func fetchTaskReadOnly(id: String) async -> VitalTask? {
+        guard let api else { return nil }
+        let gen = sessionGeneration
+        guard let fresh = try? await api.getTask(id: id), sessionGeneration == gen else { return nil }
+        return fresh
     }
 
     func reloadSingleTask(id: String) async -> VitalTask? {
@@ -1618,7 +1738,7 @@ final class VitalStore: ObservableObject {
                 outcomes: dash.outcomes,
                 tasks: copy,
                 nextCursor: dash.nextCursor,
-                taskTotal: copy.filter { $0.status == .todo || $0.status == .doing }.count,
+                taskTotal: copy.filter { ($0.status == .todo || $0.status == .doing) && $0.habitId == nil }.count,
                 doneTodayCount: copy.filter { $0.status == .done }.count,
                 pulse: dash.pulse,
                 now: dash.now,
@@ -1712,10 +1832,20 @@ final class VitalStore: ObservableObject {
     }
 
     func syncMacCalendarNow(requestPermissionIfNeeded: Bool, forceUpload: Bool = false) async {
-        guard let api, !syncingCalendar else { return }
+        guard let api else { return }
+        if syncingCalendar {
+            pendingCalendarSync = true
+            return
+        }
         let gen = sessionGeneration
         syncingCalendar = true
-        defer { syncingCalendar = false }
+        defer {
+            syncingCalendar = false
+            if pendingCalendarSync && sessionGeneration == gen {
+                pendingCalendarSync = false
+                Task { [weak self] in await self?.syncMacCalendarNow(requestPermissionIfNeeded: false, forceUpload: false) }
+            }
+        }
         lastCalendarSyncAttemptAt = Date()
         if requestPermissionIfNeeded && calendarService.authorizationState == .notDetermined {
             let granted = await calendarService.requestFullAccess()
@@ -1744,6 +1874,7 @@ final class VitalStore: ObservableObject {
             }
             let result = try await api.syncDeviceCalendar(payload: payload)
             guard sessionGeneration == gen else { return }
+            markLocalMutation()
             calendarService.markPayloadSynced(payload)
             calendarLastSyncAt = Date()
             calendarSyncStatus = "已同步：新增 \(result.created) / 更新 \(result.updated) / 移除 \(result.removed)"
@@ -1794,6 +1925,9 @@ final class VitalStore: ObservableObject {
                     selectedInboxDetail = nil
                     selectedInboxMarkdown = ""
                 }
+            } else if let currentId = selectedInboxId, selectedInboxDetail == nil {
+                // Restore body if trimmed while window was closed
+                await selectInboxItem(currentId)
             }
         } catch {
             if sessionGeneration == sGen && inboxListGeneration == lGen {
@@ -1844,6 +1978,21 @@ final class VitalStore: ObservableObject {
         return nil
     }
 
+    static func normalizedWebURL(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withScheme: String
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            withScheme = trimmed
+        } else if !trimmed.contains("://") && !trimmed.contains(" ") && trimmed.contains(".") {
+            withScheme = "https://\(trimmed)"
+        } else {
+            return nil
+        }
+        return VitalProtocol.externalSafeURL(withScheme)?.absoluteString
+    }
+
     @discardableResult
     func captureInbox(
         title: String,
@@ -1859,32 +2008,43 @@ final class VitalStore: ObservableObject {
         }
 
         var body: [String: Any] = ["source": "manual"]
-        let trimmedURL = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawURL = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedURL = Self.normalizedWebURL(rawURL)
+        if let rawURL, !rawURL.isEmpty, normalizedURL == nil {
+            showToast("请输入有效的 http:// 或 https:// 网页链接", isError: true)
+            return false
+        }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedMd = markdown?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasUserNote = (trimmedMd?.isEmpty == false)
 
         do {
-            if let u = trimmedURL, !u.isEmpty {
-                // Always extract rich article content via async extract-jobs (preserving `contentJson`), keeping custom title if given.
+            if let u = normalizedURL {
                 if let preview = try? await api.extractInboxPreviewRaw(url: u), sessionGeneration == gen {
                     let extractedTitle = (preview["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     body["title"] = !trimmedTitle.isEmpty ? trimmedTitle : (extractedTitle?.isEmpty == false ? extractedTitle! : u)
                     body["originalUrl"] = (preview["originalUrl"] as? String) ?? u
                     if let canonical = preview["canonicalUrl"] as? String, !canonical.isEmpty { body["canonicalUrl"] = canonical }
-                    if let contentJson = preview["contentJson"], !(contentJson is NSNull) { body["contentJson"] = contentJson }
+                    // Server `docOnWrite` ignores `markdown` if `contentJson` is sent; preserve user note if typed!
+                    if !hasUserNote, let contentJson = preview["contentJson"], !(contentJson is NSNull) {
+                        body["contentJson"] = contentJson
+                    }
                     if let text = preview["extractedText"] as? String, !text.isEmpty { body["extractedText"] = text }
                     if let excerpt = preview["excerpt"] as? String, !excerpt.isEmpty { body["excerpt"] = excerpt }
                     if let byline = preview["byline"] as? String, !byline.isEmpty { body["byline"] = byline }
                     if let site = preview["siteName"] as? String, !site.isEmpty { body["siteName"] = site }
+                    if hasUserNote, let md = trimmedMd {
+                        let extractedBody = (preview["extractedText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        body["markdown"] = extractedBody.isEmpty ? md : "\(md)\n\n---\n\n\(extractedBody)"
+                    }
                 } else {
                     body["title"] = trimmedTitle.isEmpty ? u : trimmedTitle
                     body["originalUrl"] = u
+                    if let md = trimmedMd, !md.isEmpty { body["markdown"] = md }
                 }
             } else {
                 body["title"] = trimmedTitle.isEmpty ? (attachment?.filename ?? "未命名收集") : trimmedTitle
-            }
-            if let md = trimmedMd, !md.isEmpty {
-                body["markdown"] = md
+                if let md = trimmedMd, !md.isEmpty { body["markdown"] = md }
             }
             var created = try await api.createInbox(body: body)
             guard sessionGeneration == gen else { return false }
@@ -1902,8 +2062,8 @@ final class VitalStore: ObservableObject {
         } catch VitalError.network {
             guard sessionGeneration == gen else { return false }
             if attachment == nil {
-                var payload: [String: String] = ["title": trimmedTitle.isEmpty ? (trimmedURL ?? "离线收集") : trimmedTitle]
-                if let u = trimmedURL, !u.isEmpty { payload["url"] = u }
+                var payload: [String: String] = ["title": trimmedTitle.isEmpty ? (normalizedURL ?? "离线收集") : trimmedTitle]
+                if let u = normalizedURL { payload["url"] = u }
                 if let md = trimmedMd, !md.isEmpty { payload["markdown"] = md }
                 enqueueOffline(OfflineOperation(kind: .createInbox, payload: payload))
                 showToast("网络离线，收集已暂存，联网后自动同步")
@@ -2005,27 +2165,65 @@ final class VitalStore: ObservableObject {
 
     func convertInboxToTask(_ item: InboxItem) async {
         guard let api else { return }
+        let gen = sessionGeneration
+        let wasUnread = (item.status == "unread")
         do {
             let res = try await api.convertInbox(id: item.id, listId: defaultInboxListUUID())
+            guard sessionGeneration == gen else { return }
             markLocalMutation()
-            if let idx = inboxItems.firstIndex(where: { $0.id == item.id }) {
-                inboxItems[idx] = res.inbox
+            if inboxFilter == .all || inboxFilter == .converted {
+                if let idx = inboxItems.firstIndex(where: { $0.id == item.id }) {
+                    inboxItems[idx] = res.inbox
+                }
+                if selectedInboxId == item.id {
+                    selectedInboxDetail = res.inbox
+                }
+            } else {
+                inboxItems.removeAll { $0.id == item.id }
+                if selectedInboxId == item.id {
+                    selectedInboxId = inboxItems.first?.id
+                    if let next = selectedInboxId {
+                        await selectInboxItem(next)
+                    } else {
+                        selectedInboxDetail = nil
+                        selectedInboxMarkdown = ""
+                    }
+                }
             }
-            if selectedInboxId == item.id {
-                selectedInboxDetail = res.inbox
+            if wasUnread, let dash = todayDashboard {
+                let p = dash.pulse
+                todayDashboard = TodayDashboard(
+                    outcomes: dash.outcomes,
+                    tasks: dash.tasks,
+                    nextCursor: dash.nextCursor,
+                    taskTotal: dash.taskTotal,
+                    doneTodayCount: dash.doneTodayCount,
+                    pulse: TodayPulse(
+                        inboxPending: max(0, p.inboxPending - 1),
+                        reportStreak: p.reportStreak,
+                        todayReportId: p.todayReportId,
+                        upcomingDay: p.upcomingDay
+                    ),
+                    now: dash.now,
+                    generatedAt: dash.generatedAt
+                )
             }
             mergeTodayTasksInPlace([res.task])
             await refreshTaskCounts()
             showToast("已转为待办「\(res.task.title)」")
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
     func deleteInboxItem(_ item: InboxItem) async {
         guard let api else { return }
+        let gen = sessionGeneration
         do {
             try await api.deleteInbox(id: item.id)
+            guard sessionGeneration == gen else { return }
             markLocalMutation()
             inboxItems.removeAll { $0.id == item.id }
             if selectedInboxId == item.id {
@@ -2039,11 +2237,14 @@ final class VitalStore: ObservableObject {
             }
             showToast("已删除收集条目")
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
     func handleSystemServiceCapture(text: String?, fileURLs: [URL], imageData: (Data, String, String)? = nil) {
+        let gen = sessionGeneration
         quickCreatePendingMedia = nil
         if let imageData {
             quickCreatePendingMedia = imageData
@@ -2067,6 +2268,7 @@ final class VitalStore: ObservableObject {
                 let loaded: Data? = await Task.detached(priority: .userInitiated) {
                     try? Data(contentsOf: first)
                 }.value
+                guard self.sessionGeneration == gen else { return }
                 guard let data = loaded else {
                     self.quickCreateInitialText = filename
                     self.showQuickCreateInbox = true
@@ -2320,13 +2522,17 @@ final class VitalStore: ObservableObject {
 
     func deleteHabit(_ habit: VitalHabit) async {
         guard let api else { return }
+        let gen = sessionGeneration
         do {
             try await api.deleteHabit(id: habit.id)
+            guard sessionGeneration == gen else { return }
             markLocalMutation()
             habits.removeAll { $0.id == habit.id }
             showToast("已删除习惯")
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
@@ -2399,6 +2605,13 @@ final class VitalStore: ObservableObject {
             guard sessionGeneration == sGen, reportGeneration == rGen else { return }
             selectedReport = rep
             reportConflictMessage = nil
+            if let anchor = VitalDate.parseYMD(rep.periodStart) {
+                reportAnchorDate = min(anchor, Date())
+                if let ov = try? await api.getReportOverview(type: rep.type, at: rep.periodStart),
+                   sessionGeneration == sGen, reportGeneration == rGen {
+                    reportOverview = ov
+                }
+            }
             await loadReportReview(reportId: rep.id)
         } catch {
             if sessionGeneration == sGen && reportGeneration == rGen {
@@ -2423,18 +2636,28 @@ final class VitalStore: ObservableObject {
         silentToast: Bool = false
     ) async -> VitalReport? {
         guard let api else { return nil }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else {
+            if !silentToast { showToast("复盘标题不能为空", isError: true) }
+            return nil
+        }
         let gen = sessionGeneration
         reportConflictMessage = nil
         do {
             let saved = try await api.patchReport(
                 id: report.id,
                 revision: baseRevision ?? report.revision,
-                title: title,
+                title: cleanTitle,
                 bodyMd: bodyMd
             )
             guard sessionGeneration == gen else { return nil }
             markLocalMutation()
             selectedReport = saved
+            if let idx = reportList.firstIndex(where: { $0.id == saved.id }) {
+                reportList[idx].title = saved.title
+                reportList[idx].revision = saved.revision
+                reportList[idx].updatedAt = saved.updatedAt
+            }
             clearReportDraft(reportId: report.id)
             if !silentToast {
                 showToast("复盘已保存（v\(saved.revision)）")
@@ -2558,16 +2781,28 @@ final class VitalStore: ObservableObject {
         let count = taskCounts[SmartListId.today.rawValue] ?? openToday.count
         widget.todayRemainingCount = count
         let now = Date()
-        let todaySource = todayCalendarInstances.isEmpty ? calendarInstances : todayCalendarInstances
-        widget.nextEvent = todaySource
-            .filter { instance in
-                guard !instance.isAllDay, instance.status == .todo || instance.status == .doing else { return false }
-                guard let start = VitalDate.parseISO(instance.occurrenceAt) else { return false }
-                return start >= now.addingTimeInterval(-300)
+        let cal = Calendar.current
+        let tomorrowStart = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
+        // Strictly use dedicated `todayCalendarInstances` (never fall back to Schedule's browsed week) and sort by parsed `Date`.
+        widget.nextEvent = todayCalendarInstances
+            .compactMap { instance -> (CalendarInstance, Date)? in
+                guard !instance.isAllDay, instance.status == .todo || instance.status == .doing else { return nil }
+                guard let start = VitalDate.parseISO(instance.occurrenceAt) else { return nil }
+                guard start >= now.addingTimeInterval(-300) && start < tomorrowStart else { return nil }
+                return (instance, start)
             }
-            .sorted { $0.occurrenceAt < $1.occurrenceAt }
-            .first
+            .sorted { $0.1 < $1.1 }
+            .first?.0
         onBadgeChanged?(count)
+    }
+
+    func openInboxItemDeepLink(itemId: String) async {
+        if !inboxItems.contains(where: { $0.id == itemId }) {
+            inboxFilter = .all
+            inboxTagFilter = nil
+            await loadInbox(reset: true)
+        }
+        await selectInboxItem(itemId)
     }
 
     func submitWidgetQuickCapture() async {
@@ -2623,8 +2858,11 @@ final class VitalStore: ObservableObject {
         case .inbox(let itemId):
             onOpenMainWindow?(.inbox)
             Task {
-                await loadInbox(reset: true)
-                if let itemId { await selectInboxItem(itemId) }
+                if let itemId {
+                    await openInboxItemDeepLink(itemId: itemId)
+                } else {
+                    await loadInbox(reset: true)
+                }
             }
         case .habits:
             onOpenMainWindow?(.habits)

@@ -21,7 +21,15 @@ private final class EventKitWorker: @unchecked Sendable {
             queue.async {
                 let s = self.ensureStore()
                 s.requestFullAccessToEvents { granted, _ in
-                    continuation.resume(returning: granted)
+                    if granted {
+                        // Reset store after initial TCC approval so calendars populate immediately
+                        self.queue.async {
+                            self.store?.reset()
+                            continuation.resume(returning: true)
+                        }
+                    } else {
+                        continuation.resume(returning: false)
+                    }
                 }
             }
         }
@@ -85,7 +93,16 @@ private final class EventKitWorker: @unchecked Sendable {
 
                 let predicate = s.predicateForEvents(withStart: start, end: end, calendars: filteredCalendars)
                 let matched = s.events(matching: predicate).sorted { lhs, rhs in
-                    (lhs.startDate ?? .distantPast) < (rhs.startDate ?? .distantPast)
+                    let ls = lhs.startDate ?? .distantPast
+                    let rs = rhs.startDate ?? .distantPast
+                    if ls != rs { return ls < rs }
+                    let le = lhs.endDate ?? .distantPast
+                    let re = rhs.endDate ?? .distantPast
+                    if le != re { return le < re }
+                    let lt = lhs.title ?? ""
+                    let rt = rhs.title ?? ""
+                    if lt != rt { return lt < rt }
+                    return (lhs.eventIdentifier ?? "") < (rhs.eventIdentifier ?? "")
                 }
 
                 if matched.count > VitalProtocol.calendarEventCap {
@@ -199,7 +216,9 @@ final class CalendarSyncService {
     }
 
     func payloadDigest(_ payload: DeviceCalendarSyncPayload) -> String {
-        guard let data = try? JSONEncoder().encode(payload) else { return UUID().uuidString }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        guard let data = try? enc.encode(payload) else { return UUID().uuidString }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 

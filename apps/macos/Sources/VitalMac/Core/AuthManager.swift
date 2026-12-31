@@ -7,6 +7,7 @@ import Security
 enum KeychainStore {
     private static let service = VitalProtocol.bundleIdentifier
     private static let account = "session-v1"
+    private static let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.keychain", qos: .utility)
 
     private static var baseQuery: [String: Any] {
         [
@@ -16,27 +17,7 @@ enum KeychainStore {
         ]
     }
 
-    static func readSession() throws -> StoredSession? {
-        var query = baseQuery
-        query[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw VitalError.keychain(status)
-        }
-        return try? JSONDecoder().decode(StoredSession.self, from: data)
-    }
-
-    private static let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.keychain", qos: .utility)
-
-    static func saveSessionAsync(_ session: StoredSession?) {
-        ioQueue.async {
-            try? saveSession(session)
-        }
-    }
-
-    static func saveSession(_ session: StoredSession?) throws {
+    private static func writeOnQueue(_ session: StoredSession?) throws {
         guard let session else {
             let status = SecItemDelete(baseQuery as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
@@ -56,6 +37,36 @@ enum KeychainStore {
         guard status == errSecSuccess else {
             throw VitalError.keychain(status)
         }
+    }
+
+    static func readSession() throws -> StoredSession? {
+        try ioQueue.sync {
+            var query = baseQuery
+            query[kSecReturnData as String] = true
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess, let data = result as? Data else {
+                throw VitalError.keychain(status)
+            }
+            return try? JSONDecoder().decode(StoredSession.self, from: data)
+        }
+    }
+
+    static func saveSessionAsync(_ session: StoredSession?) {
+        ioQueue.async {
+            try? writeOnQueue(session)
+        }
+    }
+
+    static func saveSession(_ session: StoredSession?) throws {
+        try ioQueue.sync {
+            try writeOnQueue(session)
+        }
+    }
+
+    static func flushSync() {
+        ioQueue.sync {}
     }
 }
 

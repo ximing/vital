@@ -12,6 +12,10 @@ final class AccountStore {
     private var directoryCache: [String: URL] = [:]
     private var taskDraftCache: [String: [String: TaskDraft]] = [:]
     private var reportDraftCache: [String: [String: ReportDraft]] = [:]
+    private var syncCursorCache: [String: String] = [:]
+    private var shownNotifsCache: [String: [String]] = [:]
+    private var offlineQueueCache: [String: [OfflineOperation]] = [:]
+    private var selectedCalendarsCache: [String: Set<String>?] = [:]
     private var pendingWrites: [String: DispatchWorkItem] = [:]
 
     private static func makeEncoder() -> JSONEncoder {
@@ -257,17 +261,33 @@ final class AccountStore {
         }
     }
 
-    // MARK: - Sync Cursor
+    // MARK: - Sync Cursor (cached under lock so reads never see stale pre-ioQueue files)
 
     private func syncCursorURL(origin: String, userId: String) -> URL {
         accountDirectory(origin: origin, userId: userId).appendingPathComponent("sync-cursor.json")
     }
 
     func loadSyncCursor(origin: String, userId: String) -> String? {
-        read(String.self, from: syncCursorURL(origin: origin, userId: userId))
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        if let cached = syncCursorCache[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        guard let loaded = read(String.self, from: syncCursorURL(origin: origin, userId: userId)) else { return nil }
+        lock.lock()
+        if syncCursorCache[key] == nil { syncCursorCache[key] = loaded }
+        let res = syncCursorCache[key] ?? loaded
+        lock.unlock()
+        return res
     }
 
     func saveSyncCursor(_ cursor: String, origin: String, userId: String) {
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        syncCursorCache[key] = cursor
+        lock.unlock()
         let url = syncCursorURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in
             self?.writeAtomicallyOnIOQueue(cursor, to: url)
@@ -281,11 +301,27 @@ final class AccountStore {
     }
 
     func loadShownNotificationKeys(origin: String, userId: String) -> [String] {
-        read([String].self, from: shownNotifsURL(origin: origin, userId: userId)) ?? []
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        if let cached = shownNotifsCache[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let loaded = read([String].self, from: shownNotifsURL(origin: origin, userId: userId)) ?? []
+        lock.lock()
+        if shownNotifsCache[key] == nil { shownNotifsCache[key] = loaded }
+        let res = shownNotifsCache[key] ?? loaded
+        lock.unlock()
+        return res
     }
 
     func saveShownNotificationKeys(_ keys: [String], origin: String, userId: String) {
+        let key = accountKey(origin: origin, userId: userId)
         let trimmed = Array(keys.suffix(250))
+        lock.lock()
+        shownNotifsCache[key] = trimmed
+        lock.unlock()
         let url = shownNotifsURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in
             self?.writeAtomicallyOnIOQueue(trimmed, to: url)
@@ -299,10 +335,26 @@ final class AccountStore {
     }
 
     func loadOfflineQueue(origin: String, userId: String) -> [OfflineOperation] {
-        read([OfflineOperation].self, from: offlineQueueURL(origin: origin, userId: userId)) ?? []
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        if let cached = offlineQueueCache[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let loaded = read([OfflineOperation].self, from: offlineQueueURL(origin: origin, userId: userId)) ?? []
+        lock.lock()
+        if offlineQueueCache[key] == nil { offlineQueueCache[key] = loaded }
+        let res = offlineQueueCache[key] ?? loaded
+        lock.unlock()
+        return res
     }
 
     func saveOfflineQueue(_ queue: [OfflineOperation], origin: String, userId: String) {
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        offlineQueueCache[key] = queue
+        lock.unlock()
         let url = offlineQueueURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in
             self?.writeAtomicallyOnIOQueue(queue, to: url)
@@ -317,13 +369,26 @@ final class AccountStore {
 
     /// Returns `nil` when the user has not explicitly restricted calendars (sync all non-subscribed).
     func loadSelectedCalendarIds(origin: String, userId: String) -> Set<String>? {
-        guard let list = read([String].self, from: selectedCalendarsURL(origin: origin, userId: userId)) else {
-            return nil
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        if let cached = selectedCalendarsCache[key] {
+            lock.unlock()
+            return cached
         }
-        return Set(list)
+        lock.unlock()
+        let loaded: Set<String>? = read([String].self, from: selectedCalendarsURL(origin: origin, userId: userId)).map(Set.init)
+        lock.lock()
+        if selectedCalendarsCache[key] == nil { selectedCalendarsCache[key] = loaded }
+        let res = selectedCalendarsCache[key] ?? loaded
+        lock.unlock()
+        return res
     }
 
     func saveSelectedCalendarIds(_ ids: Set<String>?, origin: String, userId: String) {
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        selectedCalendarsCache[key] = ids
+        lock.unlock()
         let url = selectedCalendarsURL(origin: origin, userId: userId)
         ioQueue.async { [weak self] in
             guard let self else { return }

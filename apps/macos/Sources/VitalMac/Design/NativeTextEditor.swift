@@ -74,6 +74,9 @@ struct NativeTextEditor: NSViewRepresentable {
                 let len = min(r.length, max(0, maxLen - loc))
                 return NSValue(range: NSRange(location: loc, length: len))
             }
+            context.coordinator.isApplyingExternalUpdate = true
+            defer { context.coordinator.isApplyingExternalUpdate = false }
+
             let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
             if textView.window?.firstResponder === textView,
                textView.shouldChangeText(in: fullRange, replacementString: text) {
@@ -89,11 +92,13 @@ struct NativeTextEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativeTextEditor
+        var isApplyingExternalUpdate: Bool = false
         init(_ parent: NativeTextEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
-            guard let tv = notification.object as? VitalNSTextView else { return }
-            if !tv.hasMarkedText() {
+            guard !isApplyingExternalUpdate,
+                  let tv = notification.object as? VitalNSTextView else { return }
+            if !tv.hasMarkedText() && parent.text != tv.string {
                 parent.text = tv.string
             }
             tv.needsDisplay = true

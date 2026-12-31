@@ -5,15 +5,6 @@ struct HabitsView: View {
     @State private var showCreateSheet: Bool = false
     @State private var editingHabit: VitalHabit?
 
-    @State private var formName: String = ""
-    @State private var formKind: String = "daily"
-    @State private var formTargetCount: Int = 3
-    @State private var formWindowStart: String = ""
-    @State private var formWindowEnd: String = ""
-    @State private var formActive: Bool = true
-    @State private var formOutcomeId: String = ""
-    @State private var submitting: Bool = false
-
     var body: some View {
         let days35 = VitalDate.recentYMDs(count: 35)
         ScrollView {
@@ -37,13 +28,6 @@ struct HabitsView: View {
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
 
                     Button {
-                        formName = ""
-                        formKind = "daily"
-                        formTargetCount = 3
-                        formWindowStart = ""
-                        formWindowEnd = ""
-                        formActive = true
-                        formOutcomeId = ""
                         showCreateSheet = true
                     } label: {
                         Label("新建习惯", systemImage: "plus")
@@ -77,128 +61,11 @@ struct HabitsView: View {
         }
         .background(Theme.canvas)
         .sheet(isPresented: $showCreateSheet) {
-            habitFormSheet(title: "新建习惯", isEdit: false) {
-                guard !submitting else { return }
-                let name = formName
-                let kind = formKind
-                let count = formKind == "count" ? formTargetCount : nil
-                let ws = formWindowStart.trimmingCharacters(in: .whitespaces)
-                let we = formWindowEnd.trimmingCharacters(in: .whitespaces)
-                let oid = formOutcomeId.isEmpty ? nil : formOutcomeId
-                submitting = true
-                Task {
-                    defer { submitting = false }
-                    let ok = await store.createHabit(
-                        name: name,
-                        kind: kind,
-                        targetCount: count,
-                        windowStart: ws.isEmpty ? nil : ws,
-                        windowEnd: we.isEmpty ? nil : we,
-                        outcomeId: oid
-                    )
-                    if ok { showCreateSheet = false }
-                }
-            }
+            HabitFormSheet(store: store, editingHabit: nil)
         }
         .sheet(item: $editingHabit) { habit in
-            habitFormSheet(title: "编辑习惯", isEdit: true) {
-                guard !submitting else { return }
-                let name = formName
-                let count = habit.kind == "count" ? formTargetCount : nil
-                let ws = formWindowStart.trimmingCharacters(in: .whitespaces)
-                let we = formWindowEnd.trimmingCharacters(in: .whitespaces)
-                let active = formActive
-                let oid = formOutcomeId.isEmpty ? nil : formOutcomeId
-                submitting = true
-                Task {
-                    defer { submitting = false }
-                    let ok = await store.updateHabit(
-                        habit,
-                        name: name,
-                        targetCount: count,
-                        windowStart: ws.isEmpty ? nil : ws,
-                        windowEnd: we.isEmpty ? nil : we,
-                        active: active,
-                        outcomeId: oid
-                    )
-                    if ok { editingHabit = nil }
-                }
-            }
+            HabitFormSheet(store: store, editingHabit: habit)
         }
-    }
-
-    private func habitFormSheet(title: String, isEdit: Bool, onSave: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title)
-                .font(.system(size: 16, weight: .bold))
-            TextField("习惯名称（如：早起喝水、阅读 30 分钟）", text: $formName)
-                .textFieldStyle(.roundedBorder)
-
-            if !isEdit {
-                Picker("类型", selection: $formKind) {
-                    Text("每日一次").tag("daily")
-                    Text("按次计数").tag("count")
-                }
-                .pickerStyle(.segmented)
-            }
-
-            if formKind == "count" {
-                Stepper("每日目标：\(formTargetCount) 次", value: $formTargetCount, in: 1...99)
-                    .font(.system(size: 13))
-            }
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("开始时间窗（可选 HH:mm）")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.muted)
-                    TextField("07:00", text: $formWindowStart)
-                        .textFieldStyle(.roundedBorder)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("结束时间窗（可选 HH:mm）")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.muted)
-                    TextField("22:00", text: $formWindowEnd)
-                        .textFieldStyle(.roundedBorder)
-                }
-            }
-
-            HStack {
-                Text("关联线程")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.muted)
-                Spacer()
-                Picker("", selection: $formOutcomeId) {
-                    Text("无").tag("")
-                    ForEach(store.outcomes) { o in
-                        Text(o.name).tag(o.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 210)
-            }
-
-            if isEdit {
-                Toggle("启用该习惯", isOn: $formActive)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 13))
-            }
-
-            HStack {
-                Spacer()
-                Button("取消") {
-                    showCreateSheet = false
-                    editingHabit = nil
-                }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                Button(isEdit ? "保存" : "创建") { onSave() }
-                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                    .disabled(submitting || formName.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 390)
     }
 
     private func habitCard(_ habit: VitalHabit, days35: [String]) -> some View {
@@ -249,14 +116,8 @@ struct HabitsView: View {
                     Button("今日打卡 +1") {
                         Task { await store.tickHabit(habit) }
                     }
+                    .disabled(!habit.active || done)
                     Button("编辑习惯…") {
-                        formName = habit.name
-                        formKind = habit.kind
-                        formTargetCount = habit.targetCount ?? 3
-                        formWindowStart = habit.windowStart ?? ""
-                        formWindowEnd = habit.windowEnd ?? ""
-                        formActive = habit.active
-                        formOutcomeId = habit.outcomeId ?? ""
                         editingHabit = habit
                     }
                     Divider()
@@ -289,5 +150,138 @@ struct HabitsView: View {
         .opacity(habit.active ? 1.0 : 0.72)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+}
+
+/// Isolated modal view so typing in the habit form never re-renders all N × 35 heatmap cells in `HabitsView`.
+private struct HabitFormSheet: View {
+    @ObservedObject var store: VitalStore
+    let editingHabit: VitalHabit?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name: String = ""
+    @State private var kind: String = "daily"
+    @State private var targetCount: Int = 3
+    @State private var windowStart: String = ""
+    @State private var windowEnd: String = ""
+    @State private var active: Bool = true
+    @State private var outcomeId: String = ""
+    @State private var submitting: Bool = false
+
+    private var isEdit: Bool { editingHabit != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(isEdit ? "编辑习惯" : "新建习惯")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Theme.ink)
+
+            VitalTextField(placeholder: "习惯名称（如：早起喝水、阅读 30 分钟）", text: $name)
+
+            if !isEdit {
+                VitalSegmentedControl(
+                    options: [
+                        VitalSegmentedOption(value: "daily", label: "每日一次"),
+                        VitalSegmentedOption(value: "count", label: "按次计数"),
+                    ],
+                    selection: $kind
+                )
+            }
+
+            if kind == "count" {
+                VitalStepper(label: "每日目标", value: $targetCount, range: 1...99, unit: " 次")
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("开始时间窗（可选 HH:mm）")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.muted)
+                    VitalTextField(placeholder: "07:00", text: $windowStart, fontSize: 12.5, monospaced: true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("结束时间窗（可选 HH:mm）")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.muted)
+                    VitalTextField(placeholder: "22:00", text: $windowEnd, fontSize: 12.5, monospaced: true)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("关联线程")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.muted)
+                VitalDropdown(
+                    options: [VitalMenuOption(value: "", label: "无")]
+                        + store.outcomes.map { VitalMenuOption(value: $0.id, label: $0.name, icon: "point.3.connected.trianglepath.dotted") },
+                    selection: $outcomeId,
+                    placeholder: "无",
+                    leadingIcon: "point.3.connected.trianglepath.dotted"
+                )
+            }
+
+            if isEdit {
+                VitalCheckbox(label: "启用该习惯", isOn: $active)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                Button(isEdit ? "保存" : "创建") { submit() }
+                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .disabled(submitting || name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .background(Theme.surface)
+        .tint(Theme.accent)
+        .onAppear {
+            if let habit = editingHabit {
+                name = habit.name
+                kind = habit.kind
+                targetCount = habit.targetCount ?? 3
+                windowStart = habit.windowStart ?? ""
+                windowEnd = habit.windowEnd ?? ""
+                active = habit.active
+                outcomeId = habit.outcomeId ?? ""
+            }
+        }
+    }
+
+    private func submit() {
+        guard !submitting else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        let ws = windowStart.trimmingCharacters(in: .whitespaces)
+        let we = windowEnd.trimmingCharacters(in: .whitespaces)
+        let oid = outcomeId.isEmpty ? nil : outcomeId
+        submitting = true
+        Task {
+            defer { submitting = false }
+            let ok: Bool
+            if let habit = editingHabit {
+                ok = await store.updateHabit(
+                    habit,
+                    name: cleanName,
+                    targetCount: habit.kind == "count" ? targetCount : nil,
+                    windowStart: ws.isEmpty ? nil : ws,
+                    windowEnd: we.isEmpty ? nil : we,
+                    active: active,
+                    outcomeId: oid
+                )
+            } else {
+                ok = await store.createHabit(
+                    name: cleanName,
+                    kind: kind,
+                    targetCount: kind == "count" ? targetCount : nil,
+                    windowStart: ws.isEmpty ? nil : ws,
+                    windowEnd: we.isEmpty ? nil : we,
+                    outcomeId: oid
+                )
+            }
+            if ok { dismiss() }
+        }
     }
 }

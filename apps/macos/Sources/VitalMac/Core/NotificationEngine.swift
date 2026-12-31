@@ -133,8 +133,10 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
                 }
             }
 
-            // 3. Due instant reminder (`reminderMode == "due"` or unconfigured timed due date)
-            if !task.isAllDay, let due = VitalDate.parseISO(task.dueAt) {
+            // 3. Due instant reminder (ONLY when reminderMode is unset or "due" — never for "none", "offset", or "custom")
+            if !task.isAllDay,
+               (task.reminderMode == nil || task.reminderMode == "due"),
+               let due = VitalDate.parseISO(task.dueAt) {
                 let delta = now.timeIntervalSince(due)
                 if delta >= 0 && delta <= lookback {
                     let key = "local:due:\(task.id):\(task.dueAt ?? "")"

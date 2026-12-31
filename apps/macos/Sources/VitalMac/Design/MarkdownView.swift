@@ -1,23 +1,40 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// Bounded in-memory image cache for Inbox reader & attachment galleries (auto-purged when window closes).
+/// Costs are estimated from decoded bitmap dimensions (`w * h * 4`) to bound real RAM accurately.
 @MainActor
 final class RemoteImageCache {
     static let shared = RemoteImageCache()
     private let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 80
-        c.totalCostLimit = 32 * 1024 * 1024
+        c.countLimit = 60
+        c.totalCostLimit = 48 * 1024 * 1024
         return c
+    }()
+
+    static let imageSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg)
     }()
 
     func image(for key: String) -> NSImage? {
         cache.object(forKey: key as NSString)
     }
 
-    func store(_ image: NSImage, for key: String, byteCost: Int) {
-        cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
+    func store(_ image: NSImage, for key: String) {
+        let pixelCost: Int
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            pixelCost = rep.pixelsWide * rep.pixelsHigh * 4
+        } else {
+            pixelCost = max(64 * 1024, Int(image.size.width * image.size.height * 4))
+        }
+        cache.setObject(image, forKey: key as NSString, cost: pixelCost)
     }
 
     func clear() {
@@ -26,7 +43,7 @@ final class RemoteImageCache {
 }
 
 /// Cached remote image view that validates URL safety, reuses `RemoteImageCache`,
-/// and refreshes expired signed S3 URLs via `resolveRefreshURL` when available.
+/// decodes image bytes off the main actor, clears stale images on item switch, and handles task cancellation cleanly.
 struct CachedRemoteImageView: View {
     let urlString: String?
     let attachmentId: String?
@@ -37,7 +54,6 @@ struct CachedRemoteImageView: View {
 
     @State private var image: NSImage?
     @State private var failed: Bool = false
-    @State private var loading: Bool = false
 
     private var cacheKey: String {
         if let attachmentId, !attachmentId.isEmpty { return "att:\(attachmentId)" }
@@ -69,7 +85,8 @@ struct CachedRemoteImageView: View {
 
     private func loadImage() async {
         guard !cacheKey.isEmpty else {
-            failed = true
+            self.image = nil
+            self.failed = true
             return
         }
         if let cached = RemoteImageCache.shared.image(for: cacheKey) {
@@ -77,29 +94,52 @@ struct CachedRemoteImageView: View {
             self.failed = false
             return
         }
-        loading = true
-        failed = false
-        defer { loading = false }
+        // Immediately clear previous article's image so stale images never linger during load or failure
+        self.image = nil
+        self.failed = false
 
+        let key = cacheKey
         if let urlStr = urlString, let url = VitalProtocol.externalSafeURL(urlStr) {
-            if await fetchAndCache(url: url) { return }
+            if await fetchAndCache(url: url, key: key) { return }
+            if Task.isCancelled { return }
         }
         if let attachmentId, let resolver = resolveRefreshURL, let freshURL = await resolver(attachmentId) {
-            if await fetchAndCache(url: freshURL) { return }
+            if Task.isCancelled { return }
+            if await fetchAndCache(url: freshURL, key: key) { return }
         }
-        failed = true
+        if !Task.isCancelled {
+            self.failed = true
+        }
     }
 
-    private func fetchAndCache(url: URL) async -> Bool {
+    private func fetchAndCache(url: URL, key: String) async -> Bool {
         do {
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 15
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let decoded = NSImage(data: data) else {
+            let (data, resp) = try await RemoteImageCache.imageSession.data(from: url)
+            if Task.isCancelled { return false }
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 return false
             }
-            RemoteImageCache.shared.store(decoded, for: cacheKey, byteCost: data.count)
+            let decodedCG: CGImage? = await Task.detached(priority: .utility) {
+                guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1600,
+                ]
+                return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+                    ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
+            }.value
+            if Task.isCancelled { return false }
+            let decoded: NSImage
+            if let cg = decodedCG {
+                decoded = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            } else if let fallback = NSImage(data: data) {
+                decoded = fallback
+            } else {
+                return false
+            }
+            RemoteImageCache.shared.store(decoded, for: key)
             self.image = decoded
             return true
         } catch {
@@ -153,6 +193,27 @@ struct MarkdownDocumentView: View {
         pattern: #"^/api/v1/uploads/([0-9a-fA-F-]{36})$"#,
         options: []
     )
+
+    private final class ParsedBlocksBox: NSObject {
+        let blocks: [Block]
+        init(_ blocks: [Block]) { self.blocks = blocks }
+    }
+
+    private static let blockCache: NSCache<NSString, ParsedBlocksBox> = {
+        let c = NSCache<NSString, ParsedBlocksBox>()
+        c.countLimit = 40
+        return c
+    }()
+
+    private static func cachedBlocks(for markdown: String) -> [Block] {
+        let key = markdown as NSString
+        if let hit = blockCache.object(forKey: key) {
+            return hit.blocks
+        }
+        let parsed = parseBlocks(from: markdown)
+        blockCache.setObject(ParsedBlocksBox(parsed), forKey: key)
+        return parsed
+    }
 
     private static func parseBlocks(from markdown: String) -> [Block] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -307,7 +368,7 @@ struct MarkdownDocumentView: View {
     }
 
     var body: some View {
-        let parsedBlocks = Self.parseBlocks(from: markdown)
+        let parsedBlocks = Self.cachedBlocks(for: markdown)
         LazyVStack(alignment: .leading, spacing: 10) {
             ForEach(parsedBlocks) { block in
                 switch block.kind {

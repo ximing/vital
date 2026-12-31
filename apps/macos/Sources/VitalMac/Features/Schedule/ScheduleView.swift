@@ -2,11 +2,13 @@ import SwiftUI
 
 struct ScheduleView: View {
     @ObservedObject var store: VitalStore
-    @State private var showNewEventSheet: Bool = false
-    @State private var eventTitle: String = ""
-    @State private var eventStart: Date = Date()
-    @State private var eventEnd: Date = Date().addingTimeInterval(3600)
-    @State private var eventAllDay: Bool = false
+    @State private var draftSheetContext: NewEventContext?
+
+    private struct NewEventContext: Identifiable {
+        let id = UUID()
+        let start: Date
+        let allDay: Bool
+    }
 
     private let hourHeight: CGFloat = 54
 
@@ -31,49 +33,8 @@ struct ScheduleView: View {
             timelineGrid
         }
         .background(Theme.canvas)
-        .sheet(isPresented: $showNewEventSheet) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("新建日程")
-                    .font(.system(size: 16, weight: .bold))
-                TextField("日程标题", text: $eventTitle)
-                    .textFieldStyle(.roundedBorder)
-                DatePicker("开始时间", selection: $eventStart, displayedComponents: eventAllDay ? [.date] : [.date, .hourAndMinute])
-                    .onChange(of: eventStart) { _, next in
-                        if eventEnd <= next {
-                            eventEnd = next.addingTimeInterval(3600)
-                        }
-                    }
-                if !eventAllDay {
-                    DatePicker("结束时间", selection: $eventEnd, in: eventStart..., displayedComponents: [.date, .hourAndMinute])
-                }
-                Toggle("全天日程", isOn: $eventAllDay)
-                    .toggleStyle(.checkbox)
-                HStack {
-                    Spacer()
-                    Button("取消") { showNewEventSheet = false }
-                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    Button("创建") {
-                        let t = eventTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !t.isEmpty else { return }
-                        showNewEventSheet = false
-                        eventTitle = ""
-                        Task {
-                            _ = await store.createTaskQuick(
-                                title: t,
-                                dueYmd: eventAllDay ? VitalDate.ymd(eventStart) : nil,
-                                dueAt: eventAllDay ? nil : eventEnd,
-                                startAt: eventAllDay ? nil : eventStart,
-                                isAllDay: eventAllDay
-                            )
-                            await store.refreshSchedule()
-                        }
-                    }
-                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                    .disabled(eventTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .padding(20)
-            .frame(width: 380)
+        .sheet(item: $draftSheetContext) { ctx in
+            NewScheduleEventSheet(store: store, initialStart: ctx.start, initialAllDay: ctx.allDay)
         }
     }
 
@@ -126,20 +87,18 @@ struct ScheduleView: View {
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
             }
 
-            Picker("", selection: $store.scheduleMode) {
-                ForEach(VitalStore.ScheduleMode.allCases) { m in
-                    Text(m.rawValue).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            VitalSegmentedControl(
+                options: VitalStore.ScheduleMode.allCases.map { VitalSegmentedOption(value: $0, label: $0.rawValue) },
+                selection: $store.scheduleMode,
+                compact: true
+            )
             .frame(width: 96)
             .onChange(of: store.scheduleMode) { _, _ in
                 Task { await store.refreshSchedule() }
             }
 
             Button {
-                openCreateSheet(at: Date(), allDay: false)
+                draftSheetContext = NewEventContext(start: Date(), allDay: false)
             } label: {
                 Label("新建日程", systemImage: "plus")
             }
@@ -151,7 +110,9 @@ struct ScheduleView: View {
     }
 
     private var allDayStrip: some View {
-        HStack(spacing: 0) {
+        let cal = Calendar.current
+        let todayKey = VitalDate.ymd()
+        return HStack(spacing: 0) {
             Text("全天")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.tertiary)
@@ -159,10 +120,15 @@ struct ScheduleView: View {
                 .padding(.trailing, 8)
 
             ForEach(visibleDays, id: \.self) { day in
-                let key = VitalDate.ymd(day)
-                let isToday = key == VitalDate.ymd()
+                let dayStart = cal.startOfDay(for: day)
+                let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+                let isToday = VitalDate.ymd(day) == todayKey
                 let allDayItems = store.calendarInstances.filter { inst in
-                    inst.isAllDay && VitalDate.parseISO(inst.occurrenceAt).map { VitalDate.ymd($0) == key } == true
+                    guard inst.isAllDay, let start = VitalDate.parseISO(inst.occurrenceAt) else { return false }
+                    if let end = VitalDate.parseISO(inst.endsAt), end > start {
+                        return start < dayEnd && end > dayStart
+                    }
+                    return VitalDate.ymd(start) == VitalDate.ymd(day)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(VitalDate.dayHeader(day))
@@ -174,24 +140,31 @@ struct ScheduleView: View {
                         } label: {
                             Text(item.title)
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Theme.ink)
+                                .strikethrough(item.status == .done)
+                                .foregroundStyle(item.status == .done ? Theme.muted : Theme.ink)
                                 .lineLimit(1)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2.5)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
-                                    (item.calendarKey != nil ? Theme.warningSoft : Theme.selected),
+                                    (item.calendarKey != nil ? Theme.warningSoft : Theme.selected).opacity(item.status == .done ? 0.55 : 1),
                                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 )
                         }
                         .buttonStyle(.plain)
+                    }
+                    if allDayItems.count > 3 {
+                        Text("+\(allDayItems.count - 3) 更多")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.tertiary)
+                            .padding(.horizontal, 4)
                     }
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
-                    openCreateSheet(at: day, allDay: true)
+                    draftSheetContext = NewEventContext(start: day, allDay: true)
                 }
                 .overlay(alignment: .leading) {
                     Rectangle().fill(Theme.hairline).frame(width: 1)
@@ -260,7 +233,7 @@ struct ScheduleView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 if let slot = cal.date(byAdding: .hour, value: hour, to: dayStart) {
-                                    openCreateSheet(at: slot, allDay: false)
+                                    draftSheetContext = NewEventContext(start: slot, allDay: false)
                                 }
                             }
                     }
@@ -280,15 +253,24 @@ struct ScheduleView: View {
                     let y = CGFloat(topMinutes / 60.0) * hourHeight
                     let h = CGFloat(durationMinutes / 60.0) * hourHeight
                     let isCalendarMirror = (block.instance.calendarKey != nil)
+                    let isDone = (block.instance.status == .done)
 
                     Button {
                         openInstanceInTodos(block.instance)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(block.instance.title)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(Theme.ink)
-                                .lineLimit(h < 36 ? 1 : 2)
+                            HStack(spacing: 4) {
+                                if isDone {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                                Text(block.instance.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .strikethrough(isDone)
+                                    .foregroundStyle(isDone ? Theme.muted : Theme.ink)
+                                    .lineLimit(h < 36 ? 1 : 2)
+                            }
                             if h >= 36 {
                                 Text("\(VitalDate.shortTime(block.start)) – \(VitalDate.shortTime(block.end))")
                                     .font(.system(size: 10).monospacedDigit())
@@ -300,7 +282,7 @@ struct ScheduleView: View {
                         .padding(.vertical, 4)
                         .frame(width: blockWidth, height: max(22, h - 2), alignment: .topLeading)
                         .background(
-                            (isCalendarMirror ? Theme.warningSoft : Theme.selected),
+                            (isCalendarMirror ? Theme.warningSoft : Theme.selected).opacity(isDone ? 0.55 : 1),
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                         )
                         .overlay(
@@ -336,14 +318,16 @@ struct ScheduleView: View {
                 if isToday {
                     // Only the lightweight red indicator subscribes to 60s ticks (grid layout stays static).
                     TimelineView(.periodic(from: .now, by: 60)) { context in
-                        let mins = context.date.timeIntervalSince(dayStart) / 60.0
-                        let nowY = CGFloat(mins / 60.0) * hourHeight
-                        HStack(spacing: 0) {
-                            Circle().fill(Theme.danger).frame(width: 7, height: 7)
-                            Rectangle().fill(Theme.danger).frame(height: 1.5)
+                        if context.date >= dayStart && context.date < dayEnd {
+                            let mins = context.date.timeIntervalSince(dayStart) / 60.0
+                            let nowY = CGFloat(mins / 60.0) * hourHeight
+                            HStack(spacing: 0) {
+                                Circle().fill(Theme.danger).frame(width: 7, height: 7)
+                                Rectangle().fill(Theme.danger).frame(height: 1.5)
+                            }
+                            .allowsHitTesting(false)
+                            .offset(x: -3, y: nowY - 3)
                         }
-                        .allowsHitTesting(false)
-                        .offset(x: -3, y: nowY - 3)
                     }
                 }
             }
@@ -351,33 +335,27 @@ struct ScheduleView: View {
         .frame(maxWidth: .infinity, minHeight: hourHeight * 24)
     }
 
-    private func openCreateSheet(at start: Date, allDay: Bool) {
-        eventTitle = ""
-        eventStart = start
-        eventEnd = start.addingTimeInterval(3600)
-        eventAllDay = allDay
-        showNewEventSheet = true
-    }
-
     private func shiftInstance(_ block: ScheduleBlockPlacement, bySeconds: TimeInterval) {
         Task {
+            // Read-only fetch avoids wiping any unsaved TaskDraft for this task.
             var target = store.tasks.first(where: { $0.id == block.instance.taskId })
             if target == nil {
-                target = await store.reloadSingleTask(id: block.instance.taskId)
+                target = await store.fetchTaskReadOnly(id: block.instance.taskId)
             }
             guard let existing = target else { return }
             if existing.recurrenceKind != nil || existing.recurrence != nil {
                 store.showToast("重复日程请点击进入待办详情调整基准时间", isError: true)
                 return
             }
+            // Shift underlying real timestamps (never visually clamped `block.start`/`block.end`).
             var fields: [String: Any] = ["isAllDay": false]
-            if block.instance.endsAt != nil {
-                fields["startAt"] = VitalDate.formatISO(block.start.addingTimeInterval(bySeconds))
-                fields["dueAt"] = VitalDate.formatISO(block.end.addingTimeInterval(bySeconds))
-            } else if let origDue = VitalDate.parseISO(existing.dueAt) {
+            if let origStart = VitalDate.parseISO(existing.startAt) {
+                fields["startAt"] = VitalDate.formatISO(origStart.addingTimeInterval(bySeconds))
+            }
+            if let origDue = VitalDate.parseISO(existing.dueAt) {
                 fields["dueAt"] = VitalDate.formatISO(origDue.addingTimeInterval(bySeconds))
-            } else {
-                fields["dueAt"] = VitalDate.formatISO(block.start.addingTimeInterval(bySeconds))
+            } else if let rawStart = VitalDate.parseISO(block.instance.occurrenceAt) {
+                fields["dueAt"] = VitalDate.formatISO(rawStart.addingTimeInterval(bySeconds))
             }
             _ = await store.updateTask(existing, fields: fields)
             await store.refreshSchedule()
@@ -396,5 +374,96 @@ struct ScheduleView: View {
     private func openInstanceInTodos(_ inst: CalendarInstance) {
         store.activeSection = .todos
         Task { await store.openTaskDeepLink(listId: inst.listId, taskId: inst.taskId) }
+    }
+}
+
+/// Isolated sheet view so typing in `eventTitle` never re-runs the 7×24 `ScheduleView` layout.
+private struct NewScheduleEventSheet: View {
+    @ObservedObject var store: VitalStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var eventTitle: String = ""
+    @State private var eventStart: Date
+    @State private var eventEnd: Date
+    @State private var eventAllDay: Bool
+    @State private var saving: Bool = false
+
+    init(store: VitalStore, initialStart: Date, initialAllDay: Bool) {
+        self.store = store
+        self._eventStart = State(initialValue: initialStart)
+        self._eventEnd = State(initialValue: initialStart.addingTimeInterval(3600))
+        self._eventAllDay = State(initialValue: initialAllDay)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("新建日程")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Theme.ink)
+
+            VitalTextField(placeholder: "日程标题", text: $eventTitle) {
+                submit()
+            }
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("开始时间")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.muted)
+                    VitalDateField(placeholder: "开始时间", date: $eventStart, isAllDay: eventAllDay)
+                        .onChange(of: eventStart) { _, next in
+                            if eventEnd <= next {
+                                eventEnd = next.addingTimeInterval(3600)
+                            }
+                        }
+                }
+                .frame(maxWidth: .infinity)
+
+                if !eventAllDay {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("结束时间")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                        VitalDateField(placeholder: "结束时间", date: $eventEnd, isAllDay: false)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
+            VitalCheckbox(label: "全天日程", isOn: $eventAllDay)
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .keyboardShortcut(.escape, modifiers: [])
+                Button("创建") { submit() }
+                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(saving || eventTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .background(Theme.surface)
+    }
+
+    private func submit() {
+        let t = eventTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            let finalEnd = max(eventEnd, eventStart.addingTimeInterval(900))
+            _ = await store.createTaskQuick(
+                title: t,
+                dueYmd: eventAllDay ? VitalDate.ymd(eventStart) : nil,
+                dueAt: eventAllDay ? nil : finalEnd,
+                startAt: eventAllDay ? nil : eventStart,
+                isAllDay: eventAllDay
+            )
+            await store.refreshSchedule()
+            dismiss()
+        }
     }
 }

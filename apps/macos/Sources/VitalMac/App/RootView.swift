@@ -20,6 +20,7 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: store.toast)
+        .tint(Theme.accent)
         .sheet(isPresented: $store.showCommandPalette) {
             CommandPaletteView(store: store)
         }

@@ -175,6 +175,12 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDayChanged),
+            name: .NSCalendarDayChanged,
+            object: nil
+        )
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let isOnline = (path.status == .satisfied)
@@ -185,7 +191,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 let ifaceChanged = (!self.lastNetworkInterfaces.isEmpty && self.lastNetworkInterfaces != ifaces)
                 self.lastNetworkInterfaces = ifaces
                 self.store.online = isOnline
-                if isOnline && (statusChanged || ifaceChanged) {
+                // Avoid reconnecting during system sleep or tearing down a healthy WS on transient VPN/AWDL interface noise.
+                if isOnline && !self.store.asleep && (statusChanged || (ifaceChanged && self.store.wsState != .connected)) {
                     self.store.handleWakeOrReconnect()
                 }
             }
@@ -278,15 +285,15 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             store.selectAdjacentTask(delta: event.keyCode == 126 ? -1 : 1)
             return nil
         }
-        // Space toggles completion on selected task
-        if mods.isEmpty && event.keyCode == 49,
+        // Space toggles completion on selected task (ignore key auto-repeat)
+        if mods.isEmpty && event.keyCode == 49 && !event.isARepeat,
            let id = store.selectedTaskId,
            let task = store.tasks.first(where: { $0.id == id }) {
             Task { await store.toggleTaskCompletion(task) }
             return nil
         }
-        // Cmd+Delete deletes selected task (recoverable via 5s undo toast)
-        if mods == [.command] && event.keyCode == 51,
+        // Cmd+Delete deletes selected task (ignore key auto-repeat so holding key never cascades deletes)
+        if mods == [.command] && event.keyCode == 51 && !event.isARepeat,
            let id = store.selectedTaskId,
            let task = store.tasks.first(where: { $0.id == id }) {
             Task { await store.deleteTask(task) }
@@ -521,6 +528,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         store.handleWakeOrReconnect()
     }
     @objc private func handleScreenChange() { widgetController?.reposition() }
+    @objc private func handleDayChanged() { store.checkDayRolloverIfNeeded() }
 
     // MARK: - Main Menu Actions
 
