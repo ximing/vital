@@ -108,10 +108,14 @@ final class VitalStore: ObservableObject {
     @Published var todayCompletedTasks: [VitalTask] = []
     @Published var todayEnergyLogs: [EnergyLog] = []
     @Published var loadingToday: Bool = false
-    /// Hot in-place inspector drawer state for `TodayView` so editing a task never navigates away from Today.
+    /// Hot in-place floating inspector drawer state shared across Today, Schedule, and Inbox (zero page switching).
     @Published var todayInspectorTaskId: String?
+    @Published var inspectorSection: AppSection?
     @Published var todayInspectorTasks: [String: VitalTask] = [:]
     @Published var loadingTodayInspectorTask: Bool = false
+
+    /// Mirrors visible task order on `TodayView` (overdue -> regular -> done) for ↑/↓ keyboard stepping while drawer is open.
+    var visibleTodayTaskIds: [String] = []
 
     // MARK: - Todos
     enum TaskDraftSyncMode {
@@ -712,8 +716,10 @@ final class VitalStore: ObservableObject {
         todayCompletedTasks = []
         todayEnergyLogs = []
         todayInspectorTaskId = nil
+        inspectorSection = nil
         todayInspectorTasks = [:]
         loadingTodayInspectorTask = false
+        visibleTodayTaskIds = []
         lists = []
         tags = []
         outcomes = []
@@ -1786,19 +1792,17 @@ final class VitalStore: ObservableObject {
 
     /// Task currently open in the foreground section's `TaskDetailEditor`.
     var activeEditedTaskId: String? {
-        switch activeSection {
-        case .today: return todayInspectorTaskId
-        case .todos: return selectedTaskId
-        default: return nil
-        }
+        if activeSection == .todos { return selectedTaskId }
+        if inspectorSection == activeSection { return todayInspectorTaskId }
+        return nil
     }
 
-    /// True when `id` is tracked by either `TodayView`'s floating drawer or `TodosView`'s detail editor.
+    /// True when `id` is tracked by either the shared floating drawer or `TodosView`'s detail editor.
     func isActivelyEditedTask(_ id: String) -> Bool {
         id == todayInspectorTaskId || id == selectedTaskId
     }
 
-    /// Returns the freshest in-memory snapshot of a task across Todos, Today, Completed-Today, and Today Inspector hot cache.
+    /// Returns the freshest in-memory snapshot of a task across Todos, Today, Completed-Today, and Inspector hot cache.
     func cachedTask(id: String) -> VitalTask? {
         var best: VitalTask?
         let candidates: [VitalTask?] = [
@@ -1819,30 +1823,41 @@ final class VitalStore: ObservableObject {
         return best
     }
 
-    var inspectedTodayTask: VitalTask? {
-        todayInspectorTaskId.flatMap { cachedTask(id: $0) }
+    func isInspectorOpen(in section: AppSection) -> Bool {
+        todayInspectorTaskId != nil && inspectorSection == section
     }
 
-    func openTodayInspector(task: VitalTask) {
+    func inspectedTask(in section: AppSection) -> VitalTask? {
+        guard inspectorSection == section else { return nil }
+        return todayInspectorTaskId.flatMap { cachedTask(id: $0) }
+    }
+
+    var inspectedTodayTask: VitalTask? {
+        inspectedTask(in: .today)
+    }
+
+    func openTaskInspector(task: VitalTask, in section: AppSection) {
         if todayInspectorTasks.count > 60 {
             let keepId = todayInspectorTaskId
             todayInspectorTasks = todayInspectorTasks.filter { $0.key == keepId || $0.value.parentId == keepId }
         }
         todayInspectorTasks[task.id] = task
         loadingTodayInspectorTask = false
+        inspectorSection = section
         if todayInspectorTaskId != task.id {
             todayInspectorTaskId = task.id
             if taskConflictMessage != nil { taskConflictMessage = nil }
         }
     }
 
-    func openTodayInspector(taskId: String) async {
+    func openTaskInspector(taskId: String, in section: AppSection) async {
         if let cached = cachedTask(id: taskId) {
-            openTodayInspector(task: cached)
+            openTaskInspector(task: cached, in: section)
             return
         }
         guard let api else { return }
         let gen = sessionGeneration
+        inspectorSection = section
         todayInspectorTaskId = taskId
         if taskConflictMessage != nil { taskConflictMessage = nil }
         loadingTodayInspectorTask = true
@@ -1858,16 +1873,156 @@ final class VitalStore: ObservableObject {
         } catch {
             if sessionGeneration == gen, todayInspectorTaskId == taskId {
                 todayInspectorTaskId = nil
+                inspectorSection = nil
                 showToast(error.localizedDescription, isError: true)
             }
         }
     }
 
-    func closeTodayInspector() {
+    func closeTaskInspector() {
         todayInspectorTaskId = nil
+        inspectorSection = nil
         loadingTodayInspectorTask = false
-        if activeSection == .today && taskConflictMessage != nil {
+        if activeSection != .todos && taskConflictMessage != nil {
             taskConflictMessage = nil
+        }
+    }
+
+    func openTodayInspector(task: VitalTask) {
+        openTaskInspector(task: task, in: .today)
+    }
+
+    func openTodayInspector(taskId: String) async {
+        await openTaskInspector(taskId: taskId, in: .today)
+    }
+
+    func closeTodayInspector() {
+        closeTaskInspector()
+    }
+
+    func selectAdjacentTodayTask(delta: Int) {
+        guard !visibleTodayTaskIds.isEmpty else { return }
+        guard let current = todayInspectorTaskId,
+              let idx = visibleTodayTaskIds.firstIndex(of: current) else {
+            if let first = visibleTodayTaskIds.first {
+                Task { await openTaskInspector(taskId: first, in: .today) }
+            }
+            return
+        }
+        let next = max(0, min(visibleTodayTaskIds.count - 1, idx + delta))
+        let targetId = visibleTodayTaskIds[next]
+        guard targetId != current else { return }
+        if let cached = cachedTask(id: targetId) {
+            openTaskInspector(task: cached, in: .today)
+        } else {
+            Task { await openTaskInspector(taskId: targetId, in: .today) }
+        }
+    }
+
+    // MARK: - Task Drag-and-Drop & AI Proposals
+
+    /// Shared drop handler for dragging a task row onto any sidebar list or smart list in `TodosView`.
+    func handleTaskDrop(taskId: String, ontoListId targetListId: String) async {
+        guard let task = cachedTask(id: taskId) else { return }
+        if task.parentId != nil && !targetListId.hasPrefix("smart:") {
+            showToast("子任务需随所属父任务移动清单", isError: true)
+            return
+        }
+        switch targetListId {
+        case SmartListId.today.rawValue:
+            let fields = TodosView.rescheduleFields(for: task, targetDay: Date())
+            if await updateTask(task, fields: fields, silentToast: true, draftMode: .mergeExternalPatch) != nil {
+                showToast("已将「\(task.title)」安排到今天")
+            }
+        case SmartListId.someday.rawValue:
+            let clearFields = TodosView.clearDueFields(for: task)
+            if await updateTask(task, fields: clearFields, silentToast: true, draftMode: .mergeExternalPatch) != nil {
+                showToast("已清除「\(task.title)」的日期")
+            }
+        case SmartListId.done.rawValue:
+            if task.status != .done {
+                await toggleTaskCompletion(task)
+            }
+        case SmartListId.upcoming.rawValue:
+            let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+            let fields = TodosView.rescheduleFields(for: task, targetDay: tmr)
+            if await updateTask(task, fields: fields, silentToast: true, draftMode: .mergeExternalPatch) != nil {
+                showToast("已将「\(task.title)」安排到明天")
+            }
+        default:
+            guard !targetListId.hasPrefix("smart:"), task.listId != targetListId else { return }
+            let listName = lists.first(where: { $0.id == targetListId })?.name ?? "目标清单"
+            if await updateTask(task, fields: ["listId": targetListId], silentToast: true, draftMode: .mergeExternalPatch) != nil {
+                showToast("已将「\(task.title)」移至「\(listName)」")
+            }
+        }
+    }
+
+    struct TaskAgentProposals: Equatable {
+        var draftStatus: String = "idle" // "idle" | "queued" | "pending" | "failed"
+        var draftAction: AgentAction? = nil
+        var decomposeAction: AgentAction? = nil
+    }
+
+    func fetchTaskAgentProposals(task: VitalTask) async -> TaskAgentProposals {
+        guard let api else { return TaskAgentProposals() }
+        let gen = sessionGeneration
+        let canDraft = (task.delegable == true) && (task.status == .todo || task.status == .doing)
+        async let draftResp: TaskDraftTrigger? = canDraft ? (try? await api.getTaskDraft(id: task.id)) : nil
+        async let actionsResp: [AgentAction] = (try? await api.listAgentActions(targetType: "task", targetId: task.id, feedback: "pending")) ?? []
+        let (draftTrigger, actions) = await (draftResp, actionsResp)
+        guard sessionGeneration == gen else { return TaskAgentProposals() }
+        let decompose = (task.parentId == nil) ? actions.first(where: { $0.actionType == "task.decompose" }) : nil
+        let draftAction = canDraft ? (draftTrigger?.action ?? actions.first(where: { $0.actionType == "task.draft" })) : nil
+        let status = draftTrigger?.status ?? (draftAction != nil ? "pending" : "idle")
+        return TaskAgentProposals(draftStatus: status, draftAction: draftAction, decomposeAction: decompose)
+    }
+
+    func triggerTaskDraft(taskId: String) async -> TaskDraftTrigger? {
+        guard let api else { return nil }
+        let gen = sessionGeneration
+        do {
+            let result = try await api.requestTaskDraft(id: taskId)
+            guard sessionGeneration == gen else { return nil }
+            if result.status == "queued" {
+                showToast("已交由 AI 起草执行计划…")
+            }
+            return result
+        } catch {
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
+            return nil
+        }
+    }
+
+    func settleAgentAction(_ action: AgentAction, task: VitalTask, feedback: String) async -> VitalTask? {
+        guard let api else { return nil }
+        let gen = sessionGeneration
+        do {
+            try await api.sendAgentActionFeedback(id: action.id, feedback: feedback)
+            guard sessionGeneration == gen else { return nil }
+            if feedback == "accepted" {
+                markLocalMutation()
+                let fresh = try? await api.getTask(id: task.id)
+                guard sessionGeneration == gen else { return nil }
+                if let fresh {
+                    replaceTaskLocally(fresh)
+                    mergeTodayTasksInPlace([fresh])
+                    await loadSubtasksForParent(fresh, force: true, intoTodayInspector: todayInspectorTaskId == fresh.id)
+                }
+                await refreshTaskCounts()
+                showToast(action.actionType == "task.decompose" ? "已采纳并生成子任务" : "已将 AI 计划采纳到任务")
+                return fresh
+            } else {
+                showToast("已忽略 AI 建议")
+                return nil
+            }
+        } catch {
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
+            return nil
         }
     }
 
@@ -3831,6 +3986,39 @@ final class VitalStore: ObservableObject {
             rollback[todayKey] = prevDayCount
             habitCheckins[habit.id] = rollback
             showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    /// Reverses the latest check-in today for a habit using the server's `uncompleteTask` contract.
+    func undoHabitTick(_ habit: VitalHabit) async {
+        guard let api else { return }
+        guard habit.todayDone > 0 else { return }
+        guard !inFlightHabitIds.contains(habit.id) else { return }
+        inFlightHabitIds.insert(habit.id)
+        defer { inFlightHabitIds.remove(habit.id) }
+
+        let gen = sessionGeneration
+        do {
+            let completed = try await api.listTasks(listId: SmartListId.done.rawValue, scope: "completedToday", limit: 100)
+            guard sessionGeneration == gen else { return }
+            let latest = completed.items
+                .filter { $0.habitId == habit.id && $0.status == .done && $0.completionId != nil }
+                .sorted { ($0.completedAt ?? $0.updatedAt) > ($1.completedAt ?? $1.updatedAt) }
+                .first
+            guard let target = latest, let completionId = target.completionId else {
+                showToast("未找到今日可撤销的打卡记录", isError: true)
+                return
+            }
+            _ = try await api.uncompleteTask(id: target.id, completionId: completionId)
+            guard sessionGeneration == gen else { return }
+            markLocalMutation()
+            await refreshHabits()
+            await refreshTaskCounts()
+            showToast("已撤销今日「\(habit.name)」的最近一次打卡")
+        } catch {
+            if sessionGeneration == gen {
+                showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 

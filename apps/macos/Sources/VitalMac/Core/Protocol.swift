@@ -390,6 +390,18 @@ enum VitalDate {
         }
         return (isAllDay ? shortDate(date) : shortDateTime(date), overdue)
     }
+
+    /// Returns the next upcoming Monday (always 1..7 days ahead of `reference`) at local start-of-day.
+    static func nextMonday(from reference: Date = Date(), timeZone: TimeZone = .current) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let start = cal.startOfDay(for: reference)
+        // Gregorian weekday: 1 = Sun, 2 = Mon, ..., 7 = Sat
+        let weekday = cal.component(.weekday, from: start)
+        let daysUntilMonday = (9 - weekday) % 7
+        let offset = (daysUntilMonday == 0) ? 7 : daysUntilMonday
+        return cal.date(byAdding: .day, value: offset, to: start) ?? start.addingTimeInterval(Double(offset) * 86_400)
+    }
 }
 
 enum VitalError: LocalizedError, Equatable {

@@ -880,6 +880,37 @@ struct ReportDraft: Codable, Equatable {
     var savedAt: Date
 }
 
+// MARK: - AI Agent Actions & Task Draft Proposals
+
+struct AgentSubtaskProposal: Codable, Equatable, Identifiable {
+    let title: String
+    let estimateMinutes: Int?
+
+    var id: String { "\(title)|\(estimateMinutes ?? -1)" }
+}
+
+struct AgentActionPayload: Codable, Equatable {
+    let draft: String?
+    let subtasks: [AgentSubtaskProposal]?
+    let deferCount: Int?
+}
+
+struct AgentAction: Codable, Equatable, Identifiable {
+    let id: String
+    let actionType: String
+    let targetType: String
+    let targetId: String
+    let payload: AgentActionPayload?
+    let feedback: String
+    let payloadSummary: String?
+    let createdAt: String?
+}
+
+struct TaskDraftTrigger: Codable, Equatable {
+    let status: String // "idle" | "queued" | "pending" | "failed"
+    let action: AgentAction?
+}
+
 // MARK: - Update Check
 
 struct ReleaseUpdateInfo: Equatable {

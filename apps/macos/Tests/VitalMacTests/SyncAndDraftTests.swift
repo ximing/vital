@@ -1109,6 +1109,329 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertNil(store.todayInspectorTasks[parent.id])
         XCTAssertNil(store.todayInspectorTasks[sub.id])
     }
+
+    func testTaskDropAIProposalsAndHabitUndoTick() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-drop-ai-habit-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let now = Date()
+        let todayKey = VitalDate.ymd(now, timeZone: store.userTimeZone)
+        let todayLocalYmd = VitalDate.ymd(now)
+        let todayISO = VitalDate.formatISOUTC(now)
+        let t0 = "2027-01-01T08:00:00Z"
+        let t1 = "2027-01-01T08:05:00Z"
+        let t2 = "2027-01-01T08:10:00Z"
+        let t3 = "2027-01-01T08:15:00Z"
+
+        // --- Part 1 fixtures: handleTaskDrop ---
+        let listInbox = VitalList(id: "list-inbox", kind: "inbox", name: "收集箱", color: nil, icon: nil, parentId: nil, sortOrder: 0, pinned: false, isArchived: false, createdAt: nil, updatedAt: nil)
+        let listWork = VitalList(id: "list-work", kind: "user", name: "工作", color: nil, icon: nil, parentId: nil, sortOrder: 1, pinned: false, isArchived: false, createdAt: nil, updatedAt: nil)
+        store.lists = [listInbox, listWork]
+
+        let dropTask = makeTestTask(id: "t-drop", listId: "list-inbox", title: "可拖拽任务", dueAt: nil, isAllDay: true, updatedAt: t0)
+        var movedToWork = dropTask
+        movedToWork.listId = "list-work"
+        movedToWork.updatedAt = t1
+        var scheduledToday = movedToWork
+        scheduledToday.dueAt = todayISO
+        scheduledToday.isAllDay = true
+        scheduledToday.updatedAt = t2
+        var clearedDue = scheduledToday
+        clearedDue.dueAt = nil
+        clearedDue.updatedAt = t3
+
+        // --- Part 2 fixtures: AI proposals & draft ---
+        var aiTask = makeTestTask(id: "t-ai", listId: "list-work", title: "梳理季度路线图", dueAt: todayISO, updatedAt: t0)
+        aiTask.delegable = true
+        var refreshedAiTask = aiTask
+        refreshedAiTask.notes = "AI 已拆分执行步骤"
+        refreshedAiTask.updatedAt = t2
+        let aiSub1 = makeTestTask(id: "t-ai-sub1", listId: "list-work", parentId: aiTask.id, title: "搭建数据结构", dueAt: nil, updatedAt: t2)
+        let aiSub2 = makeTestTask(id: "t-ai-sub2", listId: "list-work", parentId: aiTask.id, title: "编写单测", dueAt: nil, updatedAt: t2)
+
+        let draftPendingJSON = Data(#"""
+        {
+          "status": "pending",
+          "action": {
+            "id": "act-draft",
+            "actionType": "task.draft",
+            "targetType": "task",
+            "targetId": "t-ai",
+            "payload": {
+              "draft": "1. 列出关键里程碑\n2. 对齐团队排期"
+            },
+            "feedback": "pending",
+            "payloadSummary": "AI 起草执行计划",
+            "createdAt": "2027-01-01T08:00:00Z"
+          }
+        }
+        """#.utf8)
+        let draftQueuedJSON = Data(#"{"status":"queued","action":null}"#.utf8)
+        let agentActionsJSON = Data(#"""
+        [
+          {
+            "id": "act-decomp",
+            "actionType": "task.decompose",
+            "targetType": "task",
+            "targetId": "t-ai",
+            "payload": {
+              "subtasks": [
+                { "title": "搭建数据结构", "estimateMinutes": 15 },
+                { "title": "编写单测", "estimateMinutes": 20 }
+              ],
+              "deferCount": 2
+            },
+            "feedback": "pending",
+            "payloadSummary": "建议拆分为 2 个子任务",
+            "createdAt": "2027-01-01T08:01:00Z"
+          }
+        ]
+        """#.utf8)
+
+        // --- Part 3 fixtures: undoHabitTick ---
+        let habitBefore = VitalHabit(
+            id: "h-water", name: "喝水", kind: "count", targetCount: 8,
+            windowStart: "07:00", windowEnd: "22:00", active: true,
+            createdBy: "user", sortOrder: 0, outcomeId: nil,
+            createdAt: t0, updatedAt: t0, todayDone: 2, todayTotal: 8
+        )
+        var habitAfter = habitBefore
+        habitAfter.todayDone = 1
+
+        var htOlder = makeTestTask(id: "ht-older", listId: "list-inbox", title: "喝水 #1", status: .done, dueAt: todayISO, updatedAt: "2027-01-01T08:00:00Z")
+        htOlder.habitId = habitBefore.id
+        htOlder.completedAt = "2027-01-01T08:00:00Z"
+        htOlder.completionId = "comp-older"
+
+        var htLatest = makeTestTask(id: "ht-latest", listId: "list-inbox", title: "喝水 #2", status: .done, dueAt: todayISO, updatedAt: "2027-01-01T10:30:00Z")
+        htLatest.habitId = habitBefore.id
+        htLatest.completedAt = "2027-01-01T10:30:00Z"
+        htLatest.completionId = "comp-latest"
+
+        var htOther = makeTestTask(id: "ht-other", listId: "list-inbox", title: "阅读", status: .done, dueAt: todayISO, updatedAt: "2027-01-01T11:00:00Z")
+        htOther.habitId = "h-other"
+        htOther.completedAt = "2027-01-01T11:00:00Z"
+        htOther.completionId = "comp-other"
+
+        var htLatestUndone = htLatest
+        htLatestUndone.status = .todo
+        htLatestUndone.completedAt = nil
+        htLatestUndone.completionId = nil
+        htLatestUndone.updatedAt = "2027-01-01T11:05:00Z"
+
+        let movedToWorkData = try JSONEncoder().encode(movedToWork)
+        let scheduledTodayData = try JSONEncoder().encode(scheduledToday)
+        let clearedDueData = try JSONEncoder().encode(clearedDue)
+        let refreshedAiData = try JSONEncoder().encode(refreshedAiTask)
+        let workTasksWithSubsData = try JSONEncoder().encode(TaskCollection(items: [refreshedAiTask, aiSub1, aiSub2], nextCursor: nil))
+        let doneTodayData = try JSONEncoder().encode(TaskCollection(items: [htOlder, htLatest, htOther], nextCursor: nil))
+        let htUndoneData = try JSONEncoder().encode(htLatestUndone)
+        let habitsAfterData = try JSONEncoder().encode([habitAfter])
+        let habitCheckinsData = try JSONEncoder().encode(
+            HabitCheckinsResponse(items: [HabitCheckin(habitId: habitBefore.id, days: [HabitCheckinDay(date: todayKey, done: 1)])])
+        )
+        let countsData = try JSONEncoder().encode(TaskCounts(counts: [:]))
+        let calendarData = try JSONEncoder().encode(CalendarResponse(instances: []))
+
+        final class MockRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var dropPatchStep = 0
+            private var _dropPatchBodies: [[String: Any]] = []
+            private var _feedbackCalls: [(id: String, feedback: String)] = []
+            private var _doneTodayQuerySeen = false
+            private var _uncompletePath: String?
+            private var _uncompleteCompletionId: String?
+
+            func nextDropPatch(body: [String: Any]) -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                dropPatchStep += 1
+                _dropPatchBodies.append(body)
+                return dropPatchStep
+            }
+
+            func recordFeedback(id: String, feedback: String) {
+                lock.lock()
+                defer { lock.unlock() }
+                _feedbackCalls.append((id: id, feedback: feedback))
+            }
+
+            func recordDoneTodayQuery() {
+                lock.lock()
+                defer { lock.unlock() }
+                _doneTodayQuerySeen = true
+            }
+
+            func recordUncomplete(path: String, completionId: String?) {
+                lock.lock()
+                defer { lock.unlock() }
+                _uncompletePath = path
+                _uncompleteCompletionId = completionId
+            }
+
+            var dropPatchBodies: [[String: Any]] {
+                lock.lock(); defer { lock.unlock() }; return _dropPatchBodies
+            }
+            var feedbackCalls: [(id: String, feedback: String)] {
+                lock.lock(); defer { lock.unlock() }; return _feedbackCalls
+            }
+            var doneTodayQuerySeen: Bool {
+                lock.lock(); defer { lock.unlock() }; return _doneTodayQuerySeen
+            }
+            var uncompletePath: String? {
+                lock.lock(); defer { lock.unlock() }; return _uncompletePath
+            }
+            var uncompleteCompletionId: String? {
+                lock.lock(); defer { lock.unlock() }; return _uncompleteCompletionId
+            }
+        }
+        let recorder = MockRecorder()
+
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            let method = request.httpMethod ?? "GET"
+            let queryItems = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems ?? []
+            let queryMap = Dictionary(queryItems.compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { _, latest in latest })
+
+            if method == "PATCH" && path == "/api/v1/tasks/\(dropTask.id)" {
+                let step = recorder.nextDropPatch(body: readRequestJSONBody(request))
+                switch step {
+                case 1: return (200, movedToWorkData)
+                case 2: return (200, scheduledTodayData)
+                default: return (200, clearedDueData)
+                }
+            }
+            if method == "GET" && path == "/api/v1/tasks/\(aiTask.id)/draft" {
+                return (200, draftPendingJSON)
+            }
+            if method == "POST" && path == "/api/v1/tasks/\(aiTask.id)/draft" {
+                return (200, draftQueuedJSON)
+            }
+            if method == "GET" && path == "/api/v1/agent/actions" {
+                return (200, agentActionsJSON)
+            }
+            if method == "POST" && path.hasPrefix("/api/v1/agent/actions/") && path.hasSuffix("/feedback") {
+                let parts = path.split(separator: "/").map(String.init)
+                let actionId = parts.count >= 5 ? parts[4] : ""
+                let fb = readRequestJSONBody(request)["feedback"] as? String ?? ""
+                recorder.recordFeedback(id: actionId, feedback: fb)
+                return (204, Data())
+            }
+            if method == "GET" && path == "/api/v1/tasks/\(aiTask.id)" {
+                return (200, refreshedAiData)
+            }
+            if method == "GET" && path == "/api/v1/tasks" {
+                if queryMap["listId"] == SmartListId.done.rawValue && queryMap["scope"] == "completedToday" {
+                    recorder.recordDoneTodayQuery()
+                    return (200, doneTodayData)
+                }
+                if queryMap["listId"] == "list-work" {
+                    return (200, workTasksWithSubsData)
+                }
+            }
+            if method == "POST" && path == "/api/v1/tasks/\(htLatest.id)/uncomplete" {
+                let cid = readRequestJSONBody(request)["completionId"] as? String
+                recorder.recordUncomplete(path: path, completionId: cid)
+                return (200, htUndoneData)
+            }
+            if method == "GET" && path == "/api/v1/habits" {
+                return (200, habitsAfterData)
+            }
+            if method == "GET" && path == "/api/v1/habits/checkins" {
+                return (200, habitCheckinsData)
+            }
+            if path == "/api/v1/tasks/counts" { return (200, countsData) }
+            if path == "/api/v1/tasks/calendar" { return (200, calendarData) }
+            return (404, Data())
+        }
+
+        // 1. Verify handleTaskDrop: move to user list -> schedule today -> clear due on someday
+        store.selectedListId = "list-inbox"
+        store.tasks = [dropTask]
+        await store.handleTaskDrop(taskId: dropTask.id, ontoListId: "list-work")
+        XCTAssertEqual(recorder.dropPatchBodies.count, 1)
+        XCTAssertEqual(recorder.dropPatchBodies[0]["listId"] as? String, "list-work")
+        XCTAssertFalse(store.tasks.contains(where: { $0.id == dropTask.id }))
+
+        store.selectedListId = "list-work"
+        store.tasks = [movedToWork]
+        await store.handleTaskDrop(taskId: dropTask.id, ontoListId: SmartListId.today.rawValue)
+        XCTAssertEqual(recorder.dropPatchBodies.count, 2)
+        XCTAssertEqual(recorder.dropPatchBodies[1]["dueYmd"] as? String, todayLocalYmd)
+        XCTAssertEqual(recorder.dropPatchBodies[1]["isAllDay"] as? Bool, true)
+        XCTAssertEqual(store.tasks.first(where: { $0.id == dropTask.id })?.dueAt, todayISO)
+
+        await store.handleTaskDrop(taskId: dropTask.id, ontoListId: SmartListId.someday.rawValue)
+        XCTAssertEqual(recorder.dropPatchBodies.count, 3)
+        XCTAssertTrue(recorder.dropPatchBodies[2]["dueAt"] is NSNull)
+        XCTAssertNil(store.tasks.first(where: { $0.id == dropTask.id })?.dueAt)
+
+        // 2. Verify fetchTaskAgentProposals, triggerTaskDraft, and settleAgentAction
+        store.selectedListId = "list-work"
+        store.tasks = [aiTask]
+
+        let proposals = await store.fetchTaskAgentProposals(task: aiTask)
+        XCTAssertEqual(proposals.draftStatus, "pending")
+        XCTAssertEqual(proposals.draftAction?.id, "act-draft")
+        XCTAssertEqual(proposals.draftAction?.payload?.draft, "1. 列出关键里程碑\n2. 对齐团队排期")
+        XCTAssertEqual(proposals.decomposeAction?.id, "act-decomp")
+        XCTAssertEqual(proposals.decomposeAction?.payload?.subtasks?.count, 2)
+        XCTAssertEqual(proposals.decomposeAction?.payload?.deferCount, 2)
+
+        let triggered = await store.triggerTaskDraft(taskId: aiTask.id)
+        XCTAssertEqual(triggered?.status, "queued")
+        XCTAssertNil(triggered?.action)
+
+        let decomposeAction = try XCTUnwrap(proposals.decomposeAction)
+        let acceptedTask = await store.settleAgentAction(decomposeAction, task: aiTask, feedback: "accepted")
+        XCTAssertEqual(acceptedTask?.notes, "AI 已拆分执行步骤")
+        XCTAssertEqual(store.tasks.first(where: { $0.id == aiTask.id })?.notes, "AI 已拆分执行步骤")
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == aiSub1.id }))
+        XCTAssertTrue(store.tasks.contains(where: { $0.id == aiSub2.id }))
+
+        let draftAction = try XCTUnwrap(proposals.draftAction)
+        let dismissedResult = await store.settleAgentAction(draftAction, task: aiTask, feedback: "dismissed")
+        XCTAssertNil(dismissedResult)
+        XCTAssertEqual(recorder.feedbackCalls.count, 2)
+        XCTAssertEqual(recorder.feedbackCalls[0].id, "act-decomp")
+        XCTAssertEqual(recorder.feedbackCalls[0].feedback, "accepted")
+        XCTAssertEqual(recorder.feedbackCalls[1].id, "act-draft")
+        XCTAssertEqual(recorder.feedbackCalls[1].feedback, "dismissed")
+
+        // 3. Verify undoHabitTick queries smart:done&scope=completedToday, uncompletes latest, and refreshes habits
+        store.habits = [habitBefore]
+        await store.undoHabitTick(habitBefore)
+        XCTAssertTrue(recorder.doneTodayQuerySeen)
+        XCTAssertEqual(recorder.uncompletePath, "/api/v1/tasks/\(htLatest.id)/uncomplete")
+        XCTAssertEqual(recorder.uncompleteCompletionId, "comp-latest")
+        XCTAssertEqual(store.habits.first(where: { $0.id == habitBefore.id })?.todayDone, 1)
+        XCTAssertEqual(store.habitCheckins[habitBefore.id]?[todayKey], 1)
+    }
+}
+
+private func readRequestJSONBody(_ request: URLRequest) -> [String: Any] {
+    let data: Data
+    if let body = request.httpBody {
+        data = body
+    } else if let stream = request.httpBodyStream {
+        stream.open()
+        defer { stream.close() }
+        var buf = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&chunk, maxLength: chunk.count)
+            if count > 0 { buf.append(chunk, count: count) } else { break }
+        }
+        data = buf
+    } else {
+        return [:]
+    }
+    return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
 }
 
 private final class MockVitalStoreAPIProtocol: URLProtocol {

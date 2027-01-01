@@ -10,6 +10,7 @@ struct TodosView: View {
     @State private var newListName: String = ""
     @State private var renamingList: VitalList?
     @State private var renameListText: String = ""
+    @State private var dropTargetedListId: String? = nil
     @FocusState private var filterFieldFocused: Bool
 
     private struct GroupedTasks {
@@ -329,6 +330,21 @@ struct TodosView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(dropTargetedListId == id ? Theme.accent : .clear, lineWidth: 1.5)
+        )
+        .dropDestination(for: String.self) { items, _ in
+            guard let taskId = items.first, !taskId.isEmpty else { return false }
+            Task { await store.handleTaskDrop(taskId: taskId, ontoListId: id) }
+            return true
+        } isTargeted: { targeted in
+            if targeted {
+                dropTargetedListId = id
+            } else if dropTargetedListId == id {
+                dropTargetedListId = nil
+            }
+        }
     }
 
     private var taskListColumn: some View {
@@ -356,7 +372,14 @@ struct TodosView: View {
                 }
 
                 if store.selectedListId != SmartListId.done.rawValue {
-                    TodosQuickAddField(store: store)
+                    VitalTaskQuickAddBar(
+                        store: store,
+                        placeholder: "在当前清单新建任务…",
+                        showAIToggle: false,
+                        defaultDueToday: store.selectedListId == SmartListId.today.rawValue || store.selectedListId == SmartListId.upcoming.rawValue,
+                        targetListId: store.selectedListId,
+                        compact: true
+                    )
                 }
 
                 HStack(spacing: 6) {
@@ -596,6 +619,7 @@ struct TodosView: View {
             NSApp.keyWindow?.makeFirstResponder(nil)
             store.selectTask(task.id)
         }
+        .draggable(task.id)
         .contextMenu {
             Button(task.status == .done ? "标记为未完成" : (task.status == .canceled ? "重新打开为待办" : "标记为完成")) {
                 Task { await store.toggleTaskCompletion(task) }
@@ -605,21 +629,7 @@ struct TodosView: View {
                     Task { _ = await store.updateTask(task, fields: ["pinned": !task.pinned], draftMode: .mergeExternalPatch) }
                 }
             }
-            Menu("改期") {
-                Button("今天") {
-                    let fields = Self.rescheduleFields(for: task, targetDay: Date())
-                    Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
-                }
-                Button("明天") {
-                    let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                    let fields = Self.rescheduleFields(for: task, targetDay: tmr)
-                    Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
-                }
-                Button("清除日期") {
-                    let clearFields = Self.clearDueFields(for: task)
-                    Task { _ = await store.updateTask(task, fields: clearFields, draftMode: .mergeExternalPatch) }
-                }
-            }
+            VitalTaskRescheduleMenu(task: task, store: store)
             Menu("优先级") {
                 ForEach([0, 1, 2, 3], id: \.self) { p in
                     Button(Theme.priorityLabel(p)) {
@@ -650,41 +660,6 @@ struct TodosView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-}
-
-/// Isolated quick-add input so typing never recomputes `computeGroupedTasks()` in `TodosView`.
-private struct TodosQuickAddField: View {
-    @ObservedObject var store: VitalStore
-    @State private var newTaskTitle: String = ""
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "plus.circle.fill")
-                .foregroundStyle(Theme.accent)
-            TextField("在当前清单新建任务…", text: $newTaskTitle)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
-                .onSubmit {
-                    let text = newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { return }
-                    newTaskTitle = ""
-                    let defaultDue: String? = (store.selectedListId == SmartListId.today.rawValue || store.selectedListId == SmartListId.upcoming.rawValue)
-                        ? VitalDate.ymd(Date(), timeZone: store.userTimeZone)
-                        : nil
-                    Task {
-                        _ = await store.createTaskQuick(
-                            title: text,
-                            listId: store.selectedListId,
-                            dueYmd: defaultDue
-                        )
-                    }
-                }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 }
 
@@ -733,6 +708,11 @@ struct TaskDetailEditor: View {
     @State private var showTagPopover: Bool = false
     @State private var showMoreProperties: Bool = false
     @State private var newTagName: String = ""
+    @State private var notesPreviewMode: Bool = false
+    @State private var agentProposals = VitalStore.TaskAgentProposals()
+    @State private var aiActionBusy: Bool = false
+    @State private var draftPollTask: Task<Void, Never>?
+    @State private var proposalsFetchNonce: Int = 0
 
     private var currentServerTask: VitalTask {
         store.cachedTask(id: task.id) ?? task
@@ -1184,6 +1164,15 @@ struct TaskDetailEditor: View {
                             }
                         }
 
+                        if task.calendarKey != nil {
+                            activeContextBadge(
+                                icon: "calendar.badge.clock",
+                                text: "系统日历镜像",
+                                tint: Theme.warning,
+                                bg: Theme.warningSoft
+                            )
+                        }
+
                         ForEach(selectedTags) { tag in
                             HStack(spacing: 4) {
                                 Text("#\(tag.name)")
@@ -1230,30 +1219,104 @@ struct TaskDetailEditor: View {
                         }
                     }
 
+                    // AI Assistant inline cards (decompose / draft execution plan proposals)
+                    aiProposalsSection
+
                     // Markdown Notes Editor — immediately takes center stage
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                        HStack(spacing: 8) {
                             Text("备注")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(Theme.tertiary)
                             Spacer()
-                            Text("Markdown · 停输自动保存")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.tertiary)
-                        }
-                        NativeTextEditor(
-                            text: $notes,
-                            fontSize: 14,
-                            placeholder: "补充背景、步骤或参考链接…",
-                            onCommit: {
-                                Task { await saveChanges(enforceVersion: true, silent: false) }
+                            if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || notesPreviewMode {
+                                HStack(spacing: 2) {
+                                    Button {
+                                        notesPreviewMode = false
+                                    } label: {
+                                        Text("编辑")
+                                            .font(.system(size: 11, weight: !notesPreviewMode ? .semibold : .medium))
+                                            .foregroundStyle(!notesPreviewMode ? Theme.accent : Theme.muted)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(!notesPreviewMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        NSApp.keyWindow?.makeFirstResponder(nil)
+                                        notesPreviewMode = true
+                                    } label: {
+                                        Text("预览")
+                                            .font(.system(size: 11, weight: notesPreviewMode ? .semibold : .medium))
+                                            .foregroundStyle(notesPreviewMode ? Theme.accent : Theme.muted)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(notesPreviewMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(2)
+                                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                                )
+                            } else {
+                                Text("Markdown · 停输自动保存")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.tertiary)
                             }
-                        )
-                        .frame(minHeight: 220)
-                        .padding(8)
-                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-                        .onChange(of: notes) { _, _ in onFieldEdited() }
+                        }
+
+                        if notesPreviewMode {
+                            Group {
+                                if notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text("暂无备注内容")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Theme.tertiary)
+                                } else {
+                                    MarkdownDocumentView(
+                                        markdown: notes,
+                                        fontSize: 14,
+                                        resolveUploadURL: { attId in
+                                            await store.resolveUploadURL(attachmentId: attId)
+                                        },
+                                        onOpenEntity: { kind, id in
+                                            if kind == "task" {
+                                                if let onSelectTask {
+                                                    onSelectTask(id)
+                                                } else {
+                                                    store.openFromNotificationURL("/todos?task=\(id)")
+                                                }
+                                            } else if kind == "inbox" {
+                                                store.openFromNotificationURL("/inbox/\(id)")
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+                            .padding(12)
+                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                        } else {
+                            NativeTextEditor(
+                                text: $notes,
+                                fontSize: 14,
+                                placeholder: "补充背景、步骤或参考链接…",
+                                onCommit: {
+                                    Task { await saveChanges(enforceVersion: true, silent: false) }
+                                }
+                            )
+                            .frame(minHeight: 220)
+                            .padding(8)
+                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                            .onChange(of: notes) { _, _ in onFieldEdited() }
+                        }
                     }
 
                     // Subtasks checklist (top-level tasks only; server rejects 3rd-level nested subtasks with HTTP 400)
@@ -1479,6 +1542,27 @@ struct TaskDetailEditor: View {
         .onAppear { loadFrom(task) }
         .task(id: task.id) {
             await store.loadSubtasksForParent(task, force: isDrawer, intoTodayInspector: isDrawer)
+            await refreshAgentProposals()
+        }
+        .onChange(of: task.delegable) { _, next in
+            if next == true {
+                if !aiActionBusy {
+                    Task { await refreshAgentProposals() }
+                }
+            } else {
+                draftPollTask?.cancel()
+                draftPollTask = nil
+                agentProposals.draftStatus = "idle"
+                agentProposals.draftAction = nil
+            }
+        }
+        .onChange(of: task.status) { _, next in
+            if next == .done || next == .canceled {
+                draftPollTask?.cancel()
+                draftPollTask = nil
+                agentProposals.draftStatus = "idle"
+                agentProposals.draftAction = nil
+            }
         }
         .onChange(of: task.updatedAt) { _, newUpdatedAt in
             if let notice = store.externalTaskPatches[task.id],
@@ -1568,6 +1652,8 @@ struct TaskDetailEditor: View {
         }
         .onDisappear {
             autoSaveTask?.cancel()
+            draftPollTask?.cancel()
+            draftPollTask = nil
             if dirty && store.taskDrafts[task.id] != nil {
                 if let notice = store.externalTaskPatches[task.id],
                    notice.updatedAt != baseUpdatedAt {
@@ -1604,6 +1690,298 @@ struct TaskDetailEditor: View {
                 }
             }
         }
+    }
+
+    private var canShowAIDraftCard: Bool {
+        (delegable || task.delegable == true)
+            && (task.status == .todo || task.status == .doing)
+            && status != .canceled
+    }
+
+    @ViewBuilder
+    private var aiProposalsSection: some View {
+        let decomposeAction = agentProposals.decomposeAction
+        let showDraft = canShowAIDraftCard
+        if decomposeAction != nil || showDraft {
+            VStack(alignment: .leading, spacing: 10) {
+                if let decomposeAction {
+                    decomposeProposalCard(decomposeAction)
+                }
+                if showDraft {
+                    draftProposalCard
+                }
+            }
+        }
+    }
+
+    private func decomposeProposalCard(_ action: AgentAction) -> some View {
+        let proposedSubtasks = action.payload?.subtasks ?? []
+        let deferCount = action.payload?.deferCount
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "lightbulb")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(deferCount.map { "已顺延 \($0) 次 · AI 建议拆解为子任务" } ?? "AI 建议将该任务拆解为子任务")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+            }
+
+            if !proposedSubtasks.isEmpty {
+                proposedSubtasksList(proposedSubtasks)
+            } else if let summary = action.payloadSummary, !summary.isEmpty {
+                Text(summary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await settleProposal(action, feedback: "accepted") }
+                } label: {
+                    HStack(spacing: 5) {
+                        if aiActionBusy {
+                            ProgressView().controlSize(.mini).tint(Theme.onAccent)
+                        }
+                        Text("采纳并生成子任务")
+                    }
+                }
+                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                .disabled(aiActionBusy || saving)
+
+                Button("忽略") {
+                    Task { await settleProposal(action, feedback: "dismissed") }
+                }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .disabled(aiActionBusy)
+
+                Spacer()
+            }
+            .padding(.top, 2)
+        }
+        .padding(12)
+        .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var draftProposalCard: some View {
+        if let draftAction = agentProposals.draftAction {
+            let draftText = draftAction.payload?.draft?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let proposedSubtasks = draftAction.payload?.subtasks ?? []
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text("AI 起草的执行计划")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                    Spacer()
+                }
+
+                if !draftText.isEmpty {
+                    Text(draftText)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+
+                if !proposedSubtasks.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("建议子任务")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                        proposedSubtasksList(proposedSubtasks)
+                    }
+                    .padding(.top, draftText.isEmpty ? 0 : 2)
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await settleProposal(draftAction, feedback: "accepted") }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if aiActionBusy {
+                                ProgressView().controlSize(.mini).tint(Theme.onAccent)
+                            }
+                            Text("采纳到备注")
+                        }
+                    }
+                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                    .disabled(aiActionBusy || saving)
+
+                    Button("忽略") {
+                        Task { await settleProposal(draftAction, feedback: "dismissed") }
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .disabled(aiActionBusy)
+
+                    Spacer()
+                }
+                .padding(.top, 2)
+            }
+            .padding(12)
+            .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1)
+            )
+        } else if agentProposals.draftStatus == "queued" {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Theme.accent)
+                Text("AI 正在起草执行计划…")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Text("完成后自动展示")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Theme.selected.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Theme.accent.opacity(0.2), lineWidth: 1)
+            )
+        } else {
+            let isFailed = agentProposals.draftStatus == "failed"
+            HStack(spacing: 8) {
+                Image(systemName: isFailed ? "exclamationmark.circle" : "sparkles")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isFailed ? Theme.warning : Theme.accent)
+                Text(isFailed ? "上次起草未完成，可重新尝试" : "AI 助手可起草执行计划")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(isFailed ? Theme.muted : Theme.ink)
+                Spacer()
+                Button {
+                    Task { await triggerDraftProposal() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if aiActionBusy {
+                            ProgressView().controlSize(.mini).tint(Theme.accent)
+                        }
+                        Text(isFailed ? "重新起草" : "起草计划")
+                    }
+                }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .disabled(aiActionBusy || saving)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: 1)
+            )
+        }
+    }
+
+    private func proposedSubtasksList(_ items: [AgentSubtaskProposal]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                HStack(spacing: 8) {
+                    Text("\(index + 1). \(item.title)")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if let mins = item.estimateMinutes, mins > 0 {
+                        Text("\(mins)m")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.tertiary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.surfaceMuted, in: Capsule())
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshAgentProposals() async {
+        proposalsFetchNonce += 1
+        let nonce = proposalsFetchNonce
+        let next = await store.fetchTaskAgentProposals(task: currentServerTask)
+        guard !Task.isCancelled, proposalsFetchNonce == nonce else { return }
+        agentProposals = next
+        if next.draftStatus == "queued" {
+            if draftPollTask == nil {
+                startDraftPolling()
+            }
+        } else {
+            draftPollTask?.cancel()
+            draftPollTask = nil
+        }
+    }
+
+    private func startDraftPolling() {
+        draftPollTask?.cancel()
+        draftPollTask = Task {
+            for _ in 0..<15 {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled else { return }
+                proposalsFetchNonce += 1
+                let nonce = proposalsFetchNonce
+                let next = await store.fetchTaskAgentProposals(task: currentServerTask)
+                guard !Task.isCancelled, proposalsFetchNonce == nonce else { return }
+                agentProposals = next
+                if next.draftStatus != "queued" {
+                    draftPollTask = nil
+                    return
+                }
+            }
+            if !Task.isCancelled {
+                draftPollTask = nil
+            }
+        }
+    }
+
+    private func triggerDraftProposal() async {
+        guard !aiActionBusy else { return }
+        aiActionBusy = true
+        defer { aiActionBusy = false }
+        autoSaveTask?.cancel()
+        if dirty {
+            await saveChanges(enforceVersion: true, silent: true)
+            guard !dirty, store.taskConflictMessage == nil else { return }
+        }
+        proposalsFetchNonce += 1
+        if let trigger = await store.triggerTaskDraft(taskId: task.id) {
+            if trigger.status == "queued" {
+                agentProposals.draftStatus = "queued"
+                agentProposals.draftAction = nil
+            } else if let action = trigger.action {
+                agentProposals.draftStatus = trigger.status
+                agentProposals.draftAction = action
+            }
+            await refreshAgentProposals()
+        }
+    }
+
+    private func settleProposal(_ action: AgentAction, feedback: String) async {
+        guard !aiActionBusy else { return }
+        aiActionBusy = true
+        defer { aiActionBusy = false }
+        if feedback == "accepted" {
+            autoSaveTask?.cancel()
+            if dirty {
+                await saveChanges(enforceVersion: true, silent: true)
+                guard !dirty, store.taskConflictMessage == nil else { return }
+            }
+        }
+        if let fresh = await store.settleAgentAction(action, task: currentServerTask, feedback: feedback) {
+            loadFrom(fresh)
+        }
+        await refreshAgentProposals()
     }
 
     private func activeContextBadge(

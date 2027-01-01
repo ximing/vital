@@ -1475,3 +1475,170 @@ struct VitalCompactListMenu: View {
         .onHover { hovering = $0 }
     }
 }
+
+// MARK: - Shared Inline Task Quick-Add Bar & Reschedule Context Menu
+
+/// Reusable inline quick-add bar shared by `TodayView` and `TodosView` (aligned with Web's `QuickAdd`).
+/// Bundles title entry with inline Schedule Popover, Priority menu, and optional AI natural-language toggle.
+struct VitalTaskQuickAddBar: View {
+    @ObservedObject var store: VitalStore
+    let placeholder: String
+    var aiPlaceholder: String = "输入自然语言，如「明天下午三点开评审会 高优先级」…"
+    var showAIToggle: Bool = false
+    var defaultDueToday: Bool = true
+    var targetListId: String? = nil
+    var compact: Bool = false
+
+    @State private var title: String = ""
+    @State private var useAI: Bool = false
+    @State private var priority: Int = Theme.defaultTaskPriority
+    @State private var schedule: TaskScheduleState = TaskScheduleState()
+    @State private var initializedSchedule: Bool = false
+    @State private var submitting: Bool = false
+
+    var body: some View {
+        HStack(spacing: compact ? 6 : 8) {
+            Image(systemName: useAI ? "sparkles" : "plus.circle.fill")
+                .font(.system(size: compact ? 15 : 16))
+                .foregroundStyle(Theme.accent)
+
+            TextField(useAI ? aiPlaceholder : placeholder, text: $title)
+                .textFieldStyle(.plain)
+                .font(.system(size: compact ? 13 : 14))
+                .foregroundStyle(Theme.ink)
+                .onSubmit { submit() }
+
+            if !useAI {
+                VitalTaskScheduleButton(
+                    schedule: $schedule,
+                    timeZone: store.userTimeZone,
+                    compact: true
+                )
+                VitalPriorityMenuButton(priority: $priority, compact: true)
+            }
+
+            if showAIToggle {
+                VitalToggleChip(label: "AI 解析", icon: "sparkles", isOn: $useAI)
+            }
+
+            if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || submitting {
+                Button {
+                    submit()
+                } label: {
+                    if submitting {
+                        ProgressView().controlSize(.mini).tint(Theme.onAccent)
+                    } else {
+                        Text("添加")
+                    }
+                }
+                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                .disabled(submitting)
+            }
+        }
+        .padding(.horizontal, compact ? 10 : 14)
+        .padding(.vertical, compact ? 7 : 9)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
+        )
+        .onAppear {
+            if !initializedSchedule {
+                resetSchedule()
+                initializedSchedule = true
+            }
+        }
+        .onChange(of: defaultDueToday) { _, _ in
+            if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resetSchedule()
+            }
+        }
+        .onChange(of: targetListId) { _, _ in
+            if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resetSchedule()
+            }
+        }
+    }
+
+    private func resetSchedule() {
+        schedule = defaultDueToday
+            ? TaskScheduleState.todayDefault(timeZone: store.userTimeZone)
+            : TaskScheduleState()
+    }
+
+    private func submit() {
+        let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !submitting else { return }
+        submitting = true
+        let activeSchedule = schedule
+        let chosenPriority = priority
+        let chosenAI = useAI
+        let resolvedList: String? = chosenAI ? (targetListId ?? SmartListId.today.rawValue) : targetListId
+        let dueYmd: String? = (!chosenAI && activeSchedule.hasDueDate && activeSchedule.isAllDay)
+            ? VitalDate.ymd(activeSchedule.dueDate, timeZone: store.userTimeZone)
+            : nil
+        let dueAt: Date? = (!chosenAI && activeSchedule.hasDueDate && !activeSchedule.isAllDay) ? activeSchedule.dueDate : nil
+        let startAt: Date? = (!chosenAI && activeSchedule.hasStartDate) ? activeSchedule.startDate : nil
+        let remMode: String? = (!chosenAI && activeSchedule.hasDueDate && activeSchedule.reminderMode != "none") ? activeSchedule.reminderMode : nil
+        let remOffset: Int? = (remMode == "offset") ? activeSchedule.reminderOffsetMinutes : nil
+        let remAt: Date? = (remMode == "custom") ? activeSchedule.customReminderDate : nil
+        let recKind: String? = (!chosenAI && activeSchedule.hasDueDate && !activeSchedule.recurrenceKind.isEmpty) ? activeSchedule.recurrenceKind : nil
+
+        title = ""
+        priority = Theme.defaultTaskPriority
+        resetSchedule()
+
+        Task {
+            defer { submitting = false }
+            let res = await store.createTaskQuickWithResult(
+                title: text,
+                useAI: chosenAI,
+                listId: resolvedList,
+                dueYmd: dueYmd,
+                dueAt: dueAt,
+                startAt: startAt,
+                isAllDay: activeSchedule.isAllDay,
+                priority: chosenPriority,
+                reminderMode: remMode,
+                reminderOffsetMinutes: remOffset,
+                reminderAt: remAt,
+                recurrenceKind: recKind
+            )
+            if case .failed = res, title.isEmpty {
+                title = text
+            }
+        }
+    }
+}
+
+/// Shared context-menu reschedule submenu (今天 / 明天 / 下周一 / 清除日期) reused across `TodayView` and `TodosView`.
+struct VitalTaskRescheduleMenu: View {
+    let task: VitalTask
+    @ObservedObject var store: VitalStore
+
+    var body: some View {
+        Menu("改期") {
+            Button("今天") {
+                let fields = TodosView.rescheduleFields(for: task, targetDay: Date())
+                Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
+            }
+            Button("明天") {
+                let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                let fields = TodosView.rescheduleFields(for: task, targetDay: tmr)
+                Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
+            }
+            Button("下周一") {
+                let mon = VitalDate.nextMonday(from: Date(), timeZone: store.userTimeZone)
+                let fields = TodosView.rescheduleFields(for: task, targetDay: mon)
+                Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
+            }
+            if task.dueAt != nil || task.startAt != nil {
+                Divider()
+                Button("清除日期") {
+                    let clearFields = TodosView.clearDueFields(for: task)
+                    Task { _ = await store.updateTask(task, fields: clearFields, draftMode: .mergeExternalPatch) }
+                }
+            }
+        }
+    }
+}

@@ -315,4 +315,37 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(VitalScheduleSummary.shortRecurrenceLabel("weekly"), "每周")
         XCTAssertNil(VitalScheduleSummary.shortReminderLabel(mode: "none", offsetMinutes: 15))
     }
+
+    func testNextMondayComputation() {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+
+        // 2026-12-27 (Sun), 2026-12-28 (Mon), 2026-12-30 (Wed), 2027-01-02 (Sat)
+        let sunday = cal.date(from: DateComponents(year: 2026, month: 12, day: 27, hour: 15, minute: 30))!
+        let monday = cal.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 9, minute: 45))!
+        let wednesday = cal.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 18, minute: 0))!
+        let saturday = cal.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 21, minute: 15))!
+
+        XCTAssertEqual(cal.component(.weekday, from: sunday), 1)
+        XCTAssertEqual(cal.component(.weekday, from: monday), 2)
+        XCTAssertEqual(cal.component(.weekday, from: wednesday), 4)
+        XCTAssertEqual(cal.component(.weekday, from: saturday), 7)
+
+        let fromSun = VitalDate.nextMonday(from: sunday, timeZone: tz)
+        let fromMon = VitalDate.nextMonday(from: monday, timeZone: tz)
+        let fromWed = VitalDate.nextMonday(from: wednesday, timeZone: tz)
+        let fromSat = VitalDate.nextMonday(from: saturday, timeZone: tz)
+
+        XCTAssertEqual(VitalDate.ymd(fromSun, timeZone: tz), "2026-12-28") // +1 day
+        XCTAssertEqual(VitalDate.ymd(fromMon, timeZone: tz), "2027-01-04") // +7 days
+        XCTAssertEqual(VitalDate.ymd(fromWed, timeZone: tz), "2027-01-04") // +5 days
+        XCTAssertEqual(VitalDate.ymd(fromSat, timeZone: tz), "2027-01-04") // +2 days
+
+        for candidate in [fromSun, fromMon, fromWed, fromSat] {
+            XCTAssertEqual(cal.component(.weekday, from: candidate), 2)
+            XCTAssertEqual(cal.component(.hour, from: candidate), 0)
+            XCTAssertEqual(cal.component(.minute, from: candidate), 0)
+        }
+    }
 }

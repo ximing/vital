@@ -343,10 +343,14 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
               NSApp.keyWindow === mainWindow,
               mainWindow.attachedSheet == nil,
               store.isAuthenticated,
-              store.activeSection == .todos,
               !store.showCommandPalette,
               !store.showQuickCreateTask,
               !store.showQuickCreateInbox else {
+            return event
+        }
+        let isTodos = (store.activeSection == .todos)
+        let isTodayInspector = (store.activeSection == .today && store.isInspectorOpen(in: .today))
+        guard isTodos || isTodayInspector else {
             return event
         }
         // Never intercept Space / Arrow keys while any text input or interactive AppKit control holds focus.
@@ -357,25 +361,36 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         // Up / Down arrows navigate tasks
         if mods.isEmpty && (event.keyCode == 126 || event.keyCode == 125) {
-            store.selectAdjacentTask(delta: event.keyCode == 126 ? -1 : 1)
+            let delta = event.keyCode == 126 ? -1 : 1
+            if isTodos {
+                store.selectAdjacentTask(delta: delta)
+            } else {
+                store.selectAdjacentTodayTask(delta: delta)
+            }
             return nil
         }
         // Space toggles completion on selected task (ignore key auto-repeat and Full Keyboard Access focused controls)
         if mods.isEmpty && event.keyCode == 49 && !event.isARepeat,
            (mainWindow.firstResponder == nil || mainWindow.firstResponder === mainWindow || mainWindow.firstResponder === mainWindow.contentView),
-           let id = store.selectedTaskId,
-           let task = store.tasks.first(where: { $0.id == id }) {
+           let task = shortcutTargetTask(isTodos: isTodos) {
             Task { await store.toggleTaskCompletion(task) }
             return nil
         }
         // Cmd+Delete deletes selected task (ignore key auto-repeat so holding key never cascades deletes)
         if mods == [.command] && event.keyCode == 51 && !event.isARepeat,
-           let id = store.selectedTaskId,
-           let task = store.tasks.first(where: { $0.id == id }) {
+           let task = shortcutTargetTask(isTodos: isTodos) {
             Task { await store.deleteTask(task) }
             return nil
         }
         return event
+    }
+
+    private func shortcutTargetTask(isTodos: Bool) -> VitalTask? {
+        if isTodos {
+            guard let id = store.selectedTaskId else { return nil }
+            return store.tasks.first(where: { $0.id == id })
+        }
+        return store.inspectedTask(in: .today)
     }
 
     // MARK: - Badges & Menu Bar Status Item

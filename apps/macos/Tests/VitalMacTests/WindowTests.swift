@@ -169,6 +169,11 @@ final class WindowTests: XCTestCase {
         }
         let todosStore = demoStore(authenticated: true); todosStore.activeSection = .todos
         let scheduleStore = demoStore(authenticated: true); scheduleStore.activeSection = .schedule
+        let scheduleDrawerStore = demoStore(authenticated: true)
+        scheduleDrawerStore.activeSection = .schedule
+        if let firstToday = scheduleDrawerStore.todayDashboard?.tasks.first {
+            scheduleDrawerStore.openTaskInspector(task: firstToday, in: .schedule)
+        }
         let inboxStore = demoStore(authenticated: true); inboxStore.activeSection = .inbox
         let habitsStore = demoStore(authenticated: true); habitsStore.activeSection = .habits
         let reportsStore = demoStore(authenticated: true); reportsStore.activeSection = .reports
@@ -181,6 +186,7 @@ final class WindowTests: XCTestCase {
         _ = RootView(store: todayStore)
         _ = RootView(store: todosStore)
         _ = RootView(store: scheduleStore)
+        _ = RootView(store: scheduleDrawerStore)
         _ = RootView(store: inboxStore)
         _ = RootView(store: habitsStore)
         _ = RootView(store: reportsStore)
@@ -204,6 +210,7 @@ final class WindowTests: XCTestCase {
         try render(RootView(store: todosStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("todos-dark-940.png"))
         try render(RootView(store: scheduleStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("schedule-dark.png"))
         try render(RootView(store: scheduleStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("schedule-dark-940.png"))
+        try render(RootView(store: scheduleDrawerStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("schedule-drawer-dark.png"))
         try render(RootView(store: inboxStore), size: CGSize(width: 1180, height: 760), dark: false, to: outDir?.appendingPathComponent("inbox-light.png"))
         try render(RootView(store: reportsStore), size: CGSize(width: 1180, height: 760), dark: true, to: outDir?.appendingPathComponent("reports-dark.png"))
         try render(RootView(store: reportsStore), size: CGSize(width: 1040, height: 700), dark: true, to: outDir?.appendingPathComponent("reports-dark-1040.png"))

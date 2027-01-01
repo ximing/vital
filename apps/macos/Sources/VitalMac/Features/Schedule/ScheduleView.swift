@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ScheduleView: View {
@@ -36,6 +37,7 @@ struct ScheduleView: View {
             timelineGrid
         }
         .background(Theme.canvas)
+        .taskInspectorDrawer(store: store, section: .schedule)
         .onDisappear {
             draggingBlockId = nil
             dragDeltaMinutes = 0
@@ -159,8 +161,9 @@ struct ScheduleView: View {
                         .foregroundStyle(isToday ? Theme.accent : Theme.muted)
                     ForEach(allDayItems.prefix(3)) { item in
                         let isClosed = (item.status == .done || item.status == .canceled)
+                        let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == item.taskId
                         Button {
-                            openInstanceInTodos(item)
+                            openInstanceInDrawer(item)
                         } label: {
                             Text(item.title)
                                 .font(.system(size: 11.5, weight: .medium))
@@ -173,6 +176,10 @@ struct ScheduleView: View {
                                 .background(
                                     (item.calendarKey != nil ? Theme.warningSoft : Theme.selected).opacity(isClosed ? 0.55 : 1),
                                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(isInspecting ? Theme.accent : .clear, lineWidth: isInspecting ? 1.5 : 0)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -196,9 +203,10 @@ struct ScheduleView: View {
                                     .foregroundStyle(Theme.ink)
                                 ForEach(allDayItems) { item in
                                     let isClosed = (item.status == .done || item.status == .canceled)
+                                    let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == item.taskId
                                     Button {
                                         expandedAllDayKey = nil
-                                        openInstanceInTodos(item)
+                                        openInstanceInDrawer(item)
                                     } label: {
                                         HStack(spacing: 6) {
                                             Circle()
@@ -213,7 +221,11 @@ struct ScheduleView: View {
                                         }
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 5)
-                                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                                        .background(isInspecting ? Theme.selected : Theme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .strokeBorder(isInspecting ? Theme.accent.opacity(0.6) : .clear, lineWidth: isInspecting ? 1 : 0)
+                                        )
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -329,11 +341,12 @@ struct ScheduleView: View {
                     let isDone = (block.instance.status == .done)
                     let isCanceled = (block.instance.status == .canceled)
                     let isClosed = isDone || isCanceled
+                    let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == block.instance.taskId
                     let displayStart = isDraggingThis ? block.start.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.start
                     let displayEnd = isDraggingThis ? block.end.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.end
 
                     Button {
-                        openInstanceInTodos(block.instance)
+                        openInstanceInDrawer(block.instance)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
@@ -368,7 +381,10 @@ struct ScheduleView: View {
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(isDraggingThis ? Theme.accent : (isCalendarMirror ? Theme.warning.opacity(0.35) : Theme.accent.opacity(0.3)), lineWidth: isDraggingThis ? 1.5 : 0.75)
+                                .strokeBorder(
+                                    (isDraggingThis || isInspecting) ? Theme.accent : (isCalendarMirror ? Theme.warning.opacity(0.35) : Theme.accent.opacity(0.3)),
+                                    lineWidth: (isDraggingThis || isInspecting) ? 1.5 : 0.75
+                                )
                         )
                         .overlay(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 2)
@@ -376,10 +392,10 @@ struct ScheduleView: View {
                                 .frame(width: 3)
                                 .padding(.vertical, 3)
                         }
-                        .shadow(color: isDraggingThis ? .black.opacity(0.18) : .clear, radius: 6, y: 3)
+                        .shadow(color: isDraggingThis ? .black.opacity(0.18) : (isInspecting ? Theme.accent.opacity(0.22) : .clear), radius: isDraggingThis ? 6 : 4, y: isDraggingThis ? 3 : 1)
                     }
                     .buttonStyle(.plain)
-                    .zIndex(isDraggingThis ? 10 : 1)
+                    .zIndex(isDraggingThis ? 10 : (isInspecting ? 5 : 1))
                     .highPriorityGesture(
                         DragGesture(minimumDistance: 10, coordinateSpace: .named("schedule-col"))
                             .onChanged { val in
@@ -406,7 +422,10 @@ struct ScheduleView: View {
                             }
                     )
                     .contextMenu {
-                        Button("在待办中查看详情") {
+                        Button("在右侧浮层查看") {
+                            openInstanceInDrawer(block.instance)
+                        }
+                        Button("在待办页查看") {
                             openInstanceInTodos(block.instance)
                         }
                         if !isCalendarMirror {
@@ -513,7 +532,13 @@ struct ScheduleView: View {
         }
     }
 
+    private func openInstanceInDrawer(_ inst: CalendarInstance) {
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        Task { await store.openTaskInspector(taskId: inst.taskId, in: .schedule) }
+    }
+
     private func openInstanceInTodos(_ inst: CalendarInstance) {
+        store.closeTaskInspector()
         store.activeSection = .todos
         Task { await store.openTaskDeepLink(listId: inst.listId, taskId: inst.taskId) }
     }

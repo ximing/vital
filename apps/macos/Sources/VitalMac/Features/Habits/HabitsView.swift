@@ -117,6 +117,10 @@ struct HabitsView: View {
                         Task { await store.tickHabit(habit) }
                     }
                     .disabled(!habit.active || done)
+                    Button("撤销今日最近一次打卡") {
+                        Task { await store.undoHabitTick(habit) }
+                    }
+                    .disabled(habit.todayDone <= 0)
                     Button("编辑习惯…") {
                         editingHabit = habit
                     }

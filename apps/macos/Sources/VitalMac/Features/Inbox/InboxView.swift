@@ -42,6 +42,7 @@ struct InboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.surface)
         }
+        .taskInspectorDrawer(store: store, section: .inbox)
         .onReceive(NotificationCenter.default.publisher(for: .vitalFocusLocalSearch)) { _ in
             searchFocused = true
         }
@@ -257,6 +258,28 @@ struct InboxView: View {
             )
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(item.status == "later" ? "移回未读" : "稍后读") {
+                Task { await store.updateInboxStatus(item, status: item.status == "later" ? "unread" : "later") }
+            }
+            Button(item.status == "archived" ? "取消归档" : "归档") {
+                Task { await store.updateInboxStatus(item, status: item.status == "archived" ? "unread" : "archived") }
+            }
+            if item.status != "converted" {
+                Button("转为待办…") {
+                    convertingItem = item
+                }
+            } else if let tid = item.convertedTaskId {
+                Button("查看关联待办") {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    Task { await store.openTaskInspector(taskId: tid, in: .inbox) }
+                }
+            }
+            Divider()
+            Button("删除", role: .destructive) {
+                Task { await store.deleteInboxItem(item) }
+            }
+        }
     }
 
     @ViewBuilder
@@ -276,11 +299,8 @@ struct InboxView: View {
 
                     if item.status == "converted", let taskId = item.convertedTaskId {
                         Button {
-                            store.activeSection = .todos
-                            Task {
-                                let targetList = store.tasks.first(where: { $0.id == taskId })?.listId ?? SmartListId.today.rawValue
-                                await store.openTaskDeepLink(listId: targetList, taskId: taskId)
-                            }
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                            Task { await store.openTaskInspector(taskId: taskId, in: .inbox) }
                         } label: {
                             Label("查看待办", systemImage: "arrow.up.forward.app")
                         }

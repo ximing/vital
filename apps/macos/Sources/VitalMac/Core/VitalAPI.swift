@@ -842,6 +842,39 @@ final class VitalAPI: @unchecked Sendable {
         try await request(method: "POST", path: "/api/v1/reports/\(id)/generate", bodyDict: [:])
     }
 
+    // MARK: - AI Task Draft & Agent Actions
+
+    func getTaskDraft(id: String) async throws -> TaskDraftTrigger {
+        try await request(path: "/api/v1/tasks/\(id)/draft")
+    }
+
+    func requestTaskDraft(id: String) async throws -> TaskDraftTrigger {
+        try await request(method: "POST", path: "/api/v1/tasks/\(id)/draft", bodyDict: [:])
+    }
+
+    func listAgentActions(
+        targetType: String,
+        targetId: String,
+        feedback: String? = "pending"
+    ) async throws -> [AgentAction] {
+        var query = [
+            URLQueryItem(name: "targetType", value: targetType),
+            URLQueryItem(name: "targetId", value: targetId),
+        ]
+        if let feedback, !feedback.isEmpty {
+            query.append(URLQueryItem(name: "feedback", value: feedback))
+        }
+        return try await request(path: "/api/v1/agent/actions", query: query)
+    }
+
+    func sendAgentActionFeedback(id: String, feedback: String) async throws {
+        try await requestVoid(
+            method: "POST",
+            path: "/api/v1/agent/actions/\(id)/feedback",
+            bodyDict: ["feedback": feedback]
+        )
+    }
+
     // MARK: - Search & Sync
 
     func searchAll(query: String, limit: Int = 8) async throws -> SearchResults {
