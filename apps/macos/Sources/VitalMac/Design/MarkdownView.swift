@@ -316,7 +316,7 @@ struct CachedRemoteImageView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.muted)
                     .padding(10)
-                    .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else {
                 ProgressView().controlSize(.small).padding(12)
             }
@@ -704,15 +704,18 @@ struct MarkdownDocumentView: View {
                         .padding(.top, level == 1 ? 8 : 4)
                 case .quote(let attr):
                     HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Theme.accent.opacity(0.6))
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(Theme.accent.opacity(0.65))
                             .frame(width: 3)
                         Text(attr)
                             .font(.system(size: fontSize))
                             .foregroundStyle(Theme.muted)
-                            .lineSpacing(4)
+                            .lineSpacing(4.5)
                     }
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 case .bullet(let attr):
                     HStack(alignment: .top, spacing: 8) {
                         Text("•")
@@ -759,9 +762,9 @@ struct MarkdownDocumentView: View {
                                         .frame(minWidth: 96, alignment: .leading)
                                 }
                             }
-                            .background(Theme.surfaceMuted)
+                            .background(Theme.surfaceSubtle)
                             ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                                Divider().overlay(Theme.hairline)
+                                VitalDivider(style: .grid)
                                 HStack(spacing: 0) {
                                     ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                                         Text(cell)
@@ -772,11 +775,11 @@ struct MarkdownDocumentView: View {
                                             .frame(minWidth: 96, alignment: .leading)
                                     }
                                 }
-                                .background(rIdx % 2 == 1 ? Theme.canvas.opacity(0.6) : Color.clear)
+                                .background(rIdx % 2 == 1 ? Theme.surfaceSubtle.opacity(0.45) : Color.clear)
                             }
                         }
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.lineSubtle, lineWidth: 0.5))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 case .entity(let kind, let id):
                     entityChip(kind: kind, id: id)
@@ -804,9 +807,12 @@ struct MarkdownDocumentView: View {
                             .padding(12)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 case .divider:
-                    Divider().overlay(Theme.hairline).padding(.vertical, 4)
+                    Rectangle()
+                        .fill(Theme.paneSeparator)
+                        .frame(height: 1)
+                        .padding(.vertical, 6)
                 case .paragraph(let attr):
                     Text(attr)
                         .font(.system(size: fontSize))
@@ -852,8 +858,7 @@ struct MarkdownDocumentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Theme.selected.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1))
+            .background(Theme.selected, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -901,11 +906,14 @@ struct ToastBannerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.surface)
+                .shadow(color: .black.opacity(0.12), radius: 14, x: 0, y: 6)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(toast.isError ? Theme.danger.opacity(0.4) : Theme.hairline, lineWidth: 1)
+                .strokeBorder(toast.isError ? Theme.danger.opacity(0.35) : Theme.cardEdge, lineWidth: toast.isError ? 1 : 0.5)
         )
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
     }
 }

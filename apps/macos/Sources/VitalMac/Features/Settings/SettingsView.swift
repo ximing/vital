@@ -118,7 +118,8 @@ struct SettingsView: View {
                     .buttonStyle(VitalDangerButtonStyle(compact: true))
                 }
 
-                Divider().overlay(Theme.hairline)
+                VitalDivider(style: .subtle)
+                    .padding(.vertical, 4)
 
                 HStack(spacing: 10) {
                     Text("昵称")
@@ -184,7 +185,8 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.ink)
                 }
 
-                Divider().overlay(Theme.hairline)
+                VitalDivider(style: .subtle)
+                    .padding(.vertical, 4)
 
                 HStack {
                     Text("实时同步状态")
@@ -240,8 +242,8 @@ struct SettingsView: View {
                                         }
                                         .buttonStyle(VitalDangerButtonStyle(compact: true))
                                     }
-                                    .padding(8)
-                                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8))
+                                    .padding(10)
+                                    .vitalSubtleSurface(cornerRadius: 10)
                                 }
                             }
                         }
@@ -278,8 +280,6 @@ struct SettingsView: View {
                 .frame(width: 216)
             }
 
-            Divider().overlay(Theme.hairline)
-
             VitalSwitchRow(
                 title: "登录 macOS 时自动启动 Vital",
                 isOn: Binding(
@@ -304,8 +304,6 @@ struct SettingsView: View {
                 isOn: $store.globalHotKeyEnabled,
                 trailingBadge: "⌃⌥⌘V"
             )
-
-            Divider().overlay(Theme.hairline)
 
             VitalSwitchRow(
                 title: "实时 Markdown 渲染",
@@ -332,7 +330,8 @@ struct SettingsView: View {
             )
 
             if store.isAuthenticated {
-                Divider().overlay(Theme.hairline)
+                VitalDivider(style: .subtle)
+                    .padding(.vertical, 4)
 
                 VitalSwitchRow(
                     title: "任务提前 / 自定义时刻提醒",
@@ -568,35 +567,39 @@ struct SettingsView: View {
             }
 
             if !store.availableCalendars.isEmpty {
-                Divider().overlay(Theme.hairline)
-                Text("选择需要同步的日历源（默认排除节假日与订阅日历，避免超 200 条上限）")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.muted)
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(store.availableCalendars) { cal in
-                        let checked: Bool = {
-                            if let selected = store.selectedCalendarIds {
-                                return selected.contains(cal.id)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("选择需要同步的日历源（默认排除节假日与订阅日历，避免超 200 条上限）")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.muted)
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(store.availableCalendars) { cal in
+                            let checked: Bool = {
+                                if let selected = store.selectedCalendarIds {
+                                    return selected.contains(cal.id)
+                                }
+                                return !cal.isSubscribed
+                            }()
+                            HStack(spacing: 6) {
+                                VitalCheckbox(
+                                    label: cal.title,
+                                    isOn: Binding(
+                                        get: { checked },
+                                        set: { _ in store.toggleCalendarSelection(cal.id) }
+                                    ),
+                                    fontSize: 12.5
+                                )
+                                Text("(\(cal.sourceTitle)\(cal.isSubscribed ? " · 订阅" : ""))")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.tertiary)
+                                    .lineLimit(1)
+                                Spacer()
                             }
-                            return !cal.isSubscribed
-                        }()
-                        HStack(spacing: 6) {
-                            VitalCheckbox(
-                                label: cal.title,
-                                isOn: Binding(
-                                    get: { checked },
-                                    set: { _ in store.toggleCalendarSelection(cal.id) }
-                                ),
-                                fontSize: 12.5
-                            )
-                            Text("(\(cal.sourceTitle)\(cal.isSubscribed ? " · 订阅" : ""))")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.tertiary)
-                                .lineLimit(1)
-                            Spacer()
                         }
                     }
                 }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .vitalSubtleSurface(cornerRadius: 10)
             }
         }
     }
@@ -648,10 +651,10 @@ struct SettingsView: View {
             Text(title)
                 .font(.system(size: 13.5, weight: .bold))
                 .foregroundStyle(Theme.ink)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 13) {
                 content()
             }
-            .padding(14)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .vitalCard(cornerRadius: 14)
         }

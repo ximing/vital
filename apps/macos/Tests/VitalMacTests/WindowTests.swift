@@ -125,6 +125,8 @@ final class WindowTests: XCTestCase {
         )
         store.inboxItems = [inb1]
         store.selectedInboxId = inb1.id
+        store.selectedInboxDetail = inb1
+        store.loadedInboxBodyId = inb1.id
         store.selectedInboxMarkdown = "# Mineral Garden 原生排版\n\n- 保持柔和浅绿画布与高对比度正文\n- 关闭主窗口后仅保留菜单栏和桌面小组件常驻\n\n> 对齐和留白先于分隔线。"
 
         store.habits = [

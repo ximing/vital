@@ -65,9 +65,7 @@ struct AuthView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Rectangle()
-                        .fill(Theme.hairline)
-                        .frame(height: 1)
+                    VitalDivider(style: .subtle)
 
                     Button {
                         showServerConfig.toggle()
@@ -111,9 +109,9 @@ struct AuthView: View {
             .padding(.vertical, 28)
             .frame(width: 360)
             .frame(maxHeight: .infinity, alignment: .leading)
-            .background(Theme.surfaceMuted.opacity(0.55))
+            .background(Theme.railSurface)
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .pane, axis: .vertical)
 
             // Right sign-in form
             VStack(alignment: .leading, spacing: 20) {
@@ -301,9 +299,6 @@ struct AuthView: View {
 
             HStack(spacing: 20) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white)
-                        .frame(width: 176, height: 176)
                     if let qrImg = qrImage {
                         Image(nsImage: qrImg)
                             .interpolation(.none)
@@ -314,9 +309,15 @@ struct AuthView: View {
                         ProgressView()
                     }
                 }
+                .frame(width: 176, height: 176)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white)
+                        .shadow(color: Theme.cardShadow, radius: 6, x: 0, y: 2)
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                        .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
                 )
 
                 VStack(alignment: .leading, spacing: 10) {

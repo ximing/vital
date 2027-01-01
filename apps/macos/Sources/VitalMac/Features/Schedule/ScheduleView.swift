@@ -37,9 +37,8 @@ struct ScheduleView: View {
     var body: some View {
         VStack(spacing: 0) {
             toolbarHeader
-            Divider().overlay(Theme.hairline)
             allDayStrip
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .pane, axis: .horizontal)
             timelineGrid
         }
         .background(Theme.canvas)
@@ -69,7 +68,7 @@ struct ScheduleView: View {
                         .foregroundStyle(Theme.ink)
                         .frame(width: 26, height: 26)
                         .vitalHover(cornerRadius: 7)
-                        .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help(store.scheduleMode == .day ? "上一天" : "上一周")
@@ -91,7 +90,7 @@ struct ScheduleView: View {
                         .foregroundStyle(Theme.ink)
                         .frame(width: 26, height: 26)
                         .vitalHover(cornerRadius: 7)
-                        .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help(store.scheduleMode == .day ? "下一天" : "下一周")
@@ -286,7 +285,7 @@ struct ScheduleView: View {
                     draftSheetContext = NewEventContext(start: day, allDay: true)
                 }
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(Theme.hairline).frame(width: 1)
+                    VitalDivider(style: .grid, axis: .vertical)
                 }
             }
         }
@@ -319,9 +318,9 @@ struct ScheduleView: View {
                                         .frame(width: 56, alignment: .trailing)
                                         .padding(.trailing, 8)
                                         .offset(y: -6.5)
-                                    VStack {
-                                        Divider().overlay(Theme.hairline)
-                                        Spacer()
+                                    VStack(spacing: 0) {
+                                        VitalDivider(style: .grid, axis: .horizontal)
+                                        Spacer(minLength: 0)
                                     }
                                 }
                                 .frame(height: hourHeight)
@@ -380,7 +379,7 @@ struct ScheduleView: View {
                     }
                 }
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(Theme.hairline).frame(width: 1)
+                    VitalDivider(style: .grid, axis: .vertical)
                 }
 
                 // Side-by-side non-overlapping timed event blocks (with stable named coordinateSpace 15m snap drag)

@@ -45,9 +45,10 @@ enum Theme {
         Color(nsColor: dynamicNS(light: light, dark: dark, alphaLight: alphaLight, alphaDark: alphaDark))
     }
 
-    static let nsCanvas = dynamicNS(light: 0xF3F5F2, dark: 0x0F1210)
+    static let nsCanvas = dynamicNS(light: 0xF2F5F2, dark: 0x0E1210)
     static let nsSurface = dynamicNS(light: 0xFFFFFF, dark: 0x161B18)
-    static let nsSurfaceMuted = dynamicNS(light: 0xE9EEE9, dark: 0x1E2521)
+    static let nsSurfaceSubtle = dynamicNS(light: 0xEAEFEA, dark: 0x1C231F)
+    static let nsSurfaceMuted = dynamicNS(light: 0xE2E9E3, dark: 0x222B26)
     static let nsInk = dynamicNS(light: 0x1B211D, dark: 0xECEFEB)
     static let nsMuted = dynamicNS(light: 0x4F5A52, dark: 0xABB5AC)
     static let nsTertiary = dynamicNS(light: 0x7A877D, dark: 0x768279)
@@ -57,19 +58,29 @@ enum Theme {
     static let nsAccentSoft22 = dynamicNS(light: 0x186E47, dark: 0x5FD3A1, alphaLight: 0.22, alphaDark: 0.22)
     static let nsSelected = dynamicNS(light: 0xEAF4EE, dark: 0x1C3529)
 
-    static let canvas = dynamic(light: 0xF3F5F2, dark: 0x0F1210)
-    static let railSurface = dynamic(light: 0xFFFFFF, dark: 0x121614)
+    // 4-Level Mineral Garden Surface Hierarchy ("Surface & Whitespace Before Lines")
+    static let canvas = dynamic(light: 0xF2F5F2, dark: 0x0E1210)
+    static let railSurface = dynamic(light: 0xF7F9F7, dark: 0x111513)
     static let surface = dynamic(light: 0xFFFFFF, dark: 0x161B18)
-    static let surfaceMuted = dynamic(light: 0xE9EEE9, dark: 0x1E2521)
+    static let surfaceSubtle = dynamic(light: 0xEAEFEA, dark: 0x1C231F)
+    static let surfaceMuted = dynamic(light: 0xE2E9E3, dark: 0x222B26)
+    /// Elevated thumb fill for segmented controls — stays brighter than `surfaceSubtle` in Dark Mode too.
+    static let controlThumb = dynamic(light: 0xFFFFFF, dark: 0x28332D)
+
+    // Whisper-thin structural & subtle separators
+    static let paneSeparator = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.065, alphaDark: 0.075)
+    static let lineSubtle = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.042, alphaDark: 0.050)
+    static let cardEdge = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.045, alphaDark: 0.055)
+    static let hairline = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.065, alphaDark: 0.075)
+
     static let hoverFill = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.045, alphaDark: 0.06)
-    static let cardShadow = dynamic(light: 0x1B211D, dark: 0x000000, alphaLight: 0.045, alphaDark: 0.16)
+    static let cardShadow = dynamic(light: 0x1B211D, dark: 0x000000, alphaLight: 0.04, alphaDark: 0.20)
     static let ink = dynamic(light: 0x1B211D, dark: 0xECEFEB)
     static let muted = dynamic(light: 0x4F5A52, dark: 0xABB5AC)
     static let tertiary = dynamic(light: 0x7A877D, dark: 0x768279)
     static let accent = dynamic(light: 0x186E47, dark: 0x5FD3A1)
     static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0B1D15)
     static let selected = dynamic(light: 0xEAF4EE, dark: 0x1C3529)
-    static let hairline = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.095, alphaDark: 0.10)
     static let danger = dynamic(light: 0xB93834, dark: 0xF5918A)
     static let dangerSoft = dynamic(light: 0xB93834, dark: 0xF5918A, alphaLight: 0.12, alphaDark: 0.16)
     static let warning = dynamic(light: 0xB4690E, dark: 0xF2B968)
@@ -163,25 +174,60 @@ struct VitalHoverModifier: ViewModifier {
     }
 }
 
+enum VitalDividerStyle {
+    case pane
+    case grid
+    case subtle
+}
+
+struct VitalDivider: View {
+    var style: VitalDividerStyle = .pane
+    var axis: Axis = .horizontal
+
+    private var color: Color {
+        switch style {
+        case .pane: return Theme.paneSeparator
+        case .grid, .subtle: return Theme.lineSubtle
+        }
+    }
+
+    var body: some View {
+        switch axis {
+        case .horizontal:
+            Rectangle().fill(color).frame(height: 0.5)
+        case .vertical:
+            Rectangle().fill(color).frame(width: 0.5)
+        }
+    }
+}
+
 extension View {
     /// Subtle macOS desktop hover highlight that preserves active selection styling.
     func vitalHover(cornerRadius: CGFloat = 7, active: Bool = false) -> some View {
         modifier(VitalHoverModifier(cornerRadius: cornerRadius, active: active))
     }
 
-    /// Unified Mineral Garden elevated card surface with crisp hairline and subtle ambient depth.
+    /// Unified Mineral Garden elevated card surface with whisper-thin rim and subtle ambient depth.
     /// Shadow is applied strictly to the background shape so SwiftUI never offscreen-rasterizes child subtrees.
     func vitalCard(cornerRadius: CGFloat = 14) -> some View {
         self
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(Theme.surface)
-                    .shadow(color: Theme.cardShadow, radius: 6, x: 0, y: 2)
+                    .shadow(color: Theme.cardShadow, radius: 8, x: 0, y: 2)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
+                    .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
             )
+    }
+
+    /// Borderless subtle surface well for resting inputs, code blocks, callouts, and secondary containers.
+    func vitalSubtleSurface(cornerRadius: CGFloat = 10) -> some View {
+        self.background(
+            Theme.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
     }
 }
 
@@ -243,8 +289,8 @@ private struct VitalHoverButtonBody: View {
             return Theme.accent.opacity(configuration.isPressed ? 0.80 : (effectiveHover ? 0.90 : 1.0))
         case .secondary:
             return configuration.isPressed
-                ? Theme.surfaceMuted.opacity(0.68)
-                : (effectiveHover ? Theme.surfaceMuted.opacity(0.86) : Theme.surfaceMuted)
+                ? Theme.surfaceMuted.opacity(0.75)
+                : (effectiveHover ? Theme.surfaceMuted : Theme.surfaceSubtle)
         case .danger:
             if configuration.isPressed {
                 return Theme.dangerSoft.opacity(0.65)
@@ -256,12 +302,10 @@ private struct VitalHoverButtonBody: View {
     private var borderColor: Color {
         guard effectiveHover else { return .clear }
         switch kind {
-        case .primary:
+        case .primary, .secondary:
             return .clear
-        case .secondary:
-            return Theme.hairline
         case .danger:
-            return Theme.danger.opacity(0.45)
+            return Theme.danger.opacity(0.32)
         }
     }
 

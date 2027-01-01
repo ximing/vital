@@ -266,11 +266,11 @@ struct CommandPaletteView: View {
             }
             .padding(14)
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .subtle)
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         if rows.isEmpty && !store.searching {
                             Text("没有找到匹配「\(query)」的结果")
                                 .font(.system(size: 13))
@@ -337,7 +337,9 @@ struct CommandPaletteView: View {
         Text(title)
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(Theme.tertiary)
-            .padding(.top, 6)
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
     }
 
     private func paletteAction(icon: String, title: String, hint: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -360,10 +362,10 @@ struct CommandPaletteView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(selected ? Theme.selected : Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .vitalHover(cornerRadius: 8, active: selected)
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(selected ? Theme.accent.opacity(0.35) : .clear, lineWidth: 1)
+                    .strokeBorder(selected ? Theme.accent.opacity(0.32) : .clear, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -422,8 +424,7 @@ struct QuickCreateTaskSheet: View {
                     )
                     .frame(height: 88)
                     .padding(6)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .vitalSubtleSurface(cornerRadius: 10)
                 }
             }
             .padding(.horizontal, 18)
@@ -465,10 +466,10 @@ struct QuickCreateTaskSheet: View {
                         .foregroundStyle(hasNotes ? Theme.accent : Theme.muted)
                         .padding(.horizontal, 8)
                         .frame(height: 27)
-                        .background(hasNotes ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                        .background(hasNotes ? Theme.selected : Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .strokeBorder(hasNotes ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
+                                .strokeBorder(hasNotes ? Theme.accent.opacity(0.35) : .clear, lineWidth: 1)
                         )
                         .contentShape(Rectangle())
                     }
@@ -483,7 +484,7 @@ struct QuickCreateTaskSheet: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .subtle)
 
             // 3. Minimal keyboard-hint footer bar
             HStack(spacing: 12) {
@@ -522,7 +523,7 @@ struct QuickCreateTaskSheet: View {
             .foregroundStyle(Theme.tertiary)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Theme.canvas.opacity(0.55))
+            .background(Theme.surface)
         }
         .frame(width: 510)
         .background(Theme.surface)
@@ -544,8 +545,7 @@ struct QuickCreateTaskSheet: View {
             .foregroundStyle(Theme.muted)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75))
+            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
     }
 
     private func submit() {
@@ -641,8 +641,11 @@ struct QuickCreateInboxSheet: View {
                 .focused($urlFocused)
                 .padding(.horizontal, 10)
                 .frame(height: 31)
-                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(urlFocused ? Theme.accent.opacity(0.55) : .clear, lineWidth: 1.25)
+                )
                 .onSubmit { submit() }
 
             VitalTextField(placeholder: "标题（若已填链接可留空自动提取）", text: $title) {
@@ -681,8 +684,7 @@ struct QuickCreateInboxSheet: View {
             )
             .frame(height: 140)
             .padding(6)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            .vitalSubtleSurface(cornerRadius: 10)
 
             HStack {
                 Spacer()

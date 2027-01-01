@@ -66,7 +66,7 @@ struct InboxView: View {
                     )
                     .background(Theme.canvas)
 
-                Divider().overlay(Theme.hairline)
+                VitalDivider(style: .pane, axis: .vertical)
 
                 inboxReaderColumn(compactBar: compactBar)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -217,10 +217,9 @@ struct InboxView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -244,7 +243,8 @@ struct InboxView: View {
                             .foregroundStyle(active ? Theme.accent : Theme.muted)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(active ? Theme.selected : Theme.surface, in: Capsule())
+                            .vitalHover(cornerRadius: 12, active: active)
+                            .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
                         }
                     }
                 }
@@ -260,9 +260,9 @@ struct InboxView: View {
                     }
                 }
             }
-            .padding(14)
-
-            Divider().overlay(Theme.hairline)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
 
             if store.loadingInbox && store.inboxItems.isEmpty {
                 Spacer()
@@ -284,7 +284,7 @@ struct InboxView: View {
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 3) {
                         ForEach(visibleItems) { item in
                             inboxRow(item)
                         }
@@ -301,7 +301,8 @@ struct InboxView: View {
                             }
                         }
                     }
-                    .padding(10)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
                 }
             }
         }
@@ -324,10 +325,11 @@ struct InboxView: View {
         }
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: active ? .semibold : .regular))
-        .foregroundStyle(active ? Theme.accent : Theme.tertiary)
+        .foregroundStyle(active ? Theme.accent : Theme.muted)
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(active ? Theme.selected : Theme.surfaceMuted.opacity(0.6), in: Capsule())
+        .vitalHover(cornerRadius: 12, active: active)
+        .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
     }
 
     private func isBodyReady(for itemId: String) -> Bool {
@@ -480,14 +482,10 @@ struct InboxView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.tertiary)
             }
-            .padding(11)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .vitalHover(cornerRadius: 10, active: active)
-            .background(active ? Theme.selected : Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(active ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
-            )
+            .vitalHover(cornerRadius: 9, active: active)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -687,7 +685,7 @@ struct InboxView: View {
                             .foregroundStyle(Theme.muted)
                             .frame(width: 28, height: 26)
                             .vitalHover(cornerRadius: 7)
-                            .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .menuStyle(.button)
                     .buttonStyle(.plain)
@@ -724,7 +722,7 @@ struct InboxView: View {
                     }
                     .fixedSize(horizontal: true, vertical: false)
 
-                    Divider().frame(height: 14).overlay(Theme.hairline)
+                    VitalDivider(style: .subtle, axis: .vertical).frame(height: 12)
 
                     Button {
                         showTagPicker.toggle()
@@ -776,7 +774,7 @@ struct InboxView: View {
                                         .font(.system(size: 11.5))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
-                                        .background(on ? Theme.selected : Theme.surfaceMuted, in: Capsule())
+                                        .background(on ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
                                         .foregroundStyle(on ? Theme.accent : Theme.muted)
                                 }
                                 .buttonStyle(.plain)
@@ -786,8 +784,6 @@ struct InboxView: View {
                         .padding(.bottom, 8)
                     }
                 }
-
-                Divider().overlay(Theme.hairline)
 
                 if editingMode {
                     InboxEditorPane(
@@ -813,27 +809,27 @@ struct InboxView: View {
                     .id(item.id)
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text(item.title)
-                                .font(.system(size: 22, weight: .bold))
-                                .foregroundStyle(Theme.ink)
-                                .textSelection(.enabled)
+                        VStack(alignment: .leading, spacing: 22) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(item.title)
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundStyle(Theme.ink)
+                                    .textSelection(.enabled)
 
-                            HStack(spacing: 12) {
-                                if let site = item.siteName, !site.isEmpty {
-                                    Label(site, systemImage: "globe")
+                                HStack(spacing: 12) {
+                                    if let site = item.siteName, !site.isEmpty {
+                                        Label(site, systemImage: "globe")
+                                    }
+                                    if let byline = item.byline, !byline.isEmpty {
+                                        Label(byline, systemImage: "person")
+                                    }
+                                    if let dt = VitalDate.parseISO(item.capturedAt) {
+                                        Label(VitalDate.shortDateTime(dt, timeZone: store.userTimeZone), systemImage: "clock")
+                                    }
                                 }
-                                if let byline = item.byline, !byline.isEmpty {
-                                    Label(byline, systemImage: "person")
-                                }
-                                if let dt = VitalDate.parseISO(item.capturedAt) {
-                                    Label(VitalDate.shortDateTime(dt, timeZone: store.userTimeZone), systemImage: "clock")
-                                }
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.muted)
                             }
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.muted)
-
-                            Divider().overlay(Theme.hairline)
 
                             if store.loadingInboxBody || (store.online && store.selectedInboxId == item.id && store.loadedInboxBodyId != item.id) {
                                 HStack(spacing: 8) {
@@ -867,20 +863,23 @@ struct InboxView: View {
 
                             // Attachments / Images Gallery
                             if let assets = item.assets, !assets.isEmpty {
-                                Divider().overlay(Theme.hairline).padding(.top, 8)
-                                Text("附件（\(assets.count)）")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(Theme.ink)
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 10)], spacing: 10) {
-                                    ForEach(assets) { asset in
-                                        assetCard(asset, item: item)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("附件（\(assets.count)）")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Theme.ink)
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 10)], spacing: 10) {
+                                        ForEach(assets) { asset in
+                                            assetCard(asset, item: item)
+                                        }
                                     }
                                 }
+                                .padding(.top, 4)
                             }
                         }
                         .frame(maxWidth: 740, alignment: .leading)
                         .padding(.horizontal, compactBar ? 20 : 32)
-                        .padding(.vertical, 24)
+                        .padding(.top, 20)
+                        .padding(.bottom, 28)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
@@ -945,8 +944,8 @@ struct InboxView: View {
                     .lineLimit(1)
             }
             .padding(8)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            .vitalHover(cornerRadius: 10)
+            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -1312,10 +1311,6 @@ private struct InboxEditorPane: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1)
-                )
             }
 
             TextField("标题", text: titleBinding)
@@ -1359,7 +1354,8 @@ private struct InboxEditorPane: View {
                         ownerId: item.id
                     )
                 },
-                onUploadError: { store.showToast($0, isError: true) }
+                onUploadError: { store.showToast($0, isError: true) },
+                surfaceStyle: .paper
             )
             .id(item.id)
             HStack {

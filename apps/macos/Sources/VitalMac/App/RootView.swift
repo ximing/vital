@@ -37,7 +37,7 @@ struct RootView: View {
             let effectiveCollapsed = store.sidebarCollapsed || geo.size.width < 1040
             HStack(spacing: 0) {
                 navigationRail(collapsed: effectiveCollapsed)
-                Divider().overlay(Theme.hairline)
+                VitalDivider(style: .pane, axis: .vertical)
                 VStack(spacing: 0) {
                     if !store.online {
                         HStack(spacing: 8) {
@@ -60,7 +60,7 @@ struct RootView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(Theme.warningSoft)
-                        Divider().overlay(Theme.hairline)
+                        VitalDivider(style: .subtle, axis: .horizontal)
                     }
                     sectionContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -103,17 +103,18 @@ struct RootView: View {
                 }
             }
 
-            Divider().overlay(Theme.hairline).padding(.horizontal, 10).padding(.vertical, 6)
-
-            railItem(icon: "magnifyingglass", title: "命令面板", shortcut: "⌘K", active: false, badge: nil, collapsed: collapsed) {
-                store.showCommandPalette = true
+            VStack(alignment: .leading, spacing: 6) {
+                railItem(icon: "magnifyingglass", title: "命令面板", shortcut: "⌘K", active: false, badge: nil, collapsed: collapsed) {
+                    store.showCommandPalette = true
+                }
+                railItem(icon: "plus.circle", title: "新建任务", shortcut: "⌘N", active: false, badge: nil, collapsed: collapsed) {
+                    store.showQuickCreateTask = true
+                }
+                railItem(icon: "tray.and.arrow.down", title: "快速收集", shortcut: "⌘⇧N", active: false, badge: nil, collapsed: collapsed) {
+                    store.showQuickCreateInbox = true
+                }
             }
-            railItem(icon: "plus.circle", title: "新建任务", shortcut: "⌘N", active: false, badge: nil, collapsed: collapsed) {
-                store.showQuickCreateTask = true
-            }
-            railItem(icon: "tray.and.arrow.down", title: "快速收集", shortcut: "⌘⇧N", active: false, badge: nil, collapsed: collapsed) {
-                store.showQuickCreateInbox = true
-            }
+            .padding(.top, 10)
 
             Spacer()
 
@@ -231,14 +232,8 @@ struct RootView: View {
                 if active && !collapsed {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                         .fill(Theme.accent)
-                        .frame(width: 3, height: 16)
+                        .frame(width: 2.5, height: 15)
                         .padding(.leading, 4)
-                }
-            }
-            .overlay {
-                if active && collapsed {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Theme.accent.opacity(0.28), lineWidth: 1)
                 }
             }
             .padding(.horizontal, 8)

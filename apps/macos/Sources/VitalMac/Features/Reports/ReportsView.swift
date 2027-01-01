@@ -22,7 +22,7 @@ struct ReportsView: View {
                     .frame(width: 210)
                     .background(Theme.canvas)
 
-                Divider().overlay(Theme.hairline)
+                VitalDivider(style: .pane, axis: .vertical)
 
                 if let report = store.selectedReport {
                     ReportEditorPane(
@@ -61,7 +61,7 @@ struct ReportsView: View {
                    let selectedId = store.selectedReport?.id,
                    let review = store.selectedReportReview,
                    review.reportId == selectedId {
-                    Divider().overlay(Theme.hairline)
+                    VitalDivider(style: .pane, axis: .vertical)
                     reviewSidebar(review)
                         .frame(width: 236)
                         .background(Theme.canvas)
@@ -105,32 +105,51 @@ struct ReportsView: View {
                 )
 
                 // Period prev / current / next navigation
-                HStack(spacing: 6) {
+                HStack(spacing: 2) {
                     Button {
                         VitalMarkdownEditorRegistry.commitActiveIME()
                         store.shiftReportPeriod(-1)
                     } label: {
-                        Image(systemName: "chevron.left").frame(maxWidth: .infinity)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 26)
+                            .vitalHover(cornerRadius: 7)
                     }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .buttonStyle(.plain)
 
-                    Button("本期") {
+                    Button {
                         VitalMarkdownEditorRegistry.commitActiveIME()
                         store.reportAnchorDate = Date()
                         Task { await store.refreshReports() }
+                    } label: {
+                        Text("本期")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.ink)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .vitalHover(cornerRadius: 7)
                     }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .buttonStyle(.plain)
 
                     Button {
                         VitalMarkdownEditorRegistry.commitActiveIME()
                         store.shiftReportPeriod(1)
                     } label: {
-                        Image(systemName: "chevron.right").frame(maxWidth: .infinity)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 26)
+                            .vitalHover(cornerRadius: 7)
                     }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .buttonStyle(.plain)
                     .disabled(!store.canShiftReportForward)
                     .opacity(store.canShiftReportForward ? 1.0 : 0.45)
                 }
+                .padding(2.5)
+                .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                 if let ov = store.reportOverview {
                     VStack(alignment: .leading, spacing: 6) {
@@ -151,16 +170,13 @@ struct ReportsView: View {
                         }
                     }
                     .padding(10)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
             .padding(14)
 
-            Divider().overlay(Theme.hairline)
-
             ScrollView {
-                LazyVStack(spacing: 5) {
+                LazyVStack(spacing: 3) {
                     ForEach(store.reportList) { item in
                         let active = store.selectedReport?.id == item.id
                         let hasDraft = store.reportDrafts[item.id] != nil
@@ -189,12 +205,8 @@ struct ReportsView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .vitalHover(cornerRadius: 8, active: active)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(active ? Theme.accent.opacity(0.32) : Theme.hairline, lineWidth: 1)
-                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .vitalHover(cornerRadius: 9, active: active)
                         }
                         .buttonStyle(.plain)
                     }
@@ -221,7 +233,8 @@ struct ReportsView: View {
                         .padding(.vertical, 6)
                     }
                 }
-                .padding(10)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
             }
         }
     }
@@ -242,123 +255,145 @@ struct ReportsView: View {
         // Server places completed habits in `review.completed` with `completionId == nil` and `taskId == habitId`.
         let realCompletedTasks = review.completed.filter { $0.completionId != nil }
         return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 Text("本期回顾与引用")
                     .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(Theme.ink)
 
                 if !realCompletedTasks.isEmpty {
                     let visibleCompleted = expandCompleted ? realCompletedTasks : Array(realCompletedTasks.prefix(15))
-                    reviewGroupHeader("已完成任务（\(realCompletedTasks.count)）")
-                    ForEach(visibleCompleted) { t in
-                        let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
-                        reviewInsertRow(
-                            icon: "checkmark.circle.fill",
-                            color: Theme.accent,
-                            title: t.title,
-                            active: isInspecting,
-                            helpText: "查看任务详情",
-                            onOpen: {
-                                VitalMarkdownEditorRegistry.commitActiveIME()
-                                NSApp.keyWindow?.makeFirstResponder(nil)
-                                showReviewPopover = false
-                                Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
-                            },
-                            onInsert: {
-                                pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                    VStack(alignment: .leading, spacing: 4) {
+                        reviewGroupHeader("已完成任务（\(realCompletedTasks.count)）")
+                        ForEach(visibleCompleted) { t in
+                            let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
+                            reviewInsertRow(
+                                icon: "checkmark.circle.fill",
+                                color: Theme.accent,
+                                title: t.title,
+                                active: isInspecting,
+                                helpText: "查看任务详情",
+                                onOpen: {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
+                                    showReviewPopover = false
+                                    Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
+                                },
+                                onInsert: {
+                                    pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                                }
+                            )
+                        }
+                        if realCompletedTasks.count > 15 {
+                            reviewExpandToggle(
+                                expanded: expandCompleted,
+                                hiddenCount: realCompletedTasks.count - 15
+                            ) {
+                                expandCompleted.toggle()
                             }
-                        )
-                    }
-                    if realCompletedTasks.count > 15 {
-                        reviewExpandToggle(
-                            expanded: expandCompleted,
-                            hiddenCount: realCompletedTasks.count - 15
-                        ) {
-                            expandCompleted.toggle()
                         }
                     }
                 }
 
                 if !review.carried.isEmpty {
                     let visibleCarried = expandCarried ? review.carried : Array(review.carried.prefix(10))
-                    reviewGroupHeader("顺延 / 待推进（\(review.carried.count)）")
-                    ForEach(visibleCarried) { t in
-                        let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
-                        reviewInsertRow(
-                            icon: "arrow.uturn.right.circle",
-                            color: Theme.warning,
-                            title: t.title,
-                            active: isInspecting,
-                            deleted: t.deleted,
-                            helpText: t.deleted ? "该任务已删除" : "查看任务详情",
-                            onOpen: t.deleted ? nil : {
-                                VitalMarkdownEditorRegistry.commitActiveIME()
-                                NSApp.keyWindow?.makeFirstResponder(nil)
-                                showReviewPopover = false
-                                Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
-                            },
-                            onInsert: {
-                                pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                    VStack(alignment: .leading, spacing: 4) {
+                        reviewGroupHeader("顺延 / 待推进（\(review.carried.count)）")
+                        ForEach(visibleCarried) { t in
+                            let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
+                            reviewInsertRow(
+                                icon: "arrow.uturn.right.circle",
+                                color: Theme.warning,
+                                title: t.title,
+                                active: isInspecting,
+                                deleted: t.deleted,
+                                helpText: t.deleted ? "该任务已删除" : "查看任务详情",
+                                onOpen: t.deleted ? nil : {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
+                                    showReviewPopover = false
+                                    Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
+                                },
+                                onInsert: {
+                                    pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                                }
+                            )
+                        }
+                        if review.carried.count > 10 {
+                            reviewExpandToggle(
+                                expanded: expandCarried,
+                                hiddenCount: review.carried.count - 10
+                            ) {
+                                expandCarried.toggle()
                             }
-                        )
-                    }
-                    if review.carried.count > 10 {
-                        reviewExpandToggle(
-                            expanded: expandCarried,
-                            hiddenCount: review.carried.count - 10
-                        ) {
-                            expandCarried.toggle()
                         }
                     }
                 }
 
                 if !review.captured.isEmpty {
                     let visibleCaptured = expandCaptured ? review.captured : Array(review.captured.prefix(10))
-                    reviewGroupHeader("本期收集（\(review.captured.count)）")
-                    ForEach(visibleCaptured) { item in
-                        reviewInsertRow(
-                            icon: "doc.text",
-                            color: Theme.muted,
-                            title: item.title,
-                            helpText: "在收集箱打开",
-                            onOpen: {
-                                VitalMarkdownEditorRegistry.commitActiveIME()
-                                NSApp.keyWindow?.makeFirstResponder(nil)
-                                showReviewPopover = false
-                                store.openFromNotificationURL("/inbox/\(item.inboxId)")
-                            },
-                            onInsert: {
-                                pendingInsertToken = (UUID(), "[[inbox:\(item.inboxId)]]")
+                    VStack(alignment: .leading, spacing: 4) {
+                        reviewGroupHeader("本期收集（\(review.captured.count)）")
+                        ForEach(visibleCaptured) { item in
+                            reviewInsertRow(
+                                icon: "doc.text",
+                                color: Theme.muted,
+                                title: item.title,
+                                helpText: "在收集箱打开",
+                                onOpen: {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
+                                    showReviewPopover = false
+                                    store.openFromNotificationURL("/inbox/\(item.inboxId)")
+                                },
+                                onInsert: {
+                                    pendingInsertToken = (UUID(), "[[inbox:\(item.inboxId)]]")
+                                }
+                            )
+                        }
+                        if review.captured.count > 10 {
+                            reviewExpandToggle(
+                                expanded: expandCaptured,
+                                hiddenCount: review.captured.count - 10
+                            ) {
+                                expandCaptured.toggle()
                             }
-                        )
-                    }
-                    if review.captured.count > 10 {
-                        reviewExpandToggle(
-                            expanded: expandCaptured,
-                            hiddenCount: review.captured.count - 10
-                        ) {
-                            expandCaptured.toggle()
                         }
                     }
                 }
 
                 if !review.habitProgress.isEmpty {
-                    reviewGroupHeader("习惯进度")
-                    ForEach(review.habitProgress) { h in
-                        HStack {
-                            Text(h.title)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.ink)
-                                .lineLimit(1)
-                            Spacer()
-                            Text(h.target.map { "\(h.done)/\($0)" } ?? "\(h.done) 次")
-                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 8) {
+                        reviewGroupHeader("习惯进度")
+                        ForEach(review.habitProgress) { h in
+                            let ratio: Double? = h.target.flatMap { t in
+                                t > 0 ? min(1.0, max(0.0, Double(h.done) / Double(t))) : nil
+                            }
+                            HStack(spacing: 8) {
+                                Text(h.title)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                if let ratio {
+                                    ZStack(alignment: .leading) {
+                                        Capsule()
+                                            .fill(Theme.surfaceSubtle)
+                                            .frame(width: 34, height: 5)
+                                        Capsule()
+                                            .fill(Theme.accent.opacity(ratio >= 1 ? 1.0 : 0.72))
+                                            .frame(width: max(ratio > 0 ? 5 : 0, 34 * ratio), height: 5)
+                                    }
+                                }
+                                Text(h.target.map { "\(h.done)/\($0)" } ?? "\(h.done) 次")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.selected, in: Capsule())
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 4)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                     }
                 }
 
@@ -376,7 +411,7 @@ struct ReportsView: View {
         Text(title)
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(Theme.tertiary)
-            .padding(.top, 2)
+            .padding(.bottom, 2)
     }
 
     private func reviewExpandToggle(expanded: Bool, hiddenCount: Int, action: @escaping () -> Void) -> some View {
@@ -421,10 +456,10 @@ struct ReportsView: View {
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .vitalHover(cornerRadius: 6, active: active)
+                    .vitalHover(cornerRadius: 8, active: active)
                 }
                 .buttonStyle(.plain)
                 .help(helpText ?? "")
@@ -445,32 +480,29 @@ struct ReportsView: View {
                             .foregroundStyle(Theme.tertiary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
-                            .background(Theme.surfaceMuted, in: Capsule())
+                            .background(Theme.surfaceSubtle, in: Capsule())
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(helpText ?? "")
             }
 
             Button("+ 引用") { onInsert() }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.accent)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Theme.selected, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 3.5)
+                .vitalHover(cornerRadius: 10)
+                .background(Theme.surfaceSubtle, in: Capsule())
                 .fixedSize(horizontal: true, vertical: false)
                 .help("插入引用到复盘正文")
         }
-        .padding(.leading, 3)
-        .padding(.trailing, 7)
-        .padding(.vertical, 3)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .padding(.vertical, 1)
     }
 }
 
@@ -577,7 +609,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     .frame(width: 28, height: 26)
                     .fixedSize()
                     .vitalHover(cornerRadius: 8)
-                    .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .disabled(saving)
                 } else {
                     Button("填充汇总") { runFillSummary() }
@@ -622,12 +654,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         .frame(width: 30, height: 26)
                         .vitalHover(cornerRadius: 8, active: reviewButtonActive)
                         .background(
-                            reviewButtonActive ? Theme.selected : Theme.surfaceMuted,
+                            reviewButtonActive ? Theme.selected : Theme.surfaceSubtle,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(reviewButtonActive ? Theme.accent.opacity(0.35) : .clear, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
@@ -663,8 +691,9 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 .help(store.isInspectorOpen(in: .reports) ? "立即保存" : "立即保存 (⌘↩)")
                 .disabled(saving || editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
 
             if let conflict = store.reportConflict(for: report.id) {
                 HStack(spacing: 8) {
@@ -702,8 +731,6 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 .padding(.vertical, 8)
                 .background(Theme.dangerSoft)
             }
-
-            Divider().overlay(Theme.hairline)
 
             VStack(alignment: .leading, spacing: 12) {
                 TextField("复盘标题", text: titleBinding)
@@ -774,12 +801,15 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                                 ownerId: report.id
                             )
                         },
-                        onUploadError: { store.showToast($0, isError: true) }
+                        onUploadError: { store.showToast($0, isError: true) },
+                        surfaceStyle: .paper
                     )
                     .id(report.id)
                 }
             }
-            .padding(18)
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {

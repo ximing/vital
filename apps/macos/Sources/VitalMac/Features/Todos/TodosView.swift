@@ -97,13 +97,13 @@ struct TodosView: View {
                 .frame(width: 156)
                 .background(Theme.surface)
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .pane, axis: .vertical)
 
             taskListColumn
                 .frame(minWidth: 210, idealWidth: 244, maxWidth: 296)
                 .background(Theme.canvas)
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .pane, axis: .vertical)
 
             taskDetailColumn
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
@@ -388,7 +388,7 @@ struct TodosView: View {
         )
 
         return VStack(spacing: 0) {
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 HStack {
                     Text(selectedListTitle)
                         .font(.system(size: 18, weight: .bold))
@@ -421,10 +421,11 @@ struct TodosView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.tertiary)
+                        .foregroundStyle(filterFieldFocused ? Theme.accent : Theme.tertiary)
                     TextField("筛选当前清单… (⌘F)", text: $filterText)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.ink)
                         .focused($filterFieldFocused)
                     if !filterText.isEmpty {
                         Button { filterText = "" } label: {
@@ -435,14 +436,18 @@ struct TodosView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Theme.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6.5)
+                .vitalSubtleSurface(cornerRadius: 9)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(filterFieldFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
+                )
                 .help("筛选当前清单（⌘F 聚焦，↑↓ 切换，Space 完成）")
             }
-            .padding(14)
-
-            Divider().overlay(Theme.hairline)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
 
             let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
             if !queuedOfflineTasks.isEmpty {
@@ -460,8 +465,9 @@ struct TodosView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.warningSoft)
-                Divider().overlay(Theme.hairline)
+                .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             }
 
             if store.loadingTasks && store.tasks.isEmpty {
@@ -482,7 +488,7 @@ struct TodosView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 6) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
                             if !groups.doing.isEmpty {
                                 groupSection(title: "进行中", color: Theme.accent, items: groups.doing)
                             }
@@ -510,8 +516,9 @@ struct TodosView: View {
                                             Spacer()
                                         }
                                         .foregroundStyle(Theme.tertiary)
-                                        .padding(.horizontal, 4)
-                                        .padding(.top, 8)
+                                        .padding(.horizontal, 10)
+                                        .padding(.top, 12)
+                                        .padding(.bottom, 4)
                                     }
                                     .buttonStyle(.plain)
 
@@ -546,7 +553,9 @@ struct TodosView: View {
                                 .padding(.vertical, 8)
                             }
                         }
-                        .padding(10)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 2)
+                        .padding(.bottom, 12)
                     }
                     .onChange(of: store.selectedTaskId) { _, nextId in
                         if let nextId {
@@ -573,8 +582,9 @@ struct TodosView: View {
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(color.opacity(0.85))
             }
-            .padding(.horizontal, 4)
-            .padding(.top, 4)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
         }
         ForEach(items) { task in
             taskRow(task)
@@ -584,6 +594,9 @@ struct TodosView: View {
     private func taskRow(_ task: VitalTask) -> some View {
         let selected = store.selectedTaskId == task.id
         let hasDraft = store.taskDrafts[task.id] != nil
+        let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone)
+        let hasEstimate = (task.estimateMinutes ?? 0) > 0
+        let hasMeta = task.calendarKey != nil || due != nil || hasEstimate || Theme.isElevatedPriority(task.priority)
         return HStack(alignment: .top, spacing: 10) {
             Button {
                 VitalMarkdownEditorRegistry.commitActiveIME()
@@ -626,41 +639,43 @@ struct TodosView: View {
                     }
                 }
 
-                HStack(spacing: 6) {
-                    if task.calendarKey != nil {
-                        HStack(spacing: 3) {
-                            Image(systemName: "calendar")
-                                .font(.system(size: 9.5, weight: .medium))
-                            Text("日历")
-                                .font(.system(size: 10.5, weight: .medium))
+                if hasMeta {
+                    HStack(spacing: 6) {
+                        if task.calendarKey != nil {
+                            HStack(spacing: 3) {
+                                Image(systemName: "calendar")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text("日历")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundStyle(Theme.warning)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Theme.warningSoft, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("系统日历镜像（只读）")
                         }
-                        .foregroundStyle(Theme.warning)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Theme.warningSoft, in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .help("系统日历镜像（只读）")
-                    }
-                    if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
-                        Text(due.text)
-                            .font(.system(size: 11.5).monospacedDigit())
-                            .foregroundStyle(due.overdue && task.status != .done && task.status != .canceled ? Theme.danger : Theme.muted)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if let mins = task.estimateMinutes, mins > 0 {
-                        Text("\(mins)m")
-                            .font(.system(size: 10.5).monospacedDigit())
-                            .foregroundStyle(Theme.tertiary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if Theme.isElevatedPriority(task.priority) {
-                        Text(Theme.priorityLabel(task.priority))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(Theme.priorityColor(task.priority))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                        if let due {
+                            Text(due.text)
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(due.overdue && task.status != .done && task.status != .canceled ? Theme.danger : Theme.muted)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if let mins = task.estimateMinutes, mins > 0 {
+                            Text("\(mins)m")
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(Theme.tertiary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if Theme.isElevatedPriority(task.priority) {
+                            Text(Theme.priorityLabel(task.priority))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Theme.priorityColor(task.priority))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                 }
             }
@@ -668,13 +683,8 @@ struct TodosView: View {
         }
         .id(task.id)
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .vitalHover(cornerRadius: 10, active: selected)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
-        )
+        .padding(.vertical, 8)
+        .vitalHover(cornerRadius: 9, active: selected)
         .onTapGesture {
             VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -1208,8 +1218,6 @@ struct TaskDetailEditor: View {
                 .background(Theme.dangerSoft)
             }
 
-            Divider().overlay(Theme.hairline)
-
             // Subtask parent breadcrumb right under the toolbar (Web & HarmonyOS style)
             if let parentId = task.parentId {
                 HStack(spacing: 6) {
@@ -1239,9 +1247,9 @@ struct TaskDetailEditor: View {
                     .buttonStyle(.plain)
                     Spacer()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                Divider().overlay(Theme.hairline)
+                .padding(.horizontal, 18)
+                .padding(.top, 2)
+                .padding(.bottom, 6)
             }
 
             // 2. Document-first scrollable body: Hero Title -> Active Context & Tags -> Notes -> Subtasks -> Collapsible More Properties
@@ -1279,7 +1287,7 @@ struct TaskDetailEditor: View {
                                 showMoreProperties = true
                             }
                         } else if status == .canceled {
-                            activeContextBadge(icon: "xmark.circle.fill", text: "已取消", tint: Theme.muted, bg: Theme.surfaceMuted) {
+                            activeContextBadge(icon: "xmark.circle.fill", text: "已取消", tint: Theme.muted, bg: Theme.surfaceSubtle) {
                                 showMoreProperties = true
                             }
                         }
@@ -1296,7 +1304,7 @@ struct TaskDetailEditor: View {
                         }
 
                         if estimateMinutes > 0 {
-                            activeContextBadge(icon: "hourglass", text: formattedEstimate, tint: Theme.muted, bg: Theme.surfaceMuted) {
+                            activeContextBadge(icon: "hourglass", text: formattedEstimate, tint: Theme.muted, bg: Theme.surfaceSubtle) {
                                 showMoreProperties = true
                             }
                         }
@@ -1339,11 +1347,7 @@ struct TaskDetailEditor: View {
                                 .foregroundStyle(Theme.accent)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3.5)
-                                .background(Theme.surface, in: Capsule())
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1)
-                                )
+                                .background(Theme.surfaceSubtle, in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -1381,12 +1385,7 @@ struct TaskDetailEditor: View {
                             .foregroundStyle(Theme.muted)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
-                            .background(Theme.surface, in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                                    .foregroundStyle(Theme.hairline.opacity(1.8))
-                            )
+                            .background(Theme.surfaceSubtle, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .popover(isPresented: $showTagPopover, arrowEdge: .bottom) {
@@ -1398,12 +1397,12 @@ struct TaskDetailEditor: View {
                     aiProposalsSection
 
                     // Markdown Notes Editor — immediately takes center stage
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         let notesRawMode = notesRawSourceOverride ?? !store.liveMarkdownEditorEnabled
                         HStack(spacing: 8) {
                             Text("备注")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(Theme.tertiary)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
                             Spacer()
                             HStack(spacing: 2) {
                                 Button {
@@ -1437,11 +1436,7 @@ struct TaskDetailEditor: View {
                                 .help("切换模式会清空当前文档撤销记录")
                             }
                             .padding(2)
-                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(Theme.hairline, lineWidth: 1)
-                            )
+                            .vitalSubtleSurface(cornerRadius: 7)
                         }
 
                         VitalMarkdownEditor(
@@ -1523,10 +1518,6 @@ struct TaskDetailEditor: View {
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                         .background(Theme.selected, in: Capsule())
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1)
-                                        )
                                     }
                                     .buttonStyle(.plain)
                                     .help(ref.kind == "task" ? "打开关联任务" : "打开关联收集条目")
@@ -1548,8 +1539,8 @@ struct TaskDetailEditor: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Text("子任务")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(Theme.tertiary)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Theme.muted)
                                 if !subtasks.isEmpty {
                                     let doneCount = subtasks.filter { $0.status == .done }.count
                                     Text("\(doneCount)/\(subtasks.count)")
@@ -1562,85 +1553,83 @@ struct TaskDetailEditor: View {
                                 Spacer()
                             }
 
-                            VStack(spacing: 0) {
-                                ForEach(Array(subtasks.enumerated()), id: \.element.id) { index, sub in
-                                    HStack(spacing: 8) {
-                                        Button {
-                                            Task { await store.toggleTaskCompletion(sub) }
-                                        } label: {
-                                            Image(systemName: sub.status == .done ? "checkmark.circle.fill" : (sub.status == .canceled ? "xmark.circle" : "circle"))
-                                                .font(.system(size: 14))
-                                                .foregroundStyle(sub.status == .done ? Theme.accent : (sub.status == .canceled ? Theme.tertiary : Theme.muted))
-                                        }
-                                        .buttonStyle(.plain)
-                                        Button {
-                                            VitalMarkdownEditorRegistry.commitActiveIME()
-                                            NSApp.keyWindow?.makeFirstResponder(nil)
-                                            if let onSelectTask {
-                                                onSelectTask(sub.id)
-                                            } else {
-                                                store.selectTask(sub.id)
+                            if !subtasks.isEmpty {
+                                VStack(spacing: 2) {
+                                    ForEach(subtasks) { sub in
+                                        HStack(spacing: 8) {
+                                            Button {
+                                                Task { await store.toggleTaskCompletion(sub) }
+                                            } label: {
+                                                Image(systemName: sub.status == .done ? "checkmark.circle.fill" : (sub.status == .canceled ? "xmark.circle" : "circle"))
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(sub.status == .done ? Theme.accent : (sub.status == .canceled ? Theme.tertiary : Theme.muted))
                                             }
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Text(sub.title)
-                                                    .font(.system(size: 13))
-                                                    .strikethrough(sub.status == .done || sub.status == .canceled)
-                                                    .foregroundStyle((sub.status == .done || sub.status == .canceled) ? Theme.muted : Theme.ink)
-                                                    .lineLimit(1)
-                                                Spacer()
-                                                Image(systemName: "chevron.right")
-                                                    .font(.system(size: 10))
+                                            .buttonStyle(.plain)
+                                            Button {
+                                                VitalMarkdownEditorRegistry.commitActiveIME()
+                                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                                if let onSelectTask {
+                                                    onSelectTask(sub.id)
+                                                } else {
+                                                    store.selectTask(sub.id)
+                                                }
+                                            } label: {
+                                                HStack(spacing: 6) {
+                                                    Text(sub.title)
+                                                        .font(.system(size: 13))
+                                                        .strikethrough(sub.status == .done || sub.status == .canceled)
+                                                        .foregroundStyle((sub.status == .done || sub.status == .canceled) ? Theme.muted : Theme.ink)
+                                                        .lineLimit(1)
+                                                    Spacer()
+                                                    Image(systemName: "chevron.right")
+                                                        .font(.system(size: 10))
+                                                        .foregroundStyle(Theme.tertiary)
+                                                }
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            Button {
+                                                Task { await store.deleteTask(sub) }
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .font(.system(size: 11))
                                                     .foregroundStyle(Theme.tertiary)
                                             }
-                                            .contentShape(Rectangle())
+                                            .buttonStyle(.plain)
+                                            .help("删除子任务")
                                         }
-                                        .buttonStyle(.plain)
-                                        Button {
-                                            Task { await store.deleteTask(sub) }
-                                        } label: {
-                                            Image(systemName: "trash")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(Theme.tertiary)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help("删除子任务")
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 7)
+                                        .vitalHover(cornerRadius: 7)
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    if index < subtasks.count - 1 || canCreateSubtasks {
-                                        Divider().overlay(Theme.hairline).padding(.leading, 32)
-                                    }
-                                }
-
-                                if canCreateSubtasks {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "plus.circle")
-                                            .font(.system(size: 14))
-                                            .foregroundStyle(Theme.accent.opacity(0.85))
-                                        TextField("添加子任务…", text: $newSubtaskTitle)
-                                            .textFieldStyle(.plain)
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Theme.ink)
-                                            .onSubmit { addSubtask() }
-                                        if !newSubtaskTitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                                            Button("添加") { addSubtask() }
-                                                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
                                 }
                             }
-                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+
+                            if canCreateSubtasks {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "plus.circle")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(Theme.accent.opacity(0.85))
+                                    TextField("添加子任务…", text: $newSubtaskTitle)
+                                        .textFieldStyle(.plain)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Theme.ink)
+                                        .onSubmit { addSubtask() }
+                                    if !newSubtaskTitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                                        Button("添加") { addSubtask() }
+                                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .vitalSubtleSurface(cornerRadius: 9)
+                            }
                         }
+                        .padding(.top, 10)
                     }
 
                     // 3. Collapsible low-frequency properties band tucked cleanly at the bottom
                     VStack(alignment: .leading, spacing: 10) {
-                        Divider().overlay(Theme.hairline)
-
                         Button {
                             withAnimation(.easeInOut(duration: 0.16)) {
                                 showMoreProperties.toggle()
@@ -1672,7 +1661,7 @@ struct TaskDetailEditor: View {
                         .buttonStyle(.plain)
 
                         if showMoreProperties {
-                            VStack(alignment: .leading, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 14) {
                                 // Status
                                 metadataField("任务状态") {
                                     if task.status == .done {
@@ -1742,8 +1731,6 @@ struct TaskDetailEditor: View {
                                     .onChange(of: isMilestone) { _, _ in onFieldEdited() }
                                 }
 
-                                Divider().overlay(Theme.hairline)
-
                                 // Delegable switch
                                 let delegableDisabled = isHabitInstance || isCalendarMirror || task.status == .done || task.status == .canceled || status == .canceled
                                 VitalSwitchRow(
@@ -1766,17 +1753,13 @@ struct TaskDetailEditor: View {
                                 }
                             }
                             .padding(14)
-                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(Theme.hairline, lineWidth: 1)
-                            )
+                            .vitalSubtleSurface(cornerRadius: 12)
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 10)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, 16)
+                .padding(.top, task.parentId == nil ? 14 : 8)
                 .padding(.bottom, 24)
             }
         }
@@ -2031,10 +2014,6 @@ struct TaskDetailEditor: View {
         }
         .padding(12)
         .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1)
-        )
     }
 
     @ViewBuilder
@@ -2103,10 +2082,6 @@ struct TaskDetailEditor: View {
             }
             .padding(12)
             .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1)
-            )
         } else if agentProposals.draftStatus == "queued" && draftPollTimedOut {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
@@ -2145,10 +2120,6 @@ struct TaskDetailEditor: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(Theme.warningSoft.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1)
-            )
         } else if agentProposals.draftStatus == "queued" {
             HStack(spacing: 8) {
                 ProgressView()
@@ -2165,10 +2136,6 @@ struct TaskDetailEditor: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(Theme.selected.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.accent.opacity(0.2), lineWidth: 1)
-            )
         } else {
             let isFailed = agentProposals.draftStatus == "failed"
             HStack(spacing: 8) {
@@ -2194,11 +2161,7 @@ struct TaskDetailEditor: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            )
+            .vitalSubtleSurface(cornerRadius: 10)
         }
     }
 
@@ -2396,11 +2359,7 @@ struct TaskDetailEditor: View {
                                 .foregroundStyle(on ? Theme.accent : Theme.ink)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4.5)
-                                .background(on ? Theme.selected : Theme.surfaceMuted, in: Capsule())
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(on ? Theme.accent.opacity(0.4) : .clear, lineWidth: 1)
-                                )
+                                .background(on ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -2410,7 +2369,7 @@ struct TaskDetailEditor: View {
                 .frame(maxHeight: 160)
             }
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .subtle, axis: .horizontal)
 
             HStack(spacing: 6) {
                 VitalTextField(placeholder: "新标签名称…", text: $newTagName, fontSize: 12, onSubmit: createAndAttachTag)

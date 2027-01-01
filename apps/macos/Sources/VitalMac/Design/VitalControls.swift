@@ -40,11 +40,17 @@ struct VitalSegmentedControl<T: Hashable>: View {
                         .padding(.vertical, compact ? 4 : 5)
                         .background {
                             if active {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(opt.tint != nil ? activeColor.opacity(0.14) : Theme.surface)
+                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                    .fill(opt.tint != nil ? activeColor.opacity(0.14) : Theme.controlThumb)
+                                    .shadow(
+                                        color: opt.tint != nil ? .clear : Theme.cardShadow,
+                                        radius: 2,
+                                        x: 0,
+                                        y: 1
+                                    )
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(opt.tint != nil ? activeColor.opacity(0.45) : Theme.hairline, lineWidth: 1)
+                                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                            .strokeBorder(opt.tint != nil ? activeColor.opacity(0.28) : Theme.cardEdge, lineWidth: 0.5)
                                     )
                             }
                         }
@@ -54,12 +60,8 @@ struct VitalSegmentedControl<T: Hashable>: View {
             }
         }
         .animation(.easeInOut(duration: 0.14), value: userTapCount)
-        .padding(2.5)
-        .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
-        )
+        .padding(3)
+        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 
@@ -136,12 +138,8 @@ struct VitalDropdown<T: Hashable>: View {
             .frame(height: compact ? 26 : 29)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                disabled ? Theme.surfaceMuted.opacity(0.55) : Theme.surface,
+                disabled ? Theme.surfaceSubtle.opacity(0.55) : (hovering ? Theme.surfaceMuted : Theme.surfaceSubtle),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(hovering && !disabled ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
@@ -233,13 +231,12 @@ struct VitalSwitchRow: View {
                         .foregroundStyle(isOn ? Theme.accent : Theme.tertiary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
-                        .background(isOn ? Theme.selected : Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 6))
+                        .background(isOn ? Theme.selected : Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6))
                 }
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule()
                         .fill(isOn ? Theme.accent : Theme.surfaceMuted)
                         .frame(width: 34, height: 19)
-                        .overlay(Capsule().strokeBorder(isOn ? Theme.accent : Theme.hairline, lineWidth: 1))
                     Circle()
                         .fill(isOn ? Theme.onAccent : Theme.surface)
                         .frame(width: 14, height: 14)
@@ -264,6 +261,7 @@ struct VitalToggleChip: View {
     var disabled: Bool = false
 
     @State private var userTapCount: Int = 0
+    @State private var hovering: Bool = false
 
     var body: some View {
         Button {
@@ -282,12 +280,8 @@ struct VitalToggleChip: View {
             .padding(.horizontal, 9)
             .frame(height: 27)
             .background(
-                isOn ? Theme.selected : Theme.surface,
-                in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .strokeBorder(isOn ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 1)
+                isOn ? Theme.selected : (hovering && !disabled ? Theme.surfaceMuted : Theme.surfaceSubtle),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
             .animation(.easeInOut(duration: 0.12), value: userTapCount)
             .contentShape(Rectangle())
@@ -295,6 +289,7 @@ struct VitalToggleChip: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1.0)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -317,10 +312,10 @@ struct VitalTextField: View {
             .focused($isFocused)
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isFocused ? Theme.accent.opacity(0.7) : Theme.hairline, lineWidth: isFocused ? 1.25 : 1)
+                    .strokeBorder(isFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
             )
             .contentShape(Rectangle())
             .onTapGesture { isFocused = true }
@@ -349,10 +344,10 @@ struct VitalSecureField: View {
             .focused($isFocused)
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isFocused ? Theme.accent.opacity(0.7) : Theme.hairline, lineWidth: isFocused ? 1.25 : 1)
+                    .strokeBorder(isFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
             )
             .contentShape(Rectangle())
             .onTapGesture { isFocused = true }
@@ -386,14 +381,14 @@ struct VitalStepper: View {
                 .buttonStyle(.plain)
                 .disabled(value <= range.lowerBound)
 
-                Divider().frame(height: 14).overlay(Theme.hairline)
+                VitalDivider(style: .subtle, axis: .vertical).frame(height: 14)
 
                 Text("\(value)\(unit)")
                     .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Theme.ink)
                     .frame(minWidth: 44)
 
-                Divider().frame(height: 14).overlay(Theme.hairline)
+                VitalDivider(style: .subtle, axis: .vertical).frame(height: 14)
 
                 Button {
                     if value < range.upperBound { value += 1 }
@@ -407,8 +402,7 @@ struct VitalStepper: View {
                 .buttonStyle(.plain)
                 .disabled(value >= range.upperBound)
             }
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 }
@@ -491,12 +485,12 @@ struct VitalDateField: View {
             }
         }
         .background(
-            isSet ? Theme.surface : Theme.surfaceMuted.opacity(0.55),
+            (hovering || showPopover) ? Theme.surfaceMuted : Theme.surfaceSubtle,
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(hovering || showPopover ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 1)
+                .strokeBorder(showPopover ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
         )
         .onHover { hovering = $0 }
         .onChange(of: showPopover) { _, open in
@@ -628,7 +622,7 @@ private struct VitalDatePopoverContent: View {
                 .tint(Theme.accent)
 
             if !isAllDay {
-                Divider().overlay(Theme.hairline)
+                VitalDivider(style: .subtle)
                 HStack(spacing: 8) {
                     Image(systemName: "clock")
                         .font(.system(size: 12))
@@ -655,7 +649,7 @@ private struct VitalDatePopoverContent: View {
                 }
             }
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .subtle)
 
             HStack(spacing: 8) {
                 if let onClear {
@@ -906,17 +900,12 @@ struct VitalTaskScheduleButton: View {
             return Theme.ink
         }()
         let bgColor: Color = {
-            if !schedule.hasAnyDate { return Theme.surface }
             if overdue { return Theme.dangerSoft }
             if today { return Theme.selected }
-            return Theme.surfaceMuted
+            if (hovering || showPopover) && !disabled { return Theme.surfaceMuted }
+            return Theme.surfaceSubtle
         }()
-        let borderColor: Color = {
-            if (hovering || showPopover) && !disabled { return Theme.accent.opacity(0.45) }
-            if overdue { return Theme.danger.opacity(0.32) }
-            if today { return Theme.accent.opacity(0.28) }
-            return Theme.hairline
-        }()
+        let borderColor: Color = (showPopover && !disabled) ? Theme.accent.opacity(0.45) : .clear
 
         Button {
             guard !disabled else { return }
@@ -1174,7 +1163,7 @@ private struct VitalTaskSchedulePopoverContent: View {
                 .environment(\.timeZone, timeZone)
                 .tint(Theme.accent)
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .subtle)
 
             // All-day toggle + time picker
             HStack(spacing: 8) {
@@ -1242,7 +1231,7 @@ private struct VitalTaskSchedulePopoverContent: View {
                 .buttonStyle(.plain)
             }
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .subtle)
 
             // Unified Reminder + Repeat rows
             HStack(spacing: 8) {
@@ -1296,7 +1285,7 @@ private struct VitalTaskSchedulePopoverContent: View {
                 )
             }
 
-            Divider().overlay(Theme.hairline)
+            VitalDivider(style: .subtle)
 
             HStack(spacing: 8) {
                 if draft.hasAnyDate {
@@ -1324,11 +1313,7 @@ private struct VitalTaskSchedulePopoverContent: View {
                 .foregroundStyle(active ? Theme.accent : Theme.ink)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
-                .background(active ? Theme.selected : Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(active ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
-                )
+                .background(active ? Theme.selected : Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -1392,7 +1377,7 @@ struct VitalPriorityMenuButton: View {
             case 0: return Theme.dangerSoft
             case 1: return Theme.warningSoft
             case 2: return Theme.selected
-            default: return hovering ? Theme.surfaceMuted : .clear
+            default: return hovering ? Theme.surfaceSubtle : .clear
             }
         }()
 
@@ -1418,11 +1403,7 @@ struct VitalPriorityMenuButton: View {
             .foregroundStyle(elevated ? tint : Theme.muted)
             .padding(.horizontal, elevated ? 8 : 7)
             .frame(height: compact ? 27 : 29)
-            .background(bg, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .strokeBorder(elevated ? tint.opacity(0.32) : (hovering ? Theme.hairline : .clear), lineWidth: 1)
-            )
+            .background(bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .fixedSize(horizontal: true, vertical: false)
             .contentShape(Rectangle())
         }
@@ -1514,12 +1495,8 @@ struct VitalCompactListMenu: View {
                 .padding(.horizontal, 8)
                 .frame(height: 27)
                 .background(
-                    hovering && !disabled ? Theme.surfaceMuted : Theme.surfaceMuted.opacity(0.55),
-                    in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .strokeBorder(hovering && !disabled ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
+                    hovering && !disabled ? Theme.surfaceMuted : Theme.surfaceSubtle,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                 )
                 .contentShape(Rectangle())
             }
@@ -1646,11 +1623,7 @@ struct VitalTaskQuickAddBar: View {
                 .padding(.vertical, 9)
             }
         }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
-        )
+        .vitalCard(cornerRadius: 12)
         .onAppear {
             if !initializedSchedule {
                 resetSchedule()

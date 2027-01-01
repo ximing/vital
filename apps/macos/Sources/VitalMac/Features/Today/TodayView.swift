@@ -95,7 +95,6 @@ struct TodayView: View {
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
                             }
                             if !buckets.overdue.isEmpty {
                                 taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
@@ -175,9 +174,17 @@ struct TodayView: View {
                         }
                     }
                     .frame(width: 28, height: 28)
-                    .vitalHover(cornerRadius: 8)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .vitalHover(cornerRadius: 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Theme.surface)
+                            .shadow(color: Theme.cardShadow, radius: 4, x: 0, y: 1)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
+                            .allowsHitTesting(false)
+                    )
                 }
                 .buttonStyle(.plain)
                 .help("刷新今日总览 (⌘R)")
@@ -240,15 +247,31 @@ struct TodayView: View {
         if let action {
             Button(action: action) {
                 content
-                    .vitalHover(cornerRadius: 8)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .vitalHover(cornerRadius: 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Theme.surface)
+                            .shadow(color: Theme.cardShadow, radius: 4, x: 0, y: 1)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
+                            .allowsHitTesting(false)
+                    )
             }
             .buttonStyle(.plain)
         } else {
             content
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Theme.surface)
+                        .shadow(color: Theme.cardShadow, radius: 4, x: 0, y: 1)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                )
         }
     }
 
@@ -331,12 +354,9 @@ struct TodayView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 8)
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, task in
+                VStack(spacing: 2) {
+                    ForEach(items) { task in
                         todayTaskRow(task)
-                        if index < items.count - 1 {
-                            Divider().overlay(Theme.hairline).padding(.leading, 34).padding(.trailing, 8)
-                        }
                     }
                 }
             }
@@ -472,7 +492,7 @@ struct TodayView: View {
                     .foregroundStyle(Theme.muted)
                     .padding(.horizontal, 8)
             } else {
-                VStack(spacing: 2) {
+                VStack(spacing: 4) {
                     ForEach(store.habits.filter(\.active).prefix(6)) { habit in
                         let target = habit.effectiveTarget
                         let completed = habit.todayDone >= target
@@ -498,7 +518,8 @@ struct TodayView: View {
                                 .foregroundStyle(completed ? Theme.accent : Theme.muted)
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 38)
                         .vitalHover(cornerRadius: 8)
                         .contextMenu {
                             Button("今日打卡 +1") {
@@ -556,7 +577,7 @@ struct TodayView: View {
                     .foregroundStyle(Theme.muted)
                     .padding(.horizontal, 8)
             } else {
-                VStack(spacing: 2) {
+                VStack(spacing: 4) {
                     ForEach(todayEvents.prefix(5)) { ev in
                         let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == ev.taskId
                         Button {
@@ -587,7 +608,8 @@ struct TodayView: View {
                                 Spacer()
                             }
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 6)
+                            .frame(minHeight: 38)
                             .vitalHover(cornerRadius: 8, active: isInspecting)
                         }
                         .buttonStyle(.plain)
@@ -727,7 +749,7 @@ private struct TodayEnergyCard: View {
                             Text("\(level)")
                                 .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                                 .frame(width: 28, height: 28)
-                                .background(selectedEnergy == level ? Theme.accent : Theme.surfaceMuted, in: Circle())
+                                .background(selectedEnergy == level ? Theme.accent : Theme.surfaceSubtle, in: Circle())
                                 .foregroundStyle(selectedEnergy == level ? Theme.onAccent : Theme.ink)
                         }
                         .buttonStyle(.plain)
@@ -804,7 +826,7 @@ private struct OutcomeDetailSheet: View {
     @State private var busy: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     if renaming {
@@ -829,7 +851,7 @@ private struct OutcomeDetailSheet: View {
                                     .foregroundStyle(Theme.muted)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(Theme.surfaceMuted, in: Capsule())
+                                    .background(Theme.surfaceSubtle, in: Capsule())
                             }
                         }
                     }
@@ -874,129 +896,150 @@ private struct OutcomeDetailSheet: View {
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     .keyboardShortcut(.escape, modifiers: [])
             }
-
-            Divider().overlay(Theme.hairline)
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("关联任务（\(detail.tasks.count)）")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.ink)
-                    if detail.tasks.isEmpty {
-                        Text("暂无关联任务")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.tertiary)
-                    } else {
-                        ForEach(detail.tasks) { task in
-                            HStack(spacing: 8) {
-                                Button {
-                                    Task {
-                                        await store.toggleTaskCompletion(task)
-                                        await store.openOutcomeDetail(detail.outcome.id, onlyIfOpen: true)
-                                    }
-                                } label: {
-                                    Image(systemName: task.status == .done ? "checkmark.circle.fill" : (task.status == .canceled ? "xmark.circle" : "circle"))
-                                        .foregroundStyle(task.status == .done ? Theme.accent : (task.status == .canceled ? Theme.tertiary : Theme.priorityColor(task.priority)))
-                                }
-                                .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("关联任务（\(detail.tasks.count)）")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 8)
+                        if detail.tasks.isEmpty {
+                            Text("暂无关联任务")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.tertiary)
+                                .padding(.horizontal, 8)
+                        } else {
+                            VStack(spacing: 2) {
+                                ForEach(detail.tasks) { task in
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            Task {
+                                                await store.toggleTaskCompletion(task)
+                                                await store.openOutcomeDetail(detail.outcome.id, onlyIfOpen: true)
+                                            }
+                                        } label: {
+                                            Image(systemName: task.status == .done ? "checkmark.circle.fill" : (task.status == .canceled ? "xmark.circle" : "circle"))
+                                                .foregroundStyle(task.status == .done ? Theme.accent : (task.status == .canceled ? Theme.tertiary : Theme.priorityColor(task.priority)))
+                                        }
+                                        .buttonStyle(.plain)
 
-                                Button {
-                                    store.selectedOutcomeDetail = nil
-                                    dismiss()
-                                    store.openTaskInspector(task: task, in: .today)
-                                } label: {
-                                    HStack {
-                                        Text(task.title)
-                                            .font(.system(size: 13.5))
-                                            .strikethrough(task.status == .done || task.status == .canceled)
-                                            .foregroundStyle((task.status == .done || task.status == .canceled) ? Theme.muted : Theme.ink)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(Theme.tertiary)
+                                        Button {
+                                            store.selectedOutcomeDetail = nil
+                                            dismiss()
+                                            store.openTaskInspector(task: task, in: .today)
+                                        } label: {
+                                            HStack {
+                                                Text(task.title)
+                                                    .font(.system(size: 13.5))
+                                                    .strikethrough(task.status == .done || task.status == .canceled)
+                                                    .foregroundStyle((task.status == .done || task.status == .canceled) ? Theme.muted : Theme.ink)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(Theme.tertiary)
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .contentShape(Rectangle())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .vitalHover(cornerRadius: 8)
                                 }
-                                .buttonStyle(.plain)
                             }
-                            .padding(.vertical, 2)
                         }
                     }
 
                     if !detail.habits.isEmpty {
-                        Divider().overlay(Theme.hairline)
-                        Text("关联习惯（\(detail.habits.count)）")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Theme.ink)
-                        ForEach(detail.habits) { habit in
-                            let target = habit.effectiveTarget
-                            let done = habit.todayDone >= target
-                            HStack(spacing: 8) {
-                                Button {
-                                    Task {
-                                        await store.tickHabit(habit)
-                                        await store.openOutcomeDetail(detail.outcome.id, onlyIfOpen: true)
-                                    }
-                                } label: {
-                                    Image(systemName: done ? "checkmark.circle.fill" : "plus.circle")
-                                        .foregroundStyle(done ? Theme.accent : Theme.muted)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!habit.active || done)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("关联习惯（\(detail.habits.count)）")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 8)
+                            VStack(spacing: 2) {
+                                ForEach(detail.habits) { habit in
+                                    let target = habit.effectiveTarget
+                                    let done = habit.todayDone >= target
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            Task {
+                                                await store.tickHabit(habit)
+                                                await store.openOutcomeDetail(detail.outcome.id, onlyIfOpen: true)
+                                            }
+                                        } label: {
+                                            Image(systemName: done ? "checkmark.circle.fill" : "plus.circle")
+                                                .foregroundStyle(done ? Theme.accent : Theme.muted)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!habit.active || done)
 
-                                Text(habit.name)
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(habit.active ? Theme.ink : Theme.muted)
-                                Spacer()
-                                Text("\(habit.todayDone)/\(target)")
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(done ? Theme.accent : Theme.muted)
+                                        Text(habit.name)
+                                            .font(.system(size: 13.5))
+                                            .foregroundStyle(habit.active ? Theme.ink : Theme.muted)
+                                        Spacer()
+                                        Text("\(habit.todayDone)/\(target)")
+                                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(done ? Theme.accent : Theme.muted)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .vitalHover(cornerRadius: 8)
+                                }
                             }
-                            .padding(.vertical, 2)
                         }
                     }
 
                     if !detail.materials.isEmpty {
-                        Divider().overlay(Theme.hairline)
-                        Text("关联收集资料（\(detail.materials.count)）")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Theme.ink)
-                        ForEach(detail.materials) { mat in
-                            Button {
-                                store.selectedOutcomeDetail = nil
-                                dismiss()
-                                Task { await store.openInboxItemDeepLink(itemId: mat.id) }
-                            } label: {
-                                HStack(alignment: .top, spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(mat.title)
-                                            .font(.system(size: 13.5, weight: .medium))
-                                            .foregroundStyle(Theme.ink)
-                                            .lineLimit(1)
-                                        if let ex = mat.excerpt, !ex.isEmpty {
-                                            Text(ex)
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(Theme.muted)
-                                                .lineLimit(2)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("关联收集资料（\(detail.materials.count)）")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 8)
+                            VStack(spacing: 2) {
+                                ForEach(detail.materials) { mat in
+                                    Button {
+                                        store.selectedOutcomeDetail = nil
+                                        dismiss()
+                                        Task { await store.openInboxItemDeepLink(itemId: mat.id) }
+                                    } label: {
+                                        HStack(alignment: .top, spacing: 8) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(mat.title)
+                                                    .font(.system(size: 13.5, weight: .medium))
+                                                    .foregroundStyle(Theme.ink)
+                                                    .lineLimit(1)
+                                                if let ex = mat.excerpt, !ex.isEmpty {
+                                                    Text(ex)
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(Theme.muted)
+                                                        .lineLimit(2)
+                                                }
+                                            }
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(Theme.tertiary)
+                                                .padding(.top, 3)
                                         }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 6)
+                                        .vitalHover(cornerRadius: 8)
+                                        .contentShape(Rectangle())
                                     }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(Theme.tertiary)
-                                        .padding(.top, 3)
+                                    .buttonStyle(.plain)
                                 }
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .padding(.vertical, 2)
                         }
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 20)
             }
         }
-        .padding(20)
         .frame(width: 560, height: 480)
         .background(Theme.surface)
         .tint(Theme.accent)

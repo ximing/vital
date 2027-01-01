@@ -825,6 +825,11 @@ final class VitalMarkdownBusScope: ObservableObject {
 
 // MARK: - Shared Live Markdown Editor
 
+enum VitalMarkdownSurfaceStyle {
+    case subtle
+    case paper
+}
+
 /// Shared native AppKit Live-Preview Markdown editor powered by vendored `MarkdownEngine` (TextKit 2).
 /// Reused across Task Notes (Todos + all 4 inspector drawers), Reports, and Inbox article editing.
 struct VitalMarkdownEditor: View {
@@ -847,6 +852,7 @@ struct VitalMarkdownEditor: View {
     var resolveUploadURL: ((String) async -> URL?)? = nil
     var onUploadAttachment: ((Data, String, String) async -> (url: String, name: String, isImage: Bool)?)? = nil
     var onUploadError: ((String) -> Void)? = nil
+    var surfaceStyle: VitalMarkdownSurfaceStyle = .subtle
 
     @StateObject private var busScope = VitalMarkdownBusScope()
     @StateObject private var imageBridge = VitalMarkdownImageBridge()
@@ -868,6 +874,7 @@ struct VitalMarkdownEditor: View {
     @State private var linkTitleInput: String = ""
     @State private var linkSelectedPreview: String = ""
     @FocusState private var linkFieldFocused: Bool
+    @FocusState private var linkTitleFieldFocused: Bool
 
     // In-document Find & Replace state
     @State private var showFindBar: Bool = false
@@ -922,7 +929,8 @@ struct VitalMarkdownEditor: View {
     static func makeConfiguration(
         rawSourceMode: Bool,
         fitsContent: Bool,
-        services: MarkdownEditorServices
+        services: MarkdownEditorServices,
+        surfaceStyle: VitalMarkdownSurfaceStyle = .subtle
     ) -> MarkdownEditorConfiguration {
         MarkdownEditorConfiguration(
             theme: sharedTheme,
@@ -946,7 +954,9 @@ struct VitalMarkdownEditor: View {
             paragraph: ParagraphStyle(spacingFactor: 0.28, lineHeightExtraSpacing: 2.5),
             overscroll: OverscrollPolicy(percent: 0, maxPoints: 0, minPoints: 0),
             scrollers: fitsContent ? .hidden : .vertical,
-            textInsets: TextInsets(horizontal: 12, vertical: 10),
+            textInsets: surfaceStyle == .paper
+                ? TextInsets(horizontal: 2, vertical: 6)
+                : TextInsets(horizontal: 12, vertical: 10),
             readingWidth: nil,
             rendersTablesDuringLiveResize: false,
             spellChecking: SpellCheckingPolicy(
@@ -972,7 +982,8 @@ struct VitalMarkdownEditor: View {
         return Self.makeConfiguration(
             rawSourceMode: isRawSourceMode,
             fitsContent: fitsContent,
-            services: services
+            services: services,
+            surfaceStyle: surfaceStyle
         )
     }
 
@@ -1352,24 +1363,65 @@ struct VitalMarkdownEditor: View {
 
     @ViewBuilder
     private var editorChrome: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if showToolbar && isEditable {
-                formatToolbar
-                Divider().overlay(Theme.hairline)
-            }
+        switch surfaceStyle {
+        case .subtle:
+            VStack(alignment: .leading, spacing: 0) {
+                if showToolbar && isEditable {
+                    formatToolbar
+                        .padding(.horizontal, 8)
+                        .padding(.top, 6)
+                        .padding(.bottom, 2)
+                }
 
-            if showFindBar && isEditable {
-                findAndReplaceBar
-                Divider().overlay(Theme.hairline)
-            }
+                if showFindBar && isEditable {
+                    findAndReplaceBar
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            Theme.surface.opacity(0.55),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .padding(.horizontal, 6)
+                        .padding(.top, showToolbar ? 2 : 6)
+                        .padding(.bottom, 2)
+                }
 
-            editorSurface
+                editorSurface
+            }
+            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isFocused ? Theme.accent.opacity(0.38) : .clear, lineWidth: 1)
+            )
+
+        case .paper:
+            VStack(alignment: .leading, spacing: 0) {
+                if showToolbar && isEditable {
+                    formatToolbar
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(
+                            Theme.surfaceSubtle.opacity(0.75),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        )
+                        .padding(.bottom, showFindBar ? 6 : 10)
+                }
+
+                if showFindBar && isEditable {
+                    findAndReplaceBar
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            Theme.surfaceSubtle.opacity(0.75),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        )
+                        .padding(.bottom, 8)
+                }
+
+                editorSurface
+            }
+            .background(Color.clear)
         }
-        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(isFocused ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 1)
-        )
     }
 
     @ViewBuilder
@@ -1876,17 +1928,9 @@ struct VitalMarkdownEditor: View {
                     }
                 }
                 .padding(2)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Theme.hairline, lineWidth: 1)
-                )
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Theme.surfaceMuted.opacity(0.55))
-        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 10, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 10, style: .continuous))
     }
 
     private var linkInsertPopover: some View {
@@ -1908,7 +1952,7 @@ struct VitalMarkdownEditor: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .frame(maxWidth: 260, alignment: .leading)
-                    .background(Theme.surfaceMuted.opacity(0.7), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -1919,10 +1963,13 @@ struct VitalMarkdownEditor: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .frame(width: 260)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(showInvalidHint ? Theme.danger.opacity(0.6) : Theme.hairline, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(
+                                showInvalidHint ? Theme.danger.opacity(0.6) : (linkFieldFocused ? Theme.accent.opacity(0.45) : .clear),
+                                lineWidth: 1
+                            )
                     )
                     .focused($linkFieldFocused)
                     .onSubmit { commitLinkInsert() }
@@ -1935,11 +1982,12 @@ struct VitalMarkdownEditor: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .frame(width: 260)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Theme.hairline, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(linkTitleFieldFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
                     )
+                    .focused($linkTitleFieldFocused)
                     .onSubmit { commitLinkInsert() }
                     .onExitCommand { showLinkPopover = false }
             }
@@ -2021,10 +2069,10 @@ struct VitalMarkdownEditor: View {
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(findFieldFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
                 )
 
                 Text(findMatchCount > 0 ? "\(findCurrentIndex + 1)/\(findMatchCount)" : "0")
@@ -2082,10 +2130,10 @@ struct VitalMarkdownEditor: View {
                         .focused($replaceFieldFocused)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 4)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(Theme.hairline, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(replaceFieldFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
                         )
                         .onSubmit {
                             replaceCurrentMatch()
@@ -2108,16 +2156,13 @@ struct VitalMarkdownEditor: View {
                 }
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Theme.surfaceMuted.opacity(0.32))
     }
 
     private var toolbarDivider: some View {
         Rectangle()
-            .fill(Theme.hairline)
-            .frame(width: 1, height: 14)
-            .padding(.horizontal, 2)
+            .fill(Theme.lineSubtle)
+            .frame(width: 1, height: 11)
+            .padding(.horizontal, 3)
     }
 
     private func toolbarButton(label: String, active: Bool = false, help: String, action: @escaping () -> Void) -> some View {

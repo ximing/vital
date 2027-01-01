@@ -137,26 +137,24 @@ struct TaskInspectorDrawerModifier: ViewModifier {
             .overlay {
                 if !isDocked {
                     shape
-                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                        .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
                         .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .leading) {
                 if isDocked {
-                    Rectangle()
-                        .fill(Theme.hairline)
-                        .frame(width: 1)
+                    VitalDivider(style: .pane, axis: .vertical)
                         .allowsHitTesting(false)
                 }
             }
             .shadow(
-                color: isDocked ? .clear : .black.opacity(0.24),
-                radius: isDocked ? 0 : 26,
-                x: isDocked ? 0 : -6,
-                y: isDocked ? 0 : 4
+                color: isDocked ? .clear : .black.opacity(0.16),
+                radius: isDocked ? 0 : 24,
+                x: isDocked ? 0 : -4,
+                y: isDocked ? 0 : 6
             )
             .shadow(
-                color: isDocked ? .clear : .black.opacity(0.08),
+                color: isDocked ? .clear : .black.opacity(0.06),
                 radius: isDocked ? 0 : 6,
                 x: isDocked ? 0 : -1,
                 y: isDocked ? 0 : 1
@@ -206,7 +204,7 @@ struct TaskInspectorDrawerModifier: ViewModifier {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.muted)
                             .frame(width: 28, height: 28)
-                            .background(Theme.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .vitalHover(cornerRadius: 8)
                     }
                     .buttonStyle(.plain)
                     .help("关闭详情 (Esc)")

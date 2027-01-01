@@ -277,12 +277,14 @@ struct DesktopWidgetBodyView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(Theme.surfaceMuted.opacity(0.75))
+            .background(Theme.surfaceSubtle)
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { _ in onDragChanged?() }
                     .onEnded { _ in onDragEnded?() }
             )
+
+            VitalDivider(style: .subtle)
 
             if !widget.isAuthenticated {
                 VStack(spacing: 10) {
@@ -318,8 +320,11 @@ struct DesktopWidgetBodyView: View {
                     .focused($composeFieldFocused)
                     .padding(.horizontal, 10)
                     .frame(height: 32)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(composeFieldFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
+                    )
                     .onSubmit {
                         guard !widget.saving else { return }
                         Task {
@@ -483,7 +488,7 @@ struct DesktopWidgetBodyView: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
+                .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
         )
         .tint(Theme.accent)
     }

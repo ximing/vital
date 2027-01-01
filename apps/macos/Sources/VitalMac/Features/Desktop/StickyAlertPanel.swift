@@ -236,12 +236,12 @@ struct StickyAlertBodyView: View {
             }
             .padding(14)
             .frame(width: StickyAlertController.panelSize.width, height: StickyAlertController.panelSize.height)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Theme.accent.opacity(0.36), lineWidth: 1)
+                    .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
             )
-            .shadow(color: .black.opacity(0.2), radius: 18, y: 8)
             .tint(Theme.accent)
         }
     }

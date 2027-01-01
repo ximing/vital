@@ -99,7 +99,7 @@ struct HabitsView: View {
                                 .foregroundStyle(Theme.tertiary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
-                                .background(Theme.surfaceMuted, in: Capsule())
+                                .background(Theme.surfaceSubtle, in: Capsule())
                         }
                     }
                     HStack(spacing: 8) {
@@ -148,7 +148,7 @@ struct HabitsView: View {
                     let count = dayMap[dayKey] ?? 0
                     let ratio = min(1.0, Double(count) / Double(max(1, target)))
                     RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                        .fill(count > 0 ? Theme.accent.opacity(0.28 + 0.72 * ratio) : Theme.surfaceMuted)
+                        .fill(count > 0 ? Theme.accent.opacity(0.28 + 0.72 * ratio) : Theme.surfaceSubtle)
                         .frame(height: 14)
                         .help("\(dayKey)：完成 \(count)/\(target)")
                 }
