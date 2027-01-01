@@ -3,57 +3,167 @@ import SwiftUI
 
 /// Reusable right-side task inspector drawer shared across `TodayView`, `ScheduleView`, `InboxView`, and `ReportsView`.
 /// Reuses `TaskDetailEditor` directly with zero duplicated editor logic:
-/// - Zero idle overhead: when closed, returns `content` directly with no `GeometryReader` wrapper.
+/// - Preserves structural identity: `content` stays in a single permanent layout slot whether the drawer is open or closed,
+///   and `drawerBody` stays in a single slot across the `980pt` docked/floating threshold so editors and scroll state never reset.
 /// - Wide windows (`>= 980pt` content width): docks as a non-occluding split-pane alongside `content` so left views stay 100% visible & clickable.
 /// - Narrow windows (`< 980pt` content width): presents as a floating trailing card without an opaque click-blocking scrim.
 /// - Escape dismissal is handled centrally in `VitalApp.handleLocalKeyDown` (IME & child-popover safe).
+private struct TaskInspectorWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 1200
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+private struct TaskInspectorSplitLayout: Layout {
+    let dockedThreshold: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        if let width = proposal.width, let height = proposal.height,
+           width.isFinite, height.isFinite {
+            return CGSize(width: width, height: height)
+        }
+        let fallback = proposal.replacingUnspecifiedDimensions()
+        guard let primary = subviews.first else {
+            return fallback
+        }
+        let primarySize = primary.sizeThatFits(proposal)
+        let resolvedWidth: CGFloat
+        if let width = proposal.width, width.isFinite {
+            resolvedWidth = width
+        } else if primarySize.width.isFinite {
+            resolvedWidth = primarySize.width
+        } else {
+            resolvedWidth = fallback.width
+        }
+        let resolvedHeight: CGFloat
+        if let height = proposal.height, height.isFinite {
+            resolvedHeight = height
+        } else if primarySize.height.isFinite {
+            resolvedHeight = primarySize.height
+        } else {
+            resolvedHeight = fallback.height
+        }
+        return CGSize(width: resolvedWidth, height: resolvedHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let primary = subviews.first else { return }
+        guard subviews.count >= 2 else {
+            primary.place(
+                at: bounds.origin,
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+            )
+            return
+        }
+
+        let drawer = subviews[1]
+        if bounds.width >= dockedThreshold {
+            let drawerWidth = min(460, max(380, bounds.width * 0.39))
+            let contentWidth = max(0, bounds.width - drawerWidth)
+            primary.place(
+                at: bounds.origin,
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: contentWidth, height: bounds.height)
+            )
+            drawer.place(
+                at: CGPoint(x: bounds.minX + contentWidth, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: drawerWidth, height: bounds.height)
+            )
+        } else {
+            primary.place(
+                at: bounds.origin,
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+            )
+            let rawDrawerWidth = min(470, max(360, bounds.width * 0.54))
+            let inset: CGFloat = 10
+            let drawerWidth = min(rawDrawerWidth, max(280, bounds.width - inset * 2))
+            let drawerHeight = max(120, bounds.height - inset * 2)
+            drawer.place(
+                at: CGPoint(x: bounds.maxX - inset - drawerWidth, y: bounds.minY + inset),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: drawerWidth, height: drawerHeight)
+            )
+        }
+    }
+}
+
 struct TaskInspectorDrawerModifier: ViewModifier {
+    private static let dockedThreshold: CGFloat = 980
+
     @ObservedObject var store: VitalStore
     let section: AppSection
+    @State private var availableWidth: CGFloat = 1200
 
-    @ViewBuilder
+    private var isDocked: Bool {
+        availableWidth >= Self.dockedThreshold
+    }
+
     func body(content: Content) -> some View {
         let isOpen = store.isInspectorOpen(in: section)
-        if !isOpen {
+        TaskInspectorSplitLayout(dockedThreshold: Self.dockedThreshold) {
             content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            GeometryReader { geo in
-                if geo.size.width >= 980 {
-                    let drawerWidth = min(460, max(380, geo.size.width * 0.39))
-                    HStack(spacing: 0) {
-                        content
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        Divider()
-                            .overlay(Theme.hairline)
-                        drawerBody
-                            .frame(width: drawerWidth)
-                            .frame(maxHeight: .infinity)
-                            .background(Theme.surface)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    let drawerWidth = min(470, max(360, geo.size.width * 0.54))
-                    ZStack(alignment: .trailing) {
-                        content
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 
-                        drawerBody
-                            .frame(width: drawerWidth)
-                            .frame(maxHeight: .infinity)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Theme.hairline, lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.24), radius: 26, x: -6, y: 4)
-                            .shadow(color: .black.opacity(0.08), radius: 6, x: -1, y: 1)
-                            .padding(10)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            if isOpen {
+                drawerContainer
+                    .zIndex(1)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: TaskInspectorWidthKey.self,
+                    value: proxy.size.width
+                )
+            }
+        )
+        .onPreferenceChange(TaskInspectorWidthKey.self) { width in
+            if abs(availableWidth - width) > 0.5 {
+                availableWidth = width
+            }
+        }
+    }
+
+    private var drawerContainer: some View {
+        let shape = RoundedRectangle(cornerRadius: isDocked ? 0 : 14, style: .continuous)
+        return drawerBody
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.surface, in: shape)
+            .clipShape(shape)
+            .overlay {
+                if !isDocked {
+                    shape
+                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if isDocked {
+                    Rectangle()
+                        .fill(Theme.hairline)
+                        .frame(width: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .shadow(
+                color: isDocked ? .clear : .black.opacity(0.24),
+                radius: isDocked ? 0 : 26,
+                x: isDocked ? 0 : -6,
+                y: isDocked ? 0 : 4
+            )
+            .shadow(
+                color: isDocked ? .clear : .black.opacity(0.08),
+                radius: isDocked ? 0 : 6,
+                x: isDocked ? 0 : -1,
+                y: isDocked ? 0 : 1
+            )
     }
 
     @ViewBuilder

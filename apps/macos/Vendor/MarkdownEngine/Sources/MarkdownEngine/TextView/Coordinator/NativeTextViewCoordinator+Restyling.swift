@@ -26,6 +26,9 @@ extension NativeTextViewCoordinator {
         // at the end of this method.
         isRebuildingDocument = true
         defer { isRebuildingDocument = false }
+        needsDeferredRawModeRebuild = false
+        needsDeferredServiceRestyle = false
+        needsDeferredImageLayout = false
         // A rebuild means a different document (or a mode flip): drop the caret
         // ink resolved for the old one instead of carrying it into this text.
         resolvedCaretColor = nil

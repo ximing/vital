@@ -118,7 +118,8 @@ enum MarkdownInputHandler {
         replacementString: String?,
         tokens: [MarkdownToken]
     ) -> Bool {
-        guard let replacement = replacementString,
+        guard affectedCharRange.length == 0,
+              let replacement = replacementString,
               !replacement.isEmpty,
               replacement != "\n" else { return false }
 

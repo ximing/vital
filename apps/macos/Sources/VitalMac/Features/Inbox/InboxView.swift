@@ -8,6 +8,9 @@ struct InboxView: View {
     @State private var searchText: String = ""
     @State private var isDropTargeted: Bool = false
     @State private var editingMode: Bool = false
+    @State private var inboxEditorDirty: Bool = false
+    @State private var showDiscardEditAlert: Bool = false
+    @State private var pendingInboxSwitchId: String? = nil
     @State private var showTagPicker: Bool = false
     @State private var convertingItem: InboxItem?
     @FocusState private var searchFocused: Bool
@@ -31,16 +34,26 @@ struct InboxView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            inboxListColumn
-                .frame(minWidth: 260, idealWidth: 300, maxWidth: 350)
-                .background(Theme.canvas)
+        GeometryReader { geo in
+            let inspectorOpen = store.isInspectorOpen(in: .inbox)
+            let listIdealWidth: CGFloat = inspectorOpen ? min(250, max(210, geo.size.width * 0.36)) : 300
+            let readerWidth = max(0, geo.size.width - listIdealWidth)
+            let compactBar = inspectorOpen || readerWidth < 540
+            HStack(spacing: 0) {
+                inboxListColumn
+                    .frame(
+                        minWidth: inspectorOpen ? 210 : 260,
+                        idealWidth: listIdealWidth,
+                        maxWidth: inspectorOpen ? 260 : 350
+                    )
+                    .background(Theme.canvas)
 
-            Divider().overlay(Theme.hairline)
+                Divider().overlay(Theme.hairline)
 
-            inboxReaderColumn
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.surface)
+                inboxReaderColumn(compactBar: compactBar)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.surface)
+            }
         }
         .taskInspectorDrawer(store: store, section: .inbox)
         .onReceive(NotificationCenter.default.publisher(for: .vitalFocusLocalSearch)) { _ in
@@ -67,10 +80,28 @@ struct InboxView: View {
         }
         .onChange(of: store.selectedInboxId) { _, _ in
             editingMode = false
+            inboxEditorDirty = false
+            pendingInboxSwitchId = nil
             showTagPicker = false
             if store.isInspectorOpen(in: .inbox) {
                 store.closeTaskInspector()
             }
+        }
+        .alert("放弃未保存的修改？", isPresented: $showDiscardEditAlert) {
+            Button("继续编辑", role: .cancel) {
+                pendingInboxSwitchId = nil
+            }
+            Button("放弃修改", role: .destructive) {
+                let targetId = pendingInboxSwitchId
+                pendingInboxSwitchId = nil
+                inboxEditorDirty = false
+                editingMode = false
+                if let targetId {
+                    Task { await store.selectInboxItem(targetId) }
+                }
+            }
+        } message: {
+            Text("当前收集条目的修改尚未保存，离开后修改内容将会丢失。")
         }
         .onChange(of: store.inboxFilter) { _, _ in
             if store.isInspectorOpen(in: .inbox) {
@@ -223,10 +254,31 @@ struct InboxView: View {
         .background(active ? Theme.selected : Theme.surfaceMuted.opacity(0.6), in: Capsule())
     }
 
+    private func requestExitEditing(switchToItemId: String?) {
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        if inboxEditorDirty {
+            pendingInboxSwitchId = switchToItemId
+            showDiscardEditAlert = true
+        } else {
+            editingMode = false
+            inboxEditorDirty = false
+            if let targetId = switchToItemId {
+                Task { await store.selectInboxItem(targetId) }
+            }
+        }
+    }
+
     private func inboxRow(_ item: InboxItem) -> some View {
         let active = store.selectedInboxId == item.id
         return Button {
-            Task { await store.selectInboxItem(item.id) }
+            if store.selectedInboxId == item.id && editingMode {
+                return
+            }
+            if editingMode {
+                requestExitEditing(switchToItemId: item.id)
+            } else {
+                Task { await store.selectInboxItem(item.id) }
+            }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .top, spacing: 6) {
@@ -305,19 +357,25 @@ struct InboxView: View {
     }
 
     @ViewBuilder
-    private var inboxReaderColumn: some View {
+    private func inboxReaderColumn(compactBar: Bool) -> some View {
         if let item = selectedItem {
             VStack(spacing: 0) {
                 HStack(spacing: 7) {
-                    Button(item.status == "later" ? "移回未读" : "稍后读") {
-                        Task { await store.updateInboxStatus(item, status: item.status == "later" ? "unread" : "later") }
-                    }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    if !compactBar {
+                        Button(item.status == "later" ? "移回未读" : "稍后读") {
+                            Task { await store.updateInboxStatus(item, status: item.status == "later" ? "unread" : "later") }
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                    Button(item.status == "archived" ? "取消归档" : "归档") {
-                        Task { await store.updateInboxStatus(item, status: item.status == "archived" ? "unread" : "archived") }
+                        Button(item.status == "archived" ? "取消归档" : "归档") {
+                            Task { await store.updateInboxStatus(item, status: item.status == "archived" ? "unread" : "archived") }
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
 
                     if item.status == "converted", let taskId = item.convertedTaskId {
                         Button {
@@ -327,6 +385,8 @@ struct InboxView: View {
                             Label("查看待办", systemImage: "arrow.up.forward.app")
                         }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     } else {
                         Button {
                             convertingItem = item
@@ -334,31 +394,64 @@ struct InboxView: View {
                             Label("转待办", systemImage: "checklist")
                         }
                         .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
 
                     Button {
-                        editingMode.toggle()
+                        if editingMode {
+                            requestExitEditing(switchToItemId: nil)
+                        } else {
+                            editingMode = true
+                        }
                     } label: {
                         Label(editingMode ? "取消编辑" : "编辑", systemImage: "pencil")
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(!editingMode && store.loadingInboxBody)
 
-                    Button {
-                        pickAndUploadAsset()
-                    } label: {
-                        if store.uploadingInboxAsset {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("传附件", systemImage: "paperclip")
+                    if !compactBar {
+                        Button {
+                            pickAndUploadAsset()
+                        } label: {
+                            if store.uploadingInboxAsset {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("传附件", systemImage: "paperclip")
+                            }
                         }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(store.uploadingInboxAsset || store.loadingInboxBody)
+                    } else if store.uploadingInboxAsset {
+                        ProgressView().controlSize(.small)
                     }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    .disabled(store.uploadingInboxAsset || store.loadingInboxBody)
 
                     Spacer(minLength: 4)
 
                     Menu {
+                        if compactBar {
+                            Button {
+                                Task { await store.updateInboxStatus(item, status: item.status == "later" ? "unread" : "later") }
+                            } label: {
+                                Label(item.status == "later" ? "移回未读" : "稍后读", systemImage: "clock")
+                            }
+                            Button {
+                                Task { await store.updateInboxStatus(item, status: item.status == "archived" ? "unread" : "archived") }
+                            } label: {
+                                Label(item.status == "archived" ? "取消归档" : "归档", systemImage: "archivebox")
+                            }
+                            Button {
+                                pickAndUploadAsset()
+                            } label: {
+                                Label("传附件…", systemImage: "paperclip")
+                            }
+                            .disabled(store.uploadingInboxAsset || store.loadingInboxBody)
+                            Divider()
+                        }
                         if let rawURL = item.originalUrl, let safe = VitalProtocol.externalSafeURL(rawURL) {
                             Button {
                                 NSWorkspace.shared.open(safe)
@@ -414,7 +507,7 @@ struct InboxView: View {
                             leadingIcon: "point.3.connected.trianglepath.dotted",
                             compact: true
                         )
-                        .frame(width: 184)
+                        .frame(width: compactBar ? 136 : 184)
                     }
                     .fixedSize(horizontal: true, vertical: false)
 
@@ -426,6 +519,8 @@ struct InboxView: View {
                         Label("标签 (\(item.tagIds.count))", systemImage: "tag")
                             .font(.system(size: 11.5))
                             .foregroundStyle(showTagPicker ? Theme.accent : Theme.muted)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
 
@@ -481,7 +576,15 @@ struct InboxView: View {
                         item: item,
                         initialBody: store.selectedInboxMarkdown.isEmpty ? (item.extractedText ?? "") : store.selectedInboxMarkdown,
                         store: store,
-                        onClose: { editingMode = false }
+                        hasUnsavedChanges: $inboxEditorDirty,
+                        onRequestCancel: {
+                            pendingInboxSwitchId = nil
+                            showDiscardEditAlert = true
+                        },
+                        onClose: {
+                            inboxEditorDirty = false
+                            editingMode = false
+                        }
                     )
                     .id(item.id)
                 } else {
@@ -862,31 +965,64 @@ private struct InboxEditorPane: View {
     let item: InboxItem
     let initialBody: String
     @ObservedObject var store: VitalStore
+    @Binding var hasUnsavedChanges: Bool
+    let onRequestCancel: () -> Void
     let onClose: () -> Void
 
     @State private var editTitle: String
     @State private var editBody: String
     @State private var saving: Bool = false
 
-    init(item: InboxItem, initialBody: String, store: VitalStore, onClose: @escaping () -> Void) {
+    init(
+        item: InboxItem,
+        initialBody: String,
+        store: VitalStore,
+        hasUnsavedChanges: Binding<Bool>,
+        onRequestCancel: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
         self.item = item
         self.initialBody = initialBody
         self.store = store
+        self._hasUnsavedChanges = hasUnsavedChanges
+        self.onRequestCancel = onRequestCancel
         self.onClose = onClose
         self._editTitle = State(initialValue: item.title)
         self._editBody = State(initialValue: initialBody)
     }
 
+    private var titleBinding: Binding<String> {
+        Binding(
+            get: { editTitle },
+            set: { next in
+                editTitle = next
+                hasUnsavedChanges = (next != item.title || editBody != initialBody)
+            }
+        )
+    }
+
+    private var bodyBinding: Binding<String> {
+        Binding(
+            get: { editBody },
+            set: { next in
+                editBody = next
+                hasUnsavedChanges = (editTitle != item.title || next != initialBody)
+            }
+        )
+    }
+
     var body: some View {
+        let inspectorOpen = store.isInspectorOpen(in: .inbox)
         VStack(alignment: .leading, spacing: 12) {
-            TextField("标题", text: $editTitle)
+            TextField("标题", text: titleBinding)
                 .textFieldStyle(.plain)
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(Theme.ink)
             VitalMarkdownEditor(
-                text: $editBody,
+                text: bodyBinding,
                 documentId: "inbox:\(item.id)",
-                store: store,
+                defaultLiveMarkdown: store.liveMarkdownEditorEnabled,
+                isOnline: store.online,
                 fontSize: 14,
                 placeholder: "编辑 Markdown 正文（⌘↵ 保存）…",
                 isEditable: true,
@@ -902,33 +1038,64 @@ private struct InboxEditorPane: View {
                         store.openFromNotificationURL("/inbox/\(id)")
                     }
                 },
+                onOpenVitalURL: { store.openFromNotificationURL($0) },
                 resolveUploadURL: { attId in
                     await store.resolveUploadURL(attachmentId: attId)
+                },
+                onUploadAttachment: { data, mime, name in
+                    await store.uploadEditorAttachment(
+                        data: data,
+                        mime: mime,
+                        filename: name,
+                        ownerType: "inbox",
+                        ownerId: item.id
+                    )
                 }
             )
             .id(item.id)
             HStack {
                 Spacer()
-                Button("取消") { onClose() }
-                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    .disabled(saving)
+                Button("取消") {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    if editTitle != item.title || editBody != initialBody {
+                        hasUnsavedChanges = true
+                        onRequestCancel()
+                    } else {
+                        hasUnsavedChanges = false
+                        onClose()
+                    }
+                }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .disabled(saving)
                 Button {
                     commit()
                 } label: {
                     if saving { ProgressView().controlSize(.small).tint(Theme.onAccent) }
-                    else { Text("保存修改 (⌘↵)") }
+                    else { Text(inspectorOpen ? "保存修改" : "保存修改 (⌘↵)") }
                 }
                 .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(inspectorOpen ? nil : KeyboardShortcut(.return, modifiers: .command))
                 .disabled(saving || editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
+        .onAppear {
+            hasUnsavedChanges = (editTitle != item.title || editBody != initialBody)
+        }
+        .onDisappear {
+            hasUnsavedChanges = false
+        }
     }
 
     private func commit() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty, !saving else { return }
+        if cleanTitle == item.title && editBody == initialBody {
+            hasUnsavedChanges = false
+            onClose()
+            return
+        }
         var fields: [String: Any] = ["title": cleanTitle]
         // Only send `markdown` when the user actually changed the body, preventing accidental body erasure.
         if editBody != initialBody {
@@ -939,6 +1106,7 @@ private struct InboxEditorPane: View {
             defer { saving = false }
             let ok = await store.updateInboxItem(item, fields: fields)
             if ok {
+                hasUnsavedChanges = false
                 onClose()
             }
         }

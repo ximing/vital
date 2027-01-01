@@ -12,6 +12,24 @@ import Foundation
 
 extension MarkdownStyler {
 
+    /// Extracts the pure destination URL from the text inside `![alt](...)`,
+    /// supporting angle-bracket destinations (`<url with spaces>`) and stripping
+    /// any optional CommonMark title (`"title"`, `'title'`, `(title)`).
+    static func extractImageDestination(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.hasPrefix("<") {
+            let afterOpen = trimmed.index(after: trimmed.startIndex)
+            if let closeIdx = trimmed[afterOpen...].firstIndex(of: ">") {
+                return String(trimmed[afterOpen..<closeIdx])
+            }
+        }
+        if let wsIdx = trimmed.firstIndex(where: { $0.isWhitespace }) {
+            return String(trimmed[..<wsIdx])
+        }
+        return trimmed
+    }
+
     // MARK: Markdown Image Links ![alt](url)
 
     /// Style standalone `![alt](url)` paragraphs by routing the URL through
@@ -37,7 +55,12 @@ extension MarkdownStyler {
                 continue
             }
             let urlRange = NSRange(location: urlStart, length: urlLength)
-            let url = ctx.nsText.substring(with: urlRange)
+            let rawDestination = ctx.nsText.substring(with: urlRange)
+            let url = extractImageDestination(from: rawDestination)
+            guard !url.isEmpty else {
+                appendSecondaryMarkers(for: token, to: &attrs, theme: ctx.configuration.theme)
+                continue
+            }
             let isActive = ctx.activeTokenIndices.contains(idx)
 
             let request = EmbeddedImageRequest(name: url)

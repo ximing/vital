@@ -11,9 +11,13 @@ import AppKit
 
 extension NativeTextView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let isCmdReturn = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+            && (event.keyCode == 36 || event.keyCode == 76)            // Return / keypad Enter
+        if isCmdReturn && window?.firstResponder === self && hasMarkedText() {
+            return true
+        }
         if !hasMarkedText(),
-           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           event.keyCode == 36 || event.keyCode == 76,            // Return / keypad Enter
+           isCmdReturn,
            let coord = delegate as? NativeTextViewCoordinator,
            coord.isWikiLinkActive || coord.isImageEmbedActive,
            let handler = coord.onInlinePreviewKey,

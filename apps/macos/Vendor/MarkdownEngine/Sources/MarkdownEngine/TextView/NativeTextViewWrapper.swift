@@ -310,6 +310,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.minOverscrollPoints = configuration.overscroll.minPoints
         context.coordinator.configuration = configuration
         textView.insertionPointColor = configuration.theme.bodyText
+        textView.linkTextAttributes = [
+            .foregroundColor: configuration.theme.link,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand
+        ]
         textView.isEditable = isEditable
         textView.isSelectable = true
         textView.isRichText = true
@@ -470,6 +475,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // to reach the CURRENT closures even when the pass below returns early.
         context.coordinator.onPersistScrollOffset = onPersistScrollOffset
         context.coordinator.restoreScrollOffset = restoreScrollOffset
+        context.coordinator.onLinkClick = onLinkClick
         context.coordinator.isFocused = isFocused
         textView.requestedFocus = isFocused?.wrappedValue
         textView.reconcileRequestedFocus()
@@ -530,11 +536,14 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // Sync heightBehavior across all three layers (scroll view, text view,
         // coordinator) so a runtime switch fully reconfigures.
         let heightBehaviorChanged = textView.configuration.heightBehavior != configuration.heightBehavior
+            || context.coordinator.configuration.heightBehavior != configuration.heightBehavior
         if let clamped = nsView as? ClampedScrollView {
             clamped.fitsContent = configuration.heightBehavior == .fitsContent
         }
-        textView.configuration.heightBehavior = configuration.heightBehavior
-        context.coordinator.configuration.heightBehavior = configuration.heightBehavior
+        if heightBehaviorChanged {
+            textView.configuration.heightBehavior = configuration.heightBehavior
+            context.coordinator.configuration.heightBehavior = configuration.heightBehavior
+        }
         let desiredVerticalScroller = configuration.heightBehavior.wantsVerticalScroller(for: configuration.scrollers)
         if nsView.hasVerticalScroller != desiredVerticalScroller {
             nsView.hasVerticalScroller = desiredVerticalScroller
@@ -562,6 +571,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             textView.breakUndoCoalescing()
             context.coordinator.undoManagers[documentId]?.removeAllActions()
             context.coordinator.didInitialFormatting = false
+            if textView.hasMarkedText() {
+                context.coordinator.needsDeferredRawModeRebuild = true
+            }
             // isWikiLinkActive is a SwiftUI binding — defer off the update pass
             // to avoid "Modifying state during view update".
             let coordinator = context.coordinator
@@ -570,10 +582,14 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // Sync the input-behavior toggles (auto-close pairs, list helpers).
         // The keystroke handlers read textView.configuration live, but only
         // makeNSView used to write it — an embedder settings change was inert
-        // until the editor was rebuilt. Plain assignment: a tiny value struct,
-        // and no rebuild is needed for it to take effect.
-        textView.configuration.lists = configuration.lists
-        context.coordinator.configuration.lists = configuration.lists
+        // until the editor was rebuilt. Guarded by Equatable so unchanged passes
+        // don't trigger configuration.didSet observer churn.
+        if textView.configuration.lists != configuration.lists {
+            textView.configuration.lists = configuration.lists
+        }
+        if context.coordinator.configuration.lists != configuration.lists {
+            context.coordinator.configuration.lists = configuration.lists
+        }
         // Sync registered extensions (inline spans + fenced blocks) and directives. A change alters
         // the GRAMMAR (tokens differ under the new registry), so the coordinator's parsed
         // cache must drop before the restyle — the parse-layer memos invalidate
@@ -618,8 +634,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             context.coordinator.lastWikiFingerprint = newWikiFingerprint
             context.coordinator.configuration.services = configuration.services
             textView.configuration.services = configuration.services
-            // Defer restyle if an IME composition is active so marked text isn't disrupted.
-            if !textView.hasMarkedText() {
+            // Defer restyle if an IME composition is active so marked text isn't disrupted,
+            // and replay automatically when IME exits.
+            if textView.hasMarkedText() {
+                context.coordinator.needsDeferredServiceRestyle = true
+                context.coordinator.needsDeferredImageLayout = context.coordinator.needsDeferredImageLayout || imageChanged
+            } else {
                 // Only an image change needs a layout re-measure; a wiki-link rename is style-only.
                 if imageChanged, let tlm = textView.textLayoutManager {
                     tlm.invalidateLayout(for: tlm.documentRange)
@@ -629,8 +649,17 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 if fullRange.length > 0 {
                     context.coordinator.restyleParagraphs([fullRange], in: textView)
                 }
+                if imageChanged && configuration.heightBehavior == .fitsContent {
+                    textView.recalcOverscroll(for: nsView)
+                    nsView.invalidateIntrinsicContentSize()
+                }
             }
         }
+        textView.linkTextAttributes = [
+            .foregroundColor: configuration.theme.link,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand
+        ]
         textView.isEditable = isEditable
         textView.isSelectable = true
         // Keep the caret ink the selection handler resolved (an extension span
@@ -743,6 +772,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // remount's empty first pass): the stack was recorded on what is shown now.
         if !isNodeSwitch {
             context.coordinator.noteUndoBaseline(for: documentId, text: textView.string)
+            if context.coordinator.lastSyncedText != text {
+                context.coordinator.undoManagers[documentId]?.removeAllActions()
+            }
         }
         context.coordinator.rebuildTextStorageAndStyle(
             textView,
@@ -864,6 +896,30 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// different screen — and that is the only moment left to record where the
     /// reader was; the coordinator's own offsets die with it.
     public static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        if let tv = nsView.nativeTextView {
+            if tv.hasMarkedText() {
+                tv.unmarkText()
+            }
+            if !coordinator.isRebuildingDocument && coordinator.bindingFollows(coordinator.documentId) {
+                let storageText: String
+                if coordinator.configuration.rawSourceMode {
+                    storageText = tv.string
+                } else {
+                    let state = WikiLinkService.makeStorageState(
+                        from: tv.string,
+                        existingMetadata: coordinator.wikiLinkMetadata,
+                        textStorage: tv.textStorage
+                    )
+                    coordinator.wikiLinkMetadata = state.metadata
+                    storageText = state.storage
+                }
+                coordinator.lastComputedStorage = storageText
+                if storageText != coordinator.lastSyncedText {
+                    coordinator.lastSyncedText = storageText
+                    coordinator.text = storageText
+                }
+            }
+        }
         // A restore still pending means the reader was never put back where they
         // were — recording the current offset would overwrite the good one with
         // the mid-load position.
@@ -873,6 +929,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             coordinator.onPersistScrollOffset?(documentId, nsView.contentView.bounds.origin.y)
         }
         if !park(nsView, coordinator: coordinator) {
+            coordinator.cancelDeferredNodeSwitch()
+            coordinator.resetWritingToolsSession()
+            if let tv = nsView.nativeTextView {
+                if #available(macOS 15.2, *) { tv.writingToolsCoordinator?.stopWritingTools() }
+                tv.endWritingToolsHide()
+            }
             coordinator.stopObservingViewport()
         }
     }

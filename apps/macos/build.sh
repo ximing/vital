@@ -33,9 +33,10 @@ EOF
   mkdir -p "$modcache" .build/direct/me_modules
   jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
-  # Build and cache vendored MarkdownEngine static library (rebuilt only when its sources or target change).
+  # Build and cache vendored MarkdownEngine static library (rebuilt only when its sources, toolchain, or target change).
   me_sources="$(find Vendor/MarkdownEngine/Sources/MarkdownEngine -name '*.swift' | sort)"
-  me_hash="$(printf '%s\n%s\n%s\n' "$arch" "$sdk_path" "$(echo "$me_sources" | xargs shasum -a 256)" | shasum -a 256 | awk '{print $1}')"
+  swiftc_ver="$(swiftc --version 2>&1 | head -n1)"
+  me_hash="$(printf '%s\n%s\n%s\n%s\n' "$arch" "$sdk_path" "$swiftc_ver" "$(echo "$me_sources" | xargs shasum -a 256)" | shasum -a 256 | awk '{print $1}')"
   me_lib=".build/direct/libMarkdownEngine-${me_hash}.a"
   me_mod=".build/direct/me_modules/MarkdownEngine.swiftmodule"
   me_stamp=".build/direct/me_modules/.hash"

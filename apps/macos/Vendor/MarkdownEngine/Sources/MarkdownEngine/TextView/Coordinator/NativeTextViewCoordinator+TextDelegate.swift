@@ -77,12 +77,11 @@ extension NativeTextViewCoordinator {
             pendingEditCount = 0
             pendingEditedRange = nil
             guard !tv.hasMarkedText() else { return }
-            if tv.string != lastSyncedText {
-                let rawText = tv.string
-                let target = documentId
-                DispatchQueue.main.async {
-                    guard self.bindingFollows(target) else { return }
-                    self.lastSyncedText = rawText
+            let rawText = tv.string
+            self.lastComputedStorage = rawText
+            if rawText != lastSyncedText {
+                self.lastSyncedText = rawText
+                if !isRebuildingDocument && bindingFollows(documentId) {
                     self.text = rawText
                 }
             }
@@ -94,6 +93,7 @@ extension NativeTextViewCoordinator {
             if let completedTextMutation, bindingFollows(documentId) {
                 onTextMutation?(completedTextMutation)
             }
+            flushDeferredIMEUpdatesIfNeeded(in: tv)
             return
         }
         // A session holds the text only while Writing Tools work in it. One whose
@@ -192,11 +192,10 @@ extension NativeTextViewCoordinator {
             }
 #endif
             if storageState.storage != self.lastSyncedText {
-                let target = documentId
-                DispatchQueue.main.async {
-                    guard self.bindingFollows(target) else { return }
-                    self.lastSyncedText = storageState.storage
-                    self.text = storageState.storage
+                let newValue = storageState.storage
+                self.lastSyncedText = newValue
+                if !isRebuildingDocument && bindingFollows(documentId) {
+                    self.text = newValue
                 }
             }
         }
@@ -373,6 +372,7 @@ extension NativeTextViewCoordinator {
         if let completedTextMutation, bindingFollows(documentId) {
             onTextMutation?(completedTextMutation)
         }
+        flushDeferredIMEUpdatesIfNeeded(in: tv)
         PerfTrace.end()
     }
 
@@ -906,6 +906,9 @@ extension NativeTextViewCoordinator {
         // IME composition (including initial `setMarkedText` entry where `hasMarkedText()` is still false):
         // keep all typing helpers (auto-wrap, auto-pair, list continuation, typed arrows) away (issue #244).
         if isIMEComposition {
+            pendingEditedRange = nil
+            pendingTextMutation = nil
+            pendingEditCount = 0
             pendingPreEditActiveTokenIndices = nil
             return true
         }
@@ -1028,20 +1031,38 @@ extension NativeTextViewCoordinator {
                 }
             }
         }
-        guard let target = WikiLinkService.resolveIdentifier(link: link, textView: textView, at: charIndex) else {
-            // Web link (URL-valued): returning false lets AppKit open the URL
-            // (the mouseDown fallback mirrors that). Opening a link is navigation
-            // too — flag it so mouseDown restores the pre-click caret.
+        if let target = WikiLinkService.resolveIdentifier(link: link, textView: textView, at: charIndex) {
+            // Direkt deaktivieren, bevor der Navigation-Callback läuft.
             (textView as? NativeTextView)?.linkClickDidNavigate = true
-            return false
+            self.isWikiLinkActive = false
+            DispatchQueue.main.async {
+                self.onLinkClick?(target, modifiers)
+            }
+            return true
         }
-        // Direkt deaktivieren, bevor der Navigation-Callback läuft.
+        if let onLinkClick {
+            let target: String?
+            if let url = link as? URL {
+                target = url.absoluteString
+            } else if let str = link as? String {
+                target = str
+            } else {
+                target = nil
+            }
+            if let target {
+                (textView as? NativeTextView)?.linkClickDidNavigate = true
+                self.isWikiLinkActive = false
+                DispatchQueue.main.async {
+                    onLinkClick(target, modifiers)
+                }
+                return true
+            }
+        }
+        // Web link (URL-valued) with no host `onLinkClick`: returning false lets AppKit
+        // open the URL (the mouseDown fallback mirrors that). Opening a link is navigation
+        // too — flag it so mouseDown restores the pre-click caret.
         (textView as? NativeTextView)?.linkClickDidNavigate = true
-        self.isWikiLinkActive = false
-        DispatchQueue.main.async {
-            self.onLinkClick?(target, modifiers)
-        }
-        return true
+        return false
     }
 
     /// Horizontal fraction (0 = leading, 1 = trailing) of the current click through the glyph at

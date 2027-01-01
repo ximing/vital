@@ -99,26 +99,41 @@ final class EmbeddedImageCache {
     static let shared = EmbeddedImageCache()
     private init() {}
 
+    private let lock = NSLock()
     private var cache: [String: NSImage] = [:]
     private var lastFingerprint: AnyHashable?
 
+    func clear() {
+        lock.lock()
+        cache.removeAll()
+        lastFingerprint = nil
+        lock.unlock()
+    }
+
     func image(for reference: ImageEmbedReference, services: MarkdownEditorServices) -> NSImage? {
         let currentFingerprint = services.images.fingerprint()
+        let cacheKey = reference.nodeID?.uuidString ?? reference.name
+
+        lock.lock()
         if currentFingerprint != lastFingerprint {
             cache.removeAll()
             lastFingerprint = currentFingerprint
         }
-
-        let cacheKey = reference.nodeID?.uuidString ?? reference.name
         if let cached = cache[cacheKey] {
+            lock.unlock()
             return cached
         }
+        lock.unlock()
 
         guard let image = services.images.image(for: reference.providerRequest) else {
             return nil
         }
 
-        cache[cacheKey] = image
+        lock.lock()
+        if currentFingerprint == lastFingerprint {
+            cache[cacheKey] = image
+        }
+        lock.unlock()
         return image
     }
 }

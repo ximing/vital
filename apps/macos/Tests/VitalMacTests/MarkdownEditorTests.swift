@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import MarkdownEngine
 import SwiftUI
 import XCTest
@@ -8,6 +9,18 @@ import XCTest
 final class MarkdownEditorTests: XCTestCase {
 
     // MARK: - Helpers
+
+    private var hasWindowServer: Bool {
+        CGSessionCopyCurrentDictionary() != nil
+    }
+
+    private struct MountedEditor {
+        let window: NSWindow
+        let hosting: NSHostingView<AnyView>
+        let textView: NSTextView
+        let getText: () -> String
+        let setExternalText: (String) -> Void
+    }
 
     private func findTextView(in root: NSView) -> NSTextView? {
         if let tv = root as? NSTextView { return tv }
@@ -21,8 +34,10 @@ final class MarkdownEditorTests: XCTestCase {
         initialText: String,
         documentId: String = "test-doc",
         rawSourceMode: Bool = false,
-        bus: MarkdownEditorBus = .default
-    ) -> (window: NSWindow, hosting: NSHostingView<AnyView>, textView: NSTextView, getText: () -> String, setExternalText: (String) -> Void) {
+        bus: MarkdownEditorBus = .default,
+        onLinkClick: ((String, NSEvent.ModifierFlags) -> Void)? = nil
+    ) -> MountedEditor? {
+        _ = NSApplication.shared
         var boxText = initialText
         let binding = Binding<String>(
             get: { boxText },
@@ -49,6 +64,7 @@ final class MarkdownEditorTests: XCTestCase {
                     fontSize: 14,
                     documentId: documentId,
                     isEditable: true,
+                    onLinkClick: onLinkClick,
                     placeholder: NSAttributedString(string: "输入备注…")
                 )
                 .frame(width: 460, height: 300)
@@ -62,14 +78,18 @@ final class MarkdownEditorTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.contentView = hosting
+        window.displayIfNeeded()
         hosting.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         guard let tv = findTextView(in: hosting) else {
-            fatalError("Failed to find NSTextView inside NativeTextViewWrapper")
+            XCTFail("Failed to find NSTextView inside NativeTextViewWrapper")
+            window.close()
+            return nil
         }
         window.makeFirstResponder(tv)
-        return (
+        return MountedEditor(
             window: window,
             hosting: hosting,
             textView: tv,
@@ -77,6 +97,7 @@ final class MarkdownEditorTests: XCTestCase {
             setExternalText: { next in
                 boxText = next
                 hosting.rootView = makeRootView()
+                window.displayIfNeeded()
                 hosting.layoutSubtreeIfNeeded()
             }
         )
@@ -122,8 +143,11 @@ final class MarkdownEditorTests: XCTestCase {
     }
 
     func testIMECompositionAtEdgeOfBlockTokensDoesNotCancelOrCorruptText() async {
+        guard hasWindowServer else { return }
+
         // 1. Exact upstream issue #244 repro #1: Chinese pinyin right after closing `$$`.
-        let env1 = mountEditor(initialText: "$$\nx^2\n$$", documentId: "ime-latex")
+        guard let env1 = mountEditor(initialText: "$$\nx^2\n$$", documentId: "ime-latex") else { return }
+        defer { env1.window.close() }
         let tv1 = env1.textView
         let delegateObj = tv1.delegate as AnyObject
         XCTAssertTrue(delegateObj.responds(to: #selector(NSTextViewDelegate.textDidChange(_:))), "Coordinator ObjC delegate methods must be linked (-ObjC)")
@@ -153,7 +177,8 @@ final class MarkdownEditorTests: XCTestCase {
         XCTAssertEqual(env1.getText(), "$$\nx^2\n$$你", "Committed Chinese text must sync back to SwiftUI binding")
 
         // 2. Exact upstream issue #244 repro #2: Chinese pinyin at edge of `![[photo]]` + cancel via Esc (`setMarkedText("")`).
-        let env2 = mountEditor(initialText: "![[photo]]", documentId: "ime-embed")
+        guard let env2 = mountEditor(initialText: "![[photo]]", documentId: "ime-embed") else { return }
+        defer { env2.window.close() }
         let tv2 = env2.textView
         tv2.setSelectedRange(NSRange(location: (tv2.string as NSString).length, length: 0))
 
@@ -178,7 +203,8 @@ final class MarkdownEditorTests: XCTestCase {
         XCTAssertEqual(env2.getText(), "![[photo]]好")
 
         // 3. Positive control: non-IME typing still triggers smart list continuation while IME stays safe.
-        let envList = mountEditor(initialText: "- 第一项", documentId: "ime-list")
+        guard let envList = mountEditor(initialText: "- 第一项", documentId: "ime-list") else { return }
+        defer { envList.window.close() }
         let tvList = envList.textView
         tvList.setSelectedRange(NSRange(location: (tvList.string as NSString).length, length: 0))
         tvList.insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -195,7 +221,8 @@ final class MarkdownEditorTests: XCTestCase {
         XCTAssertEqual(envList.getText(), "- 第一项\n- 第二项")
 
         // 4. Marked range survival, doCommandBy yield, and updateNSView guard during active composition.
-        let env3 = mountEditor(initialText: "# 标题 ", documentId: "ime-attrs")
+        guard let env3 = mountEditor(initialText: "# 标题 ", documentId: "ime-attrs") else { return }
+        defer { env3.window.close() }
         let tv3 = env3.textView
         tv3.setSelectedRange(NSRange(location: (tv3.string as NSString).length, length: 0))
 
@@ -233,7 +260,8 @@ final class MarkdownEditorTests: XCTestCase {
         XCTAssertEqual(env3.getText(), "# 标题 测试")
 
         // 5. Upstream issue #244 repro #3: Chinese pinyin right BEFORE opening `$$`.
-        let env4 = mountEditor(initialText: "$$\nx^2\n$$", documentId: "ime-before-latex")
+        guard let env4 = mountEditor(initialText: "$$\nx^2\n$$", documentId: "ime-before-latex") else { return }
+        defer { env4.window.close() }
         let tv4 = env4.textView
         tv4.setSelectedRange(NSRange(location: 0, length: 0))
         tv4.setMarkedText("q", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -246,7 +274,8 @@ final class MarkdownEditorTests: XCTestCase {
         XCTAssertEqual(env4.getText(), "前$$\nx^2\n$$")
 
         // 6. Empty editor placeholder must hide on first marked pinyin letter and reappear if cancelled.
-        let env5 = mountEditor(initialText: "", documentId: "ime-empty-placeholder")
+        guard let env5 = mountEditor(initialText: "", documentId: "ime-empty-placeholder") else { return }
+        defer { env5.window.close() }
         let tv5 = env5.textView
         let placeholderView = tv5.subviews.first { String(describing: type(of: $0)).contains("Placeholder") }
         XCTAssertNotNil(placeholderView)
@@ -257,7 +286,8 @@ final class MarkdownEditorTests: XCTestCase {
         XCTAssertEqual(placeholderView?.isHidden, false, "Placeholder must reappear when IME composition cancels back to empty")
 
         // 7. Chinese pinyin inside bold emphasis `**粗体**` must compose and sync cleanly.
-        let env6 = mountEditor(initialText: "**粗体**", documentId: "ime-bold")
+        guard let env6 = mountEditor(initialText: "**粗体**", documentId: "ime-bold") else { return }
+        defer { env6.window.close() }
         let tv6 = env6.textView
         tv6.setSelectedRange(NSRange(location: 4, length: 0))
         tv6.setMarkedText("zi", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -269,12 +299,20 @@ final class MarkdownEditorTests: XCTestCase {
     }
 
     func testScopedFormatBusIsolatesEditorsAndAppliesBold() {
+        guard hasWindowServer else { return }
+
         let scopeA = VitalMarkdownBusScope()
         let scopeB = VitalMarkdownBusScope()
         XCTAssertNotEqual(scopeA.bus.applyBoldRequest, scopeB.bus.applyBoldRequest)
 
-        let envA = mountEditor(initialText: "hello world", documentId: "bus-a", bus: scopeA.bus)
-        let envB = mountEditor(initialText: "keep untouched", documentId: "bus-b", bus: scopeB.bus)
+        guard let envA = mountEditor(initialText: "hello world", documentId: "bus-a", bus: scopeA.bus),
+              let envB = mountEditor(initialText: "keep untouched", documentId: "bus-b", bus: scopeB.bus) else {
+            return
+        }
+        defer {
+            envA.window.close()
+            envB.window.close()
+        }
 
         envA.textView.setSelectedRange(NSRange(location: 0, length: 5))
         envB.textView.setSelectedRange(NSRange(location: 0, length: 4))
@@ -284,5 +322,192 @@ final class MarkdownEditorTests: XCTestCase {
 
         XCTAssertEqual(envA.textView.string, "**hello** world")
         XCTAssertEqual(envB.textView.string, "keep untouched", "Scoped bus must never cross-fire into another editor")
+    }
+
+    func testIMEUnmarkTextAndSyncWritebackAndEscClear() {
+        guard hasWindowServer else { return }
+
+        // 1. P0 #1: unmarkText() commits marked ASCII ("vital") directly into SwiftUI @Binding synchronously.
+        guard let env1 = mountEditor(initialText: "hello ", documentId: "ime-unmark-ascii") else { return }
+        defer { env1.window.close() }
+        let tv1 = env1.textView
+        tv1.setSelectedRange(NSRange(location: (tv1.string as NSString).length, length: 0))
+        tv1.setMarkedText("vital", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(tv1.hasMarkedText())
+        XCTAssertEqual(tv1.string, "hello vital")
+        XCTAssertEqual(env1.getText(), "hello ", "Marked text must not flush into binding before commit")
+
+        tv1.unmarkText()
+        XCTAssertFalse(tv1.hasMarkedText())
+        XCTAssertEqual(tv1.string, "hello vital")
+        XCTAssertEqual(env1.getText(), "hello vital", "unmarkText() must synchronously commit marked ASCII into SwiftUI binding")
+
+        // 2. P0 #2: Synchronous writeback (no sleep) AND rapid A -> B -> A edit leaves binding == A.
+        guard let env2 = mountEditor(initialText: "A", documentId: "sync-aba") else { return }
+        defer { env2.window.close() }
+        let tv2 = env2.textView
+        tv2.setSelectedRange(NSRange(location: 0, length: 1))
+        tv2.insertText("B", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(tv2.string, "B")
+        XCTAssertEqual(env2.getText(), "B", "Binding writeback must happen synchronously without sleep")
+
+        tv2.setSelectedRange(NSRange(location: 0, length: 1))
+        tv2.insertText("A", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(tv2.string, "A")
+        XCTAssertEqual(env2.getText(), "A", "Rapid A -> B -> A edit must leave binding == A synchronously")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        XCTAssertEqual(env2.getText(), "A", "No stale async writeback may revert binding back to B")
+
+        // 3. P1 #6: Esc cancel (setMarkedText("")) clears pendingEditedRange so moving caret into **bold** reveals syntax immediately.
+        guard let env3 = mountEditor(initialText: "**bold** tail", documentId: "ime-esc-clear") else { return }
+        defer { env3.window.close() }
+        let tv3 = env3.textView
+        let endLoc3 = (tv3.string as NSString).length
+        tv3.setSelectedRange(NSRange(location: endLoc3, length: 0))
+        let initialMarkerFont = tv3.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertNotNil(initialMarkerFont)
+        XCTAssertLessThan(initialMarkerFont?.pointSize ?? 14, 4, "Opening ** markers should be collapsed when caret is outside")
+
+        tv3.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(tv3.hasMarkedText())
+        tv3.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(tv3.hasMarkedText())
+
+        // Without typing any non-IME char, click/move caret directly into **bold**.
+        tv3.setSelectedRange(NSRange(location: 4, length: 0))
+        let revealedMarkerFont = tv3.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertGreaterThanOrEqual(revealedMarkerFont?.pointSize ?? 0, 10, "After Esc IME cancel, moving caret into **bold** must immediately reveal syntax")
+
+        tv3.setSelectedRange(NSRange(location: endLoc3, length: 0))
+        let recollapsedMarkerFont = tv3.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertLessThan(recollapsedMarkerFont?.pointSize ?? 14, 4, "Moving caret back out of **bold** must collapse markers again")
+
+        // 4. P1 #8: ⌘↵ performKeyEquivalent returns true (swallowed) while tv.hasMarkedText() is true.
+        guard let env4 = mountEditor(initialText: "note", documentId: "ime-cmd-return") else { return }
+        defer { env4.window.close() }
+        let tv4 = env4.textView
+        env4.window.makeFirstResponder(tv4)
+        tv4.setSelectedRange(NSRange(location: (tv4.string as NSString).length, length: 0))
+        tv4.setMarkedText("ceshi", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(tv4.hasMarkedText())
+        guard let cmdReturnEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: 0,
+            windowNumber: env4.window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ) else {
+            XCTFail("Failed to synthesize ⌘↵ NSEvent")
+            return
+        }
+        XCTAssertTrue(tv4.performKeyEquivalent(with: cmdReturnEvent), "⌘↵ must be swallowed while IME marked text is active")
+        tv4.unmarkText()
+        XCTAssertFalse(tv4.hasMarkedText())
+        XCTAssertFalse(tv4.performKeyEquivalent(with: cmdReturnEvent), "⌘↵ should pass through once IME composition ends")
+    }
+
+    func testFormattingToggleOffUTF16AndCaretInsertAndLinkRouting() async {
+        // P2 #11: Verify process-wide MarkdownEngine cache purge executes cleanly (even headless).
+        MarkdownEngineCaches.clearAll()
+
+        guard hasWindowServer else { return }
+
+        let prefix = "plus.aimo.vital.test.v9.\(UUID().uuidString)."
+        let bus = MarkdownEditorBus(
+            applyHeadingRequest: Notification.Name(prefix + "heading"),
+            applyUnorderedListRequest: Notification.Name(prefix + "ul"),
+            applyInsertTextRequest: Notification.Name(prefix + "insertText")
+        )
+
+        // 1. P2 #15: applyHeadingRequest (level: 2) toggles ON and OFF cleanly with Emoji UTF-16 surrogate pair.
+        guard let envHeading = mountEditor(initialText: "🎉 标题", documentId: "fmt-heading-utf16", bus: bus) else { return }
+        defer { envHeading.window.close() }
+        let tvHeading = envHeading.textView
+        tvHeading.setSelectedRange(NSRange(location: 0, length: 0))
+
+        NotificationCenter.default.post(name: bus.applyHeadingRequest!, object: nil, userInfo: ["level": 2])
+        XCTAssertEqual(tvHeading.string, "## 🎉 标题")
+        XCTAssertEqual(envHeading.getText(), "## 🎉 标题")
+        XCTAssertEqual(tvHeading.selectedRange(), NSRange(location: 3, length: ("🎉 标题" as NSString).length))
+
+        NotificationCenter.default.post(name: bus.applyHeadingRequest!, object: nil, userInfo: ["level": 2])
+        XCTAssertEqual(tvHeading.string, "🎉 标题", "Second H2 request must toggle heading OFF cleanly with Emoji UTF-16")
+        XCTAssertEqual(envHeading.getText(), "🎉 标题")
+        XCTAssertEqual(tvHeading.selectedRange(), NSRange(location: 0, length: ("🎉 标题" as NSString).length))
+
+        // 2. P2 #15: applyUnorderedListRequest toggles ON and OFF cleanly with Emoji UTF-16 surrogate pair.
+        guard let envList = mountEditor(initialText: "🎉 条目", documentId: "fmt-ul-utf16", bus: bus) else { return }
+        defer { envList.window.close() }
+        let tvList = envList.textView
+        tvList.setSelectedRange(NSRange(location: 0, length: 0))
+
+        NotificationCenter.default.post(name: bus.applyUnorderedListRequest!, object: nil)
+        XCTAssertEqual(tvList.string, "- 🎉 条目")
+        XCTAssertEqual(envList.getText(), "- 🎉 条目")
+        XCTAssertEqual(tvList.selectedRange(), NSRange(location: 2, length: ("🎉 条目" as NSString).length))
+
+        NotificationCenter.default.post(name: bus.applyUnorderedListRequest!, object: nil)
+        XCTAssertEqual(tvList.string, "🎉 条目", "Second unordered list request must toggle OFF cleanly with Emoji UTF-16")
+        XCTAssertEqual(envList.getText(), "🎉 条目")
+        XCTAssertEqual(tvList.selectedRange(), NSRange(location: 0, length: ("🎉 条目" as NSString).length))
+
+        // 3. Caret insertion via applyInsertTextRequest inserts entity token at exact caret location.
+        guard let envInsert = mountEditor(initialText: "前缀后缀", documentId: "fmt-caret-insert", bus: bus) else { return }
+        defer { envInsert.window.close() }
+        let tvInsert = envInsert.textView
+        let citation = "[[task:123e4567-e89b-12d3-a456-426614174000]]"
+        tvInsert.setSelectedRange(NSRange(location: 2, length: 0))
+        NotificationCenter.default.post(name: bus.applyInsertTextRequest!, object: nil, userInfo: ["text": citation])
+        XCTAssertEqual(tvInsert.string, "前缀\(citation)后缀")
+        XCTAssertEqual(envInsert.getText(), "前缀\(citation)后缀")
+        XCTAssertEqual(tvInsert.selectedRange(), NSRange(location: 2 + (citation as NSString).length, length: 0))
+
+        // 4. P1 #2: MarkdownASTStyler keeps /api/v1/uploads/<uuid> and mailto: intact and routes standard [doc](/api/v1/uploads/...) click to onLinkClick.
+        let uploadPath = "/api/v1/uploads/123e4567-e89b-12d3-a456-426614174000"
+        let mailtoURL = "mailto:test@example.com"
+        let linkDoc = "[doc](\(uploadPath)) [mail](\(mailtoURL))\nend"
+        var clickedLinks: [String] = []
+        guard let envLink = mountEditor(
+            initialText: linkDoc,
+            documentId: "fmt-link-routing",
+            onLinkClick: { target, _ in
+                clickedLinks.append(target)
+            }
+        ) else { return }
+        defer { envLink.window.close() }
+        let tvLink = envLink.textView
+        tvLink.setSelectedRange(NSRange(location: (tvLink.string as NSString).length, length: 0))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        let nsLinkDoc = tvLink.string as NSString
+        let docRange = nsLinkDoc.range(of: "doc")
+        let mailRange = nsLinkDoc.range(of: "mail")
+        XCTAssertNotEqual(docRange.location, NSNotFound)
+        XCTAssertNotEqual(mailRange.location, NSNotFound)
+
+        let docLinkAttr = tvLink.textStorage?.attribute(.link, at: docRange.location + 1, effectiveRange: nil)
+        let docLinkStr = (docLinkAttr as? URL)?.absoluteString ?? (docLinkAttr as? String)
+        XCTAssertEqual(docLinkStr, uploadPath, "Relative /api/v1/uploads/<uuid> link must stay intact (not rewritten to https:///...)")
+
+        let mailLinkAttr = tvLink.textStorage?.attribute(.link, at: mailRange.location + 1, effectiveRange: nil)
+        let mailLinkStr = (mailLinkAttr as? URL)?.absoluteString ?? (mailLinkAttr as? String)
+        XCTAssertEqual(mailLinkStr, mailtoURL, "mailto: link must stay intact (not rewritten to https://mailto:...)")
+
+        if let linkValue = docLinkAttr, let delegate = tvLink.delegate {
+            let handled = delegate.textView?(tvLink, clickedOnLink: linkValue, at: docRange.location + 1)
+            XCTAssertEqual(handled, true, "Clicking [doc](/api/v1/uploads/...) must be handled by coordinator")
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertEqual(clickedLinks, [uploadPath], "Clicking [doc](/api/v1/uploads/...) must route exact path to onLinkClick")
+        } else {
+            XCTFail("Expected .link attribute and NSTextViewDelegate on [doc](/api/v1/uploads/...)")
+        }
+
+        // Verify cache purge executes cleanly even after editors have styled documents.
+        MarkdownEngineCaches.clearAll()
     }
 }

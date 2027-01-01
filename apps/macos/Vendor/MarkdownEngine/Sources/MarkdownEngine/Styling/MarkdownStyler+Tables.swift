@@ -119,6 +119,17 @@ extension MarkdownStyler {
     private static var tableMetaCache: [String: (parsed: ParsedTable?, hash: Int)] = [:]
     private static var tableMetaOrder: [String] = []
 
+    static func clearTableCaches() {
+        tableImageCache.removeAllObjects()
+        themeKeyLock.lock()
+        themeKeyCache.removeAll()
+        themeKeyLock.unlock()
+        tableMetaLock.lock()
+        tableMetaCache.removeAll()
+        tableMetaOrder.removeAll()
+        tableMetaLock.unlock()
+    }
+
     static func tableMeta(for source: String) -> (parsed: ParsedTable?, hash: Int) {
         tableMetaLock.lock()
         if let cached = tableMetaCache[source] {
@@ -804,5 +815,14 @@ extension MarkdownStyler {
         hasher.combine(source)
         hasher.combine(occurrenceIndex)
         return hasher.finalize()
+    }
+}
+
+/// Public cache-management entry points for host apps (e.g. account switch, logout, or memory pressure).
+public enum MarkdownEngineCaches {
+    /// Clears all process-wide rendered-table, table-metadata, theme-key, and embedded-image caches.
+    public static func clearAll() {
+        MarkdownStyler.clearTableCaches()
+        EmbeddedImageCache.shared.clear()
     }
 }

@@ -274,6 +274,14 @@ extension NativeTextView {
         if widthChanged {
             if defersTableWidthChangeUpdate {
                 pendingTableWidthChangeUpdate = true
+                if configuration.heightBehavior == .fitsContent {
+                    recalcOverscroll(
+                        for: scrollView,
+                        targetWidth: newSize.width,
+                        debugTag: "setFrameSize"
+                    )
+                    scrollView.invalidateIntrinsicContentSize()
+                }
             } else if let clampedScrollView = scrollView as? ClampedScrollView,
                clampedScrollView.requiresSynchronousTableWidthUpdate {
                 // A physical AppKit resize may remain inside its nested event
@@ -455,17 +463,36 @@ extension NativeTextView {
     private func propagateCaretRevealToEnclosingScroller(range: NSRange) {
         guard let innerScrollView = enclosingScrollView,
               let tlm = textLayoutManager,
-              let start = tlm.textContentManager?.location(
-                  tlm.documentRange.location, offsetBy: range.location
-              ) else { return }
-        // Compute the caret rect in window coordinates so we can convert it
-        // into whichever enclosing scroller we find.
+              let tcm = tlm.textContentManager else { return }
+        let docLen = (string as NSString).length
+        let clampedLoc = min(max(range.location, 0), docLen)
+        let safeOffset = docLen > 0 ? min(clampedLoc, docLen - 1) : 0
+        guard let start = tcm.location(
+            tlm.documentRange.location, offsetBy: safeOffset
+        ) else { return }
+        // Compute the caret rect in text-container coordinates.
         var caretRect: CGRect?
-        tlm.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
+        tlm.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout, .ensuresExtraLineFragment]) { fragment in
             caretRect = fragment.layoutFragmentFrame
             return false
         }
-        guard let rect = caretRect else { return }
+        // Prefer the exact caret line segment so trailing newlines (extra line fragment)
+        // and tall embedded blocks reveal the actual caret line.
+        for segOffset in [clampedLoc, safeOffset] {
+            guard let segLoc = tcm.location(tlm.documentRange.location, offsetBy: segOffset) else { continue }
+            var found = false
+            tlm.enumerateTextSegments(in: NSTextRange(location: segLoc), type: .standard, options: []) { _, segFrame, _, _ in
+                if segFrame.height > 0 {
+                    caretRect = segFrame
+                    found = true
+                }
+                return false
+            }
+            if found { break }
+        }
+        guard var rect = caretRect else { return }
+        let origin = textContainerOrigin
+        rect = rect.offsetBy(dx: origin.x, dy: origin.y)
         // To window space, so we can convert into any ancestor we find.
         let rectInWindow = convert(rect, to: nil)
         // Walk up past the inner scroll view looking for a parent NSScrollView.

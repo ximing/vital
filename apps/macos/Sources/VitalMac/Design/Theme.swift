@@ -52,6 +52,9 @@ enum Theme {
     static let nsMuted = dynamicNS(light: 0x4F5A52, dark: 0xABB5AC)
     static let nsTertiary = dynamicNS(light: 0x7A877D, dark: 0x768279)
     static let nsAccent = dynamicNS(light: 0x186E47, dark: 0x5FD3A1)
+    static let nsAccentSoft70 = dynamicNS(light: 0x186E47, dark: 0x5FD3A1, alphaLight: 0.70, alphaDark: 0.70)
+    static let nsAccentSoft32 = dynamicNS(light: 0x186E47, dark: 0x5FD3A1, alphaLight: 0.32, alphaDark: 0.32)
+    static let nsAccentSoft22 = dynamicNS(light: 0x186E47, dark: 0x5FD3A1, alphaLight: 0.22, alphaDark: 0.22)
     static let nsSelected = dynamicNS(light: 0xEAF4EE, dark: 0x1C3529)
 
     static let canvas = dynamic(light: 0xF3F5F2, dark: 0x0F1210)

@@ -920,17 +920,22 @@ enum MarkdownASTStyler {
         children: [InlineNode], font: NSFont, ctx: Ctx, into attrs: inout [StyledRange]
     ) {
         attrs.append((range, [.spellingState: 0]))
-        var urlString = ctx.ns.substring(with: urlRange)
-        if !urlString.contains("://") { urlString = "https://\(urlString)" }
+        var urlString = ctx.ns.substring(with: urlRange).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Preserve relative paths (e.g. /api/v1/uploads/<uuid>) and any explicit scheme
+        // (mailto:, tel:, vital://, https://, file://); only prepend https:// for bare hostnames.
+        if !urlString.isEmpty, !urlString.hasPrefix("/"), !urlString.contains(":") {
+            urlString = "https://\(urlString)"
+        }
         let isActive = ctx.isActive(range)
-        if let url = URL(string: urlString) {
+        if !urlString.isEmpty {
+            let linkValue: Any = URL(string: urlString) ?? urlString
             if isActive {
                 attrs.append((textRange, [
                     .foregroundColor: ctx.theme.link.withAlphaComponent(ctx.config.link.activeLinkAlpha),
                 ]))
             } else {
                 attrs.append((textRange, [
-                    .link: url,
+                    .link: linkValue,
                     .underlineStyle: NSUnderlineStyle.single.rawValue,
                     .foregroundColor: ctx.theme.link,
                 ]))

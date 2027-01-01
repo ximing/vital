@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import MarkdownEngine
 import ServiceManagement
 import SwiftUI
 
@@ -754,6 +755,7 @@ final class VitalStore: ObservableObject {
         calendarService.resetSyncDigest()
         RemoteImageCache.shared.clear()
         MarkdownDocumentView.clearCache()
+        MarkdownEngineCaches.clearAll()
         onClearStickyAlerts?()
 
         showCommandPalette = false
@@ -1017,6 +1019,7 @@ final class VitalStore: ObservableObject {
         if quickSearchResults != emptyQuick { quickSearchResults = emptyQuick }
         RemoteImageCache.shared.clear()
         MarkdownDocumentView.clearCache()
+        MarkdownEngineCaches.clearAll()
         URLCache.shared.removeAllCachedResponses()
         if let insp = todayInspectorTaskId, taskDrafts[insp] == nil {
             todayInspectorTaskId = nil
@@ -3515,12 +3518,77 @@ final class VitalStore: ObservableObject {
         "video/mp4", "video/webm", "video/quicktime",
     ]
 
+    static let supportedEditorAttachmentMimes: Set<String> = [
+        "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif",
+        "application/pdf", "text/plain", "text/markdown",
+        "video/mp4", "video/webm", "video/quicktime", "video/x-matroska",
+        "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/flac",
+    ]
+
     func resolveUploadURL(attachmentId: String) async -> URL? {
         guard let api else { return nil }
         if let resp = try? await api.getUploadUrl(id: attachmentId) {
             return VitalProtocol.externalSafeURL(resp.url)
         }
         return nil
+    }
+
+    /// Uploads a dropped or pasted image/file to Vital S3 and binds it to the owning entity.
+    /// Returns the server-relative `/api/v1/uploads/<id>` path + filename + isImage flag, or nil on failure.
+    func uploadEditorAttachment(
+        data: Data,
+        mime: String,
+        filename: String,
+        ownerType: String,
+        ownerId: String
+    ) async -> (url: String, name: String, isImage: Bool)? {
+        guard let api else {
+            showToast("请先登录后再上传附件", isError: true)
+            return nil
+        }
+        let maxBytes = 25 * 1024 * 1024
+        guard !data.isEmpty else {
+            showToast("附件内容为空", isError: true)
+            return nil
+        }
+        guard data.count <= maxBytes else {
+            showToast("附件超过 25MB 大小限制", isError: true)
+            return nil
+        }
+        let normalizedMime = mime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanName = filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "attachment" : filename
+        guard Self.supportedEditorAttachmentMimes.contains(normalizedMime) else {
+            showToast("不支持上传该文件类型（\(cleanName)）", isError: true)
+            return nil
+        }
+
+        let gen = sessionGeneration
+        var uploadedId: String? = nil
+        do {
+            let uploaded = try await api.uploadFile(data: data, mime: normalizedMime, filename: cleanName)
+            uploadedId = uploaded.id
+            guard !Task.isCancelled, sessionGeneration == gen else {
+                await discardOrphanUploads([uploaded.id], using: api)
+                return nil
+            }
+            try await api.bindUpload(id: uploaded.id, ownerType: ownerType, ownerId: ownerId)
+            uploadedId = nil
+            guard !Task.isCancelled, sessionGeneration == gen else { return nil }
+            markLocalMutation()
+            return (
+                url: "/api/v1/uploads/\(uploaded.id)",
+                name: cleanName,
+                isImage: normalizedMime.hasPrefix("image/")
+            )
+        } catch {
+            if let orphanId = uploadedId {
+                await discardOrphanUploads([orphanId], using: api)
+            }
+            if sessionGeneration == gen, (error as? VitalError) != .cancelled, !(error is CancellationError) {
+                showToast("附件上传失败：\(error.localizedDescription)", isError: true)
+            }
+            return nil
+        }
     }
 
     static func normalizedWebURL(_ raw: String?) -> String? {
@@ -3939,8 +4007,21 @@ final class VitalStore: ObservableObject {
                 }
                 if selectedInboxId == item.id {
                     selectedInboxDetail = updated
-                    if let md = body["markdown"] as? String {
-                        selectedInboxMarkdown = md
+                    if body["markdown"] != nil {
+                        // Reload server-normalized markdown so ProseMirror normalization
+                        // (e.g. checklist/table/media rewrites) is reflected instead of masked.
+                        inboxDetailGeneration += 1
+                        let dGen = inboxDetailGeneration
+                        let serverMd = try? await api.getInboxMarkdown(id: item.id)
+                        if sessionGeneration == gen, inboxDetailGeneration == dGen, selectedInboxId == item.id {
+                            if let serverMd {
+                                selectedInboxMarkdown = !serverMd.markdown.isEmpty
+                                    ? serverMd.markdown
+                                    : (updated.extractedText ?? "")
+                            } else if let md = body["markdown"] as? String {
+                                selectedInboxMarkdown = md
+                            }
+                        }
                     }
                 }
             } else {
@@ -3956,7 +4037,9 @@ final class VitalStore: ObservableObject {
                     }
                 }
             }
-            showToast("已更新收集条目")
+            if sessionGeneration == gen {
+                showToast("已更新收集条目")
+            }
             return true
         } catch {
             if sessionGeneration == gen {

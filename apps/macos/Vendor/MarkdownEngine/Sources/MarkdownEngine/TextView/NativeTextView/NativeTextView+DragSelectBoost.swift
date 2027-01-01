@@ -65,8 +65,9 @@ extension NativeTextView {
             let linkIdx = onCaret ? caret : caret - 1
             if let linkAttr, let dlg = delegate as? NativeTextViewCoordinator,
                !dlg.textView(self, clickedOnLink: linkAttr, at: linkIdx) {
-                // Web link: the delegate declines; open the URL as AppKit would.
-                if let url = (linkAttr as? URL) ?? (linkAttr as? String).flatMap(URL.init(string:)),
+                // Web link: only fall back to AppKit/NSWorkspace when no host onLinkClick is supplied.
+                if dlg.onLinkClick == nil,
+                   let url = (linkAttr as? URL) ?? (linkAttr as? String).flatMap(URL.init(string:)),
                    url.scheme != nil {
                     NSWorkspace.shared.open(url)
                 }

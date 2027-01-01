@@ -121,14 +121,26 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var fontSize: CGFloat
     var configuration: MarkdownEditorConfiguration = .default {
         didSet {
-            subscribeToBusNotifications(replacing: oldValue.services.bus)
-            subscribeToAppearanceNotification()
+            if oldValue.services.bus != configuration.services.bus {
+                subscribeToBusNotifications(replacing: oldValue.services.bus)
+            }
+            if oldValue.services.syntaxHighlighter.appearanceDidChangeNotification
+                != configuration.services.syntaxHighlighter.appearanceDidChangeNotification {
+                subscribeToAppearanceNotification()
+            }
             // Precompiled registry for the per-keystroke parse path — deriving
             // it from the configuration on every keystroke would rebuild the
             // delimiter arrays + fingerprint string each time.
-            cachedExtensionRegistry = configuration.extensionRegistry
+            let newRegistry = configuration.extensionRegistry
+            if cachedExtensionRegistry.fingerprint != newRegistry.fingerprint {
+                cachedExtensionRegistry = newRegistry
+            }
         }
     }
+    /// Updates deferred while an IME composition was active so marked text isn't disrupted.
+    var needsDeferredServiceRestyle: Bool = false
+    var needsDeferredImageLayout: Bool = false
+    var needsDeferredRawModeRebuild: Bool = false
     /// Memoized `configuration.extensionRegistry` (see didSet).
     var cachedExtensionRegistry: ExtensionRegistry = .empty
     /// Last `EmbeddedImageProvider.fingerprint()` value we've reflected in
@@ -401,6 +413,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         self.onCaretRectChange = nil
         self.onInlineSelectionChange = onInlineSelectionChange
         self.lastSyncedText = text.wrappedValue
+        self.lastComputedStorage = text.wrappedValue
         super.init()
         // Init + didSet share this helper so the observer tracks whichever service is current.
         subscribeToAppearanceNotification()
@@ -499,6 +512,11 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
                 self?.handleImageNotification(notification)
             })
         }
+        if let name = bus.applyInsertTextRequest {
+            busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                self?.handleInsertTextNotification(notification)
+            })
+        }
         if let name = bus.findScrollToRange {
             busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 self?.handleFindScrollToRange(notification)
@@ -580,10 +598,52 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     //   - +Autocorrect     — spell/grammar/quote toggles
     //   - +WritingTools    — macOS 15+ Writing Tools session
 
+    /// Replays service/mode updates that were deferred while IME marked text was active.
+    func flushDeferredIMEUpdatesIfNeeded(in textView: NSTextView) {
+        guard !textView.hasMarkedText() else { return }
+        if needsDeferredRawModeRebuild {
+            needsDeferredRawModeRebuild = false
+            needsDeferredServiceRestyle = false
+            needsDeferredImageLayout = false
+            rebuildTextStorageAndStyle(textView, from: lastComputedStorage, invalidateLayout: true)
+            didInitialFormatting = true
+            if let nativeTextView = textView as? NativeTextView,
+               let scrollView = textView.enclosingScrollView {
+                nativeTextView.recalcOverscroll(for: scrollView, debugTag: "deferredIME")
+                (scrollView as? ClampedScrollView)?.clampToInsets()
+                if configuration.heightBehavior == .fitsContent {
+                    scrollView.invalidateIntrinsicContentSize()
+                }
+            }
+        } else if needsDeferredServiceRestyle {
+            let needsImageLayout = needsDeferredImageLayout
+            needsDeferredServiceRestyle = false
+            needsDeferredImageLayout = false
+            guard !configuration.rawSourceMode else { return }
+            if needsImageLayout, let tlm = textView.textLayoutManager {
+                tlm.invalidateLayout(for: tlm.documentRange)
+            }
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            if fullRange.length > 0 {
+                restyleParagraphs([fullRange], in: textView)
+            }
+            if let nativeTextView = textView as? NativeTextView,
+               let scrollView = textView.enclosingScrollView {
+                nativeTextView.recalcOverscroll(for: scrollView, debugTag: "deferredIME")
+                (scrollView as? ClampedScrollView)?.clampToInsets()
+                if configuration.heightBehavior == .fitsContent {
+                    scrollView.invalidateIntrinsicContentSize()
+                }
+            }
+        }
+    }
+
     deinit {
         NotificationCenter.default.removeObserver(self)
         busObservers.forEach(NotificationCenter.default.removeObserver(_:))
         viewportObservers.forEach(NotificationCenter.default.removeObserver(_:))
+        wtUndoObserverTokens.forEach(NotificationCenter.default.removeObserver(_:))
+        deferredNodeSwitchTimer?.invalidate()
     }
 }
 

@@ -52,63 +52,76 @@ struct TodayView: View {
     var body: some View {
         let buckets = computeTodayBuckets()
         let orderedIds = (buckets.overdue + buckets.regular + buckets.done).map(\.id)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                headerSection(openCount: buckets.openCount)
-                VitalTaskQuickAddBar(
-                    store: store,
-                    placeholder: "快速添加一条今日待办（回车提交）…",
-                    showAIToggle: true,
-                    defaultDueToday: true,
-                    targetListId: nil,
-                    compact: false
-                )
-                if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
-                    nowRecommendationCard(dash.now)
-                }
+        GeometryReader { geo in
+            let availableWidth = geo.size.width
+            let isStacked = availableWidth < 680
+            let compactHeader = availableWidth < 860
+            let sidebarWidth: CGFloat? = isStacked ? nil : (availableWidth < 820 ? 236 : 296)
+            let mainLayout = isStacked
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
 
-                // Main 2-column desktop overview
-                HStack(alignment: .top, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
-                        if !queuedOfflineTasks.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Theme.warning)
-                                ForEach(queuedOfflineTasks.prefix(4)) { op in
-                                    Text("• \(op.payload["title"] ?? op.displaySummary)")
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(Theme.ink)
-                                        .lineLimit(1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    headerSection(openCount: buckets.openCount, compact: compactHeader)
+                    VitalTaskQuickAddBar(
+                        store: store,
+                        placeholder: "快速添加一条今日待办（回车提交）…",
+                        showAIToggle: true,
+                        defaultDueToday: true,
+                        targetListId: nil,
+                        compact: false
+                    )
+                    if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
+                        nowRecommendationCard(dash.now)
+                    }
+
+                    // Main responsive desktop overview (preserves subview identity across breakpoints via AnyLayout)
+                    mainLayout {
+                        VStack(alignment: .leading, spacing: 16) {
+                            let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
+                            if !queuedOfflineTasks.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(Theme.warning)
+                                    ForEach(queuedOfflineTasks.prefix(4)) { op in
+                                        Text("• \(op.payload["title"] ?? op.displaySummary)")
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(Theme.ink)
+                                            .lineLimit(1)
+                                    }
                                 }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
                             }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
+                            if !buckets.overdue.isEmpty {
+                                taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
+                            }
+                            taskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular)
+                            if !buckets.done.isEmpty {
+                                taskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done)
+                            }
                         }
-                        if !buckets.overdue.isEmpty {
-                            taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
-                        }
-                        taskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular)
-                        if !buckets.done.isEmpty {
-                            taskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                    VStack(alignment: .leading, spacing: 16) {
-                        habitsStripCard
-                        TodayEnergyCard(store: store)
-                        todayCalendarCard
+                        VStack(alignment: .leading, spacing: 16) {
+                            habitsStripCard
+                            TodayEnergyCard(store: store)
+                            todayCalendarCard
+                        }
+                        .frame(width: sidebarWidth, alignment: .topLeading)
+                        .frame(maxWidth: isStacked ? .infinity : nil, alignment: .topLeading)
                     }
-                    .frame(width: 296, alignment: .topLeading)
+
+                    threadsGridSection
                 }
-
-                threadsGridSection
+                .padding(isStacked ? 18 : 24)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(24)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .background(Theme.canvas)
         .taskInspectorDrawer(store: store, section: .today)
@@ -126,61 +139,76 @@ struct TodayView: View {
         }
     }
 
-    private func headerSection(openCount: Int) -> some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("今天")
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(Theme.ink)
-                Text(VitalDate.fullHeader(Date(), timeZone: store.userTimeZone))
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.muted)
-            }
-
-            Spacer()
-
-            if let pulse = store.todayDashboard?.pulse {
-                HStack(spacing: 10) {
-                    pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openCount)") {
-                        store.activeSection = .todos
-                        Task { await store.loadTasks(listId: SmartListId.today.rawValue, reset: true) }
-                    }
-                    pulseChip(icon: "tray", label: "未读收集", value: "\(pulse.inboxPending)") {
-                        store.activeSection = .inbox
-                        store.inboxFilter = .unread
-                        Task { await store.loadInbox(reset: true) }
-                    }
-                    pulseChip(icon: "flame", label: "连续复盘", value: "\(pulse.reportStreak) 天") {
-                        store.activeSection = .reports
-                        Task {
-                            if let rid = pulse.todayReportId {
-                                await store.openReport(id: rid)
-                            } else {
-                                await store.refreshReports()
-                            }
-                        }
-                    }
-                    if let upcoming = pulse.upcomingDay, let name = upcoming.name ?? upcoming.title {
-                        let days = upcoming.daysUntil ?? 0
-                        pulseChip(icon: "calendar.badge.clock", label: name, value: days == 0 ? "今天" : "\(days) 天后", action: nil)
-                    }
-                }
-            }
-
-            Button {
-                Task { await store.refreshToday() }
-            } label: {
-                if store.loadingToday {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .medium))
+    private func headerSection(openCount: Int, compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("今天")
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(Theme.ink)
+                    Text(VitalDate.fullHeader(Date(), timeZone: store.userTimeZone))
+                        .font(.system(size: 13))
                         .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                Spacer(minLength: 8)
+
+                if !compact, let pulse = store.todayDashboard?.pulse {
+                    HStack(spacing: 10) {
+                        pulseChips(pulse: pulse, openCount: openCount)
+                    }
+                }
+
+                Button {
+                    Task { await store.refreshToday() }
+                } label: {
+                    if store.loadingToday {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("刷新今日总览 (⌘R)")
+                .padding(.leading, 4)
+            }
+
+            if compact, let pulse = store.todayDashboard?.pulse {
+                VitalFlowLayout(spacing: 8, lineSpacing: 8) {
+                    pulseChips(pulse: pulse, openCount: openCount)
                 }
             }
-            .buttonStyle(.plain)
-            .help("刷新今日总览 (⌘R)")
-            .padding(.leading, 6)
+        }
+    }
+
+    @ViewBuilder
+    private func pulseChips(pulse: TodayPulse, openCount: Int) -> some View {
+        pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openCount)") {
+            store.activeSection = .todos
+            Task { await store.loadTasks(listId: SmartListId.today.rawValue, reset: true) }
+        }
+        pulseChip(icon: "tray", label: "未读收集", value: "\(pulse.inboxPending)") {
+            store.activeSection = .inbox
+            store.inboxFilter = .unread
+            Task { await store.loadInbox(reset: true) }
+        }
+        pulseChip(icon: "flame", label: "连续复盘", value: "\(pulse.reportStreak) 天") {
+            store.activeSection = .reports
+            Task {
+                if let rid = pulse.todayReportId {
+                    await store.openReport(id: rid)
+                } else {
+                    await store.refreshReports()
+                }
+            }
+        }
+        if let upcoming = pulse.upcomingDay, let name = upcoming.name ?? upcoming.title {
+            let days = upcoming.daysUntil ?? 0
+            pulseChip(icon: "calendar.badge.clock", label: name, value: days == 0 ? "今天" : "\(days) 天后", action: nil)
         }
     }
 
@@ -199,6 +227,7 @@ struct TodayView: View {
                 .foregroundStyle(Theme.ink)
                 .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))

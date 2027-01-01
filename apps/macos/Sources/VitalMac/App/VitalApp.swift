@@ -5,6 +5,8 @@ import SwiftUI
 
 extension Notification.Name {
     static let vitalFocusLocalSearch = Notification.Name("plus.aimo.vital.mac.focusLocalSearch")
+    static let vitalMarkdownShortcut = Notification.Name("plus.aimo.vital.markdownShortcut")
+    static let vitalFocusEditorFind = Notification.Name("plus.aimo.vital.focusEditorFind")
 }
 
 /// System-wide global hotkey registrar using Carbon HIToolbox (`⌃⌥⌘V` for Quick Create).
@@ -284,13 +286,47 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if VitalProtocol.extractOidcCode(from: url) != nil {
-                presentMainWindow(section: .today)
-                store.handleIncomingOidcURL(url)
-                return
+        if let oidcURL = urls.first(where: { VitalProtocol.extractOidcCode(from: $0) != nil }) {
+            presentMainWindow(section: .today)
+            store.handleIncomingOidcURL(oidcURL)
+            return
+        }
+        for url in urls where url.scheme?.lowercased() == VitalProtocol.urlScheme {
+            let routePath = Self.routePath(fromVitalURL: url)
+            if store.isAuthenticated {
+                store.openFromNotificationURL(routePath)
+                if mainWindow == nil || !store.windowVisible {
+                    presentMainWindow(section: store.activeSection)
+                }
+            } else {
+                presentMainWindow(section: store.activeSection)
+            }
+            return
+        }
+    }
+
+    private static func routePath(fromVitalURL url: URL) -> String {
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let host = components?.encodedHost ?? url.host ?? ""
+        let rawPath = components?.percentEncodedPath ?? url.path
+        var path = ""
+        if !host.isEmpty {
+            path += "/\(host)"
+        }
+        if !rawPath.isEmpty {
+            if rawPath.hasPrefix("/") {
+                path += rawPath
+            } else {
+                path += "/\(rawPath)"
             }
         }
+        if path.isEmpty {
+            path = "/"
+        }
+        if let query = components?.percentEncodedQuery ?? url.query, !query.isEmpty {
+            path += "?\(query)"
+        }
+        return path
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -613,6 +649,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Commit any active IME composition or pending field/editor edits synchronously before inspecting dirty state.
+        sender.makeFirstResponder(nil)
         if sender === mainWindow
             && store.online
             && store.hasUnsavedWork
@@ -706,6 +744,15 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if store.isAuthenticated { store.showCommandPalette = true }
     }
     @objc private func menuLocalSearch() {
+        if let mainWindow,
+           NSApp.keyWindow === mainWindow,
+           mainWindow.attachedSheet == nil,
+           store.isAuthenticated,
+           let tv = mainWindow.firstResponder as? NSTextView,
+           !tv.isFieldEditor {
+            NotificationCenter.default.post(name: .vitalFocusEditorFind, object: nil)
+            return
+        }
         presentMainWindow(section: store.activeSection)
         guard store.isAuthenticated else { return }
         if store.activeSection == .todos || store.activeSection == .inbox {
@@ -717,15 +764,31 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func menuUndo() {
         // When a text editor/field has focus, keep undo scoped to text rather than accidentally undoing task completion/deletion.
         if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
-            if tv.undoManager?.canUndo == true {
-                tv.undoManager?.undo()
-            }
+            // Never trigger undo mid-IME composition.
+            if tv.hasMarkedText() { return }
+            // Route through the responder chain so `NativeTextView.undo(_:)` validates the undo baseline first.
+            NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
             return
         }
         // Only undo task actions when the main window is frontmost without an active sheet (never from Settings window).
         guard let mainWindow, NSApp.keyWindow === mainWindow, mainWindow.attachedSheet == nil else { return }
         Task { _ = await store.undoLastAction() }
     }
+    private func postMarkdownShortcut(_ action: String) {
+        guard let tv = NSApp.keyWindow?.firstResponder as? NSTextView,
+              !tv.isFieldEditor,
+              !tv.hasMarkedText() else { return }
+        NotificationCenter.default.post(
+            name: .vitalMarkdownShortcut,
+            object: nil,
+            userInfo: ["action": action]
+        )
+    }
+    @objc private func menuFormatBold() { postMarkdownShortcut("bold") }
+    @objc private func menuFormatItalic() { postMarkdownShortcut("italic") }
+    @objc private func menuFormatInlineCode() { postMarkdownShortcut("inlineCode") }
+    @objc private func menuFormatStrikethrough() { postMarkdownShortcut("strikethrough") }
+    @objc private func menuFormatLink() { postMarkdownShortcut("link") }
     @objc private func menuRefresh() {
         guard store.isAuthenticated else { return }
         Task { await store.refreshActiveSection() }
@@ -797,6 +860,16 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             m.addItem(withTitle: "命令面板与搜索", action: #selector(menuPalette), keyEquivalent: "k")
             let globalSearch = m.addItem(withTitle: "全局搜索", action: #selector(menuPalette), keyEquivalent: "f")
             globalSearch.keyEquivalentModifierMask = [.command, .shift]
+        }
+
+        addSubmenu("格式") { m in
+            m.addItem(withTitle: "加粗", action: #selector(menuFormatBold), keyEquivalent: "b")
+            m.addItem(withTitle: "斜体", action: #selector(menuFormatItalic), keyEquivalent: "i")
+            m.addItem(withTitle: "行内代码", action: #selector(menuFormatInlineCode), keyEquivalent: "e")
+            let strike = m.addItem(withTitle: "删除线", action: #selector(menuFormatStrikethrough), keyEquivalent: "x")
+            strike.keyEquivalentModifierMask = [.command, .shift]
+            let link = m.addItem(withTitle: "插入链接…", action: #selector(menuFormatLink), keyEquivalent: "k")
+            link.keyEquivalentModifierMask = [.command, .shift]
         }
 
         addSubmenu("显示") { m in

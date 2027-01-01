@@ -964,6 +964,9 @@ struct TaskDetailEditor: View {
                         fallbackLabel: "已归档清单",
                         maxWidth: 108
                     )
+                    .disabled(isHabitInstance)
+                    .opacity(isHabitInstance ? 0.55 : 1.0)
+                    .help(isHabitInstance ? "习惯实例所属清单由习惯模板决定" : "移动任务所属清单")
                     .onChange(of: listId) { _, _ in onFieldEdited() }
                 }
 
@@ -1100,6 +1103,7 @@ struct TaskDetailEditor: View {
             .background {
                 // Keep ⌘↵ always bound cleanly even when toolbar save pill is hidden
                 Button("") {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     Task { await saveChanges(enforceVersion: true, silent: false) }
                 }
                 .keyboardShortcut(.return, modifiers: .command)
@@ -1118,6 +1122,7 @@ struct TaskDetailEditor: View {
                         .foregroundStyle(Theme.danger)
                     Spacer()
                     Button("拉取最新") {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
                         Task {
                             autoSaveTask?.cancel()
                             saving = true
@@ -1346,6 +1351,7 @@ struct TaskDetailEditor: View {
                             Spacer()
                             HStack(spacing: 2) {
                                 Button {
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
                                     notesRawSourceOverride = false
                                 } label: {
                                     Text("实时")
@@ -1357,8 +1363,10 @@ struct TaskDetailEditor: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .help("切换模式会清空当前文档撤销记录")
 
                                 Button {
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
                                     notesRawSourceOverride = true
                                 } label: {
                                     Text("源码")
@@ -1370,6 +1378,7 @@ struct TaskDetailEditor: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .help("切换模式会清空当前文档撤销记录")
                             }
                             .padding(2)
                             .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -1382,7 +1391,8 @@ struct TaskDetailEditor: View {
                         VitalMarkdownEditor(
                             text: $notes,
                             documentId: "task:\(task.id)",
-                            store: store,
+                            defaultLiveMarkdown: store.liveMarkdownEditorEnabled,
+                            isOnline: store.online,
                             fontSize: 14,
                             placeholder: "补充背景、步骤或参考链接…",
                             isEditable: true,
@@ -1395,21 +1405,72 @@ struct TaskDetailEditor: View {
                                 set: { notesRawSourceOverride = $0 }
                             ),
                             onOpenEntity: { kind, id in
-                                if kind == "task" {
-                                    if let onSelectTask {
-                                        onSelectTask(id)
-                                    } else {
-                                        store.openFromNotificationURL("/todos?task=\(id)")
-                                    }
-                                } else if kind == "inbox" {
-                                    store.openFromNotificationURL("/inbox/\(id)")
-                                }
+                                openLinkedEntity(kind: kind, id: id)
+                            },
+                            onOpenVitalURL: { routePath in
+                                store.openFromNotificationURL(routePath)
                             },
                             resolveUploadURL: { attId in
                                 await store.resolveUploadURL(attachmentId: attId)
+                            },
+                            onUploadAttachment: { data, mime, name in
+                                await store.uploadEditorAttachment(
+                                    data: data,
+                                    mime: mime,
+                                    filename: name,
+                                    ownerType: "task",
+                                    ownerId: task.id
+                                )
                             }
                         )
                         .onChange(of: notes) { _, _ in onFieldEdited() }
+
+                        let linkedEntities = VitalWikiLinkResolver.extractEntities(from: notes)
+                        if !linkedEntities.isEmpty {
+                            let embeds = store.localReportEmbeds()
+                            VitalFlowLayout(spacing: 6, lineSpacing: 6) {
+                                ForEach(linkedEntities, id: \.key) { ref in
+                                    let resolvedTitle: String = {
+                                        if ref.kind == "task", let t = embeds.tasks[ref.id] { return t.title }
+                                        if ref.kind == "inbox", let i = embeds.inbox[ref.id] { return i.title }
+                                        return "\(ref.kind == "task" ? "任务" : "收集") #\(ref.id.prefix(8))"
+                                    }()
+                                    let icon: String = {
+                                        if ref.kind == "task" {
+                                            return embeds.tasks[ref.id]?.status == .done ? "checkmark.circle.fill" : "circle"
+                                        }
+                                        return "doc.text"
+                                    }()
+                                    Button {
+                                        NSApp.keyWindow?.makeFirstResponder(nil)
+                                        openLinkedEntity(kind: ref.kind, id: ref.id)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: icon)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(Theme.accent)
+                                            Text(resolvedTitle)
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundStyle(Theme.ink)
+                                                .lineLimit(1)
+                                            Image(systemName: "arrow.up.right")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(Theme.tertiary)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Theme.selected, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(ref.kind == "task" ? "打开关联任务" : "打开关联收集条目")
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
                     }
 
                     // Subtasks checklist (top-level non-habit tasks only; server rejects 3rd-level nested subtasks with HTTP 400)
@@ -1865,6 +1926,7 @@ struct TaskDetailEditor: View {
 
             HStack(spacing: 8) {
                 Button {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     Task { await settleProposal(action, feedback: "accepted") }
                 } label: {
                     HStack(spacing: 5) {
@@ -1935,6 +1997,7 @@ struct TaskDetailEditor: View {
 
                 HStack(spacing: 8) {
                     Button {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
                         Task { await settleProposal(draftAction, feedback: "accepted") }
                     } label: {
                         HStack(spacing: 5) {
@@ -2131,6 +2194,7 @@ struct TaskDetailEditor: View {
 
     private func triggerDraftProposal() async {
         guard !aiActionBusy, !isDisappeared else { return }
+        NSApp.keyWindow?.makeFirstResponder(nil)
         aiActionBusy = true
         defer { if !isDisappeared { aiActionBusy = false } }
         draftPollTimedOut = false
@@ -2162,6 +2226,7 @@ struct TaskDetailEditor: View {
         aiActionBusy = true
         defer { if !isDisappeared { aiActionBusy = false } }
         if feedback == "accepted" {
+            NSApp.keyWindow?.makeFirstResponder(nil)
             autoSaveTask?.cancel()
             if dirty {
                 await saveChanges(enforceVersion: true, silent: true)
@@ -2608,8 +2673,21 @@ struct TaskDetailEditor: View {
         }
     }
 
+    private func openLinkedEntity(kind: String, id: String) {
+        if kind == "task" {
+            if let onSelectTask {
+                onSelectTask(id)
+            } else {
+                store.openFromNotificationURL("/todos?task=\(id)")
+            }
+        } else if kind == "inbox" {
+            store.openFromNotificationURL("/inbox/\(id)")
+        }
+    }
+
     private func toggleCompletionFromEditor() async {
         guard !isDisappeared else { return }
+        NSApp.keyWindow?.makeFirstResponder(nil)
         autoSaveTask?.cancel()
         if dirty {
             await saveChanges(enforceVersion: true, silent: true)
@@ -2627,6 +2705,9 @@ struct TaskDetailEditor: View {
     }
 
     private func saveChanges(enforceVersion: Bool, silent: Bool) async {
+        if !silent {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
         if saving {
             if pendingSaveAfterInFlight {
                 pendingSaveEnforceVersion = pendingSaveEnforceVersion && enforceVersion

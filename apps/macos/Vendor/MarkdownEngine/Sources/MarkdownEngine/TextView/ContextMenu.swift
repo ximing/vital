@@ -164,8 +164,8 @@ extension NativeTextViewWrapper.Coordinator {
             retaining: token.contentRange,
             at: (leftReplacement as NSString).length
         ) else { return }
-        let newSelectionLocation = token.range.location + leftReplacement.count
-        tv.setSelectedRange(NSRange(location: newSelectionLocation, length: content.count))
+        let newSelectionLocation = token.range.location + (leftReplacement as NSString).length
+        tv.setSelectedRange(NSRange(location: newSelectionLocation, length: (content as NSString).length))
     }
 
     func isSelectionHeading(level: Int, in nsText: NSString, range: NSRange) -> Bool {
@@ -194,29 +194,44 @@ extension NativeTextViewWrapper.Coordinator {
         let range = tv.selectedRange()
         let lineRange = nsText.lineRange(for: range)
         let originalLine = nsText.substring(with: lineRange)
-        let rawLine = originalLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        var content = rawLine
-        while content.hasPrefix("#") { content.removeFirst() }
-        content = content.trimmingCharacters(in: .whitespaces)
-        let prefix = String(repeating: "#", count: level) + " "
         // lineRange(for:) includes the trailing line terminator; preserve it so
         // applying a heading to a non-final line doesn't swallow the newline and
         // merge the line with the next one (mirrors applyList's suffix handling).
-        let suffix = originalLine.hasSuffix("\n") ? "\n" : ""
-        let newLine = prefix + content + suffix
+        let suffix = originalLine.hasSuffix("\r\n") ? "\r\n" : (originalLine.hasSuffix("\n") ? "\n" : "")
+        let lineBody = suffix.isEmpty ? originalLine : String(originalLine.dropLast(suffix.count))
+        let trimmedLeading = String(lineBody.drop(while: { $0 == " " || $0 == "\t" }))
+        let prefix = String(repeating: "#", count: level) + " "
+        let alreadyHasPrefix = trimmedLeading.hasPrefix(prefix)
+        let content: String
+        let appliedPrefix: String
+        if alreadyHasPrefix {
+            // Toggle OFF back to plain paragraph.
+            content = String(trimmedLeading.dropFirst(prefix.count))
+            appliedPrefix = ""
+        } else {
+            var stripped = trimmedLeading
+            while stripped.hasPrefix("#") { stripped.removeFirst() }
+            content = String(stripped.drop(while: { $0 == " " || $0 == "\t" }))
+            appliedPrefix = prefix
+        }
+        let newLine = appliedPrefix + content + suffix
         // `content` is a verbatim slice of the line — locate it so its styling,
         // and any wiki link inside it, survives the rewrite.
-        let contentRange = (originalLine as NSString).range(of: content)
-        let retained = contentRange.location == NSNotFound
-            ? NSRange(location: lineRange.location, length: 0)
-            : NSRange(location: lineRange.location + contentRange.location, length: contentRange.length)
+        let nsOriginal = originalLine as NSString
+        let contentNSLen = (content as NSString).length
+        let suffixNSLen = (suffix as NSString).length
+        let contentLocInOriginal = nsOriginal.length - suffixNSLen - contentNSLen
+        let retained = (contentNSLen > 0 && contentLocInOriginal >= 0)
+            ? NSRange(location: lineRange.location + contentLocInOriginal, length: contentNSLen)
+            : NSRange(location: lineRange.location, length: 0)
+        let appliedPrefixLen = (appliedPrefix as NSString).length
         guard replacePreservingAttributes(
             in: lineRange,
             with: newLine,
             retaining: retained,
-            at: (prefix as NSString).length
+            at: appliedPrefixLen
         ) else { return }
-        let newSel = NSRange(location: lineRange.location + prefix.count, length: content.count)
+        let newSel = NSRange(location: lineRange.location + appliedPrefixLen, length: contentNSLen)
         tv.setSelectedRange(newSel)
     }
 
@@ -230,27 +245,37 @@ extension NativeTextViewWrapper.Coordinator {
         let selRange = tv.selectedRange()
         let startLine = nsText.lineRange(for: selRange)
         let originalLine = nsText.substring(with: startLine)
-        let lineText = originalLine.trimmingCharacters(in: .newlines)
-        var content = lineText
-        if content.hasPrefix(prefix) {
-            content = String(content.dropFirst(prefix.count))
+        let suffix = originalLine.hasSuffix("\r\n") ? "\r\n" : (originalLine.hasSuffix("\n") ? "\n" : "")
+        let lineText = suffix.isEmpty ? originalLine : String(originalLine.dropLast(suffix.count))
+        let alreadyHasPrefix = lineText.hasPrefix(prefix)
+        let content: String
+        let appliedPrefix: String
+        if alreadyHasPrefix {
+            // Toggle OFF back to plain text.
+            content = String(lineText.dropFirst(prefix.count))
+            appliedPrefix = ""
+        } else {
+            content = lineText
+            appliedPrefix = prefix
         }
-        let newLine = prefix + content
-        let suffix = originalLine.hasSuffix("\n") ? "\n" : ""
-        let replacement = newLine + suffix
+        let replacement = appliedPrefix + content + suffix
         // See applyHeading: `content` survives verbatim, so its attributes must
         // travel with it or a wiki link on this line loses its UUID.
-        let contentRange = (originalLine as NSString).range(of: content)
-        let retained = contentRange.location == NSNotFound
-            ? NSRange(location: startLine.location, length: 0)
-            : NSRange(location: startLine.location + contentRange.location, length: contentRange.length)
+        let nsOriginal = originalLine as NSString
+        let contentNSLen = (content as NSString).length
+        let suffixNSLen = (suffix as NSString).length
+        let contentLocInOriginal = nsOriginal.length - suffixNSLen - contentNSLen
+        let retained = (contentNSLen > 0 && contentLocInOriginal >= 0)
+            ? NSRange(location: startLine.location + contentLocInOriginal, length: contentNSLen)
+            : NSRange(location: startLine.location, length: 0)
+        let appliedPrefixLen = (appliedPrefix as NSString).length
         guard replacePreservingAttributes(
             in: startLine,
             with: replacement,
             retaining: retained,
-            at: (prefix as NSString).length
+            at: appliedPrefixLen
         ) else { return }
-        let newSel = NSRange(location: startLine.location + prefix.count, length: content.count)
+        let newSel = NSRange(location: startLine.location + appliedPrefixLen, length: contentNSLen)
         tv.setSelectedRange(newSel)
     }
 
@@ -419,7 +444,7 @@ extension NativeTextViewWrapper.Coordinator {
                 retaining: range,
                 at: 1 // past the opening "["
             ) else { return }
-            tv.setSelectedRange(NSRange(location: range.location + newText.count, length: 0))
+            tv.setSelectedRange(NSRange(location: range.location + (newText as NSString).length, length: 0))
         } else {
             let insertion = "[](\(url))"
             if tv.shouldChangeText(in: range, replacementString: insertion) {
@@ -440,7 +465,7 @@ extension NativeTextViewWrapper.Coordinator {
         if tv.shouldChangeText(in: range, replacementString: insertion) {
             tv.replaceCharacters(in: range, with: insertion)
             tv.didChangeText()
-            let cursorLoc = range.location + prefix.count + 4
+            let cursorLoc = range.location + (prefix as NSString).length + 4
             tv.setSelectedRange(NSRange(location: cursorLoc, length: 0))
         }
     }
@@ -455,7 +480,7 @@ extension NativeTextViewWrapper.Coordinator {
         if tv.shouldChangeText(in: range, replacementString: insertion) {
             tv.replaceCharacters(in: range, with: insertion)
             tv.didChangeText()
-            let cursorLoc = range.location + insertion.count
+            let cursorLoc = range.location + (insertion as NSString).length
             tv.setSelectedRange(NSRange(location: cursorLoc, length: 0))
         }
     }
@@ -468,7 +493,7 @@ extension NativeTextViewWrapper.Coordinator {
         if tv.shouldChangeText(in: range, replacementString: insertion) {
             tv.replaceCharacters(in: range, with: insertion)
             tv.didChangeText()
-            tv.setSelectedRange(NSRange(location: range.location + insertion.count, length: 0))
+            tv.setSelectedRange(NSRange(location: range.location + (insertion as NSString).length, length: 0))
         }
     }
 
@@ -480,13 +505,14 @@ extension NativeTextViewWrapper.Coordinator {
         let nsText = tv.string as NSString
         let original = nsText.substring(with: range)
         let newText = marker + original + marker
+        let markerLen = (marker as NSString).length
         guard replacePreservingAttributes(
             in: range,
             with: newText,
             retaining: range,
-            at: (marker as NSString).length
+            at: markerLen
         ) else { return }
-        tv.setSelectedRange(NSRange(location: range.location + marker.count + cursorOffset, length: 0))
+        tv.setSelectedRange(NSRange(location: range.location + markerLen + cursorOffset, length: 0))
     }
 
     private func insertEmptyMarkers(_ marker: String) {
@@ -496,7 +522,7 @@ extension NativeTextViewWrapper.Coordinator {
         if tv.shouldChangeText(in: range, replacementString: insertion) {
             tv.replaceCharacters(in: range, with: insertion)
             tv.didChangeText()
-            tv.setSelectedRange(NSRange(location: range.location + marker.count, length: 0))
+            tv.setSelectedRange(NSRange(location: range.location + (marker as NSString).length, length: 0))
         }
     }
 
@@ -515,15 +541,18 @@ extension NativeTextViewWrapper.Coordinator {
         let newText = leading + marker + core + marker + trailing
         // Only the markers are new; `core` is the user's text and keeps its
         // attributes, including a wiki link's UUID if the selection spans one.
-        let coreOldRange = NSRange(location: range.location + (leading as NSString).length,
-                                   length: (core as NSString).length)
+        let leadingLen = (leading as NSString).length
+        let markerLen = (marker as NSString).length
+        let coreLen = (core as NSString).length
+        let coreOldRange = NSRange(location: range.location + leadingLen,
+                                   length: coreLen)
         guard replacePreservingAttributes(
             in: range,
             with: newText,
             retaining: coreOldRange,
-            at: (leading as NSString).length + (marker as NSString).length
+            at: leadingLen + markerLen
         ) else { return }
-        let newRange = NSRange(location: range.location + leadingWS + marker.count, length: core.count)
+        let newRange = NSRange(location: range.location + leadingLen + markerLen, length: coreLen)
         tv.setSelectedRange(newRange)
     }
 }

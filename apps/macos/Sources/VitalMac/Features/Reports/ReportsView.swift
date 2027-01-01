@@ -151,6 +151,7 @@ struct ReportsView: View {
                         let active = store.selectedReport?.id == item.id
                         let hasDraft = store.reportDrafts[item.id] != nil
                         Button {
+                            NSApp.keyWindow?.makeFirstResponder(nil)
                             Task { await store.openReport(id: item.id) }
                         } label: {
                             HStack {
@@ -338,6 +339,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     @State private var isHydrating: Bool = true
     @State private var editVersion: Int = 0
     @State private var autoSaveTask: Task<Void, Never>?
+    @State private var pendingCitationInsert: String? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -412,6 +414,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 }
 
                 Button(previewMode ? "编辑" : "预览") {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     previewMode.toggle()
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
@@ -456,10 +459,10 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     }
                 }
                 .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(store.isInspectorOpen(in: .reports) ? nil : KeyboardShortcut(.return, modifiers: .command))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .help("立即保存 (⌘↩)")
+                .help(store.isInspectorOpen(in: .reports) ? "立即保存" : "立即保存 (⌘↩)")
                 .disabled(saving || editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 14)
@@ -481,6 +484,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     Button("加载服务端版") {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
                         Task {
                             autoSaveTask?.cancel()
                             saving = true
@@ -531,7 +535,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     VitalMarkdownEditor(
                         text: $editBody,
                         documentId: "report:\(report.id)",
-                        store: store,
+                        defaultLiveMarkdown: store.liveMarkdownEditorEnabled,
+                        isOnline: store.online,
                         fontSize: 14,
                         placeholder: "写下本期的完成情况、反思与下阶段计划…（停输自动保存，或从右侧插入任务/收集引用）",
                         isEditable: true,
@@ -539,6 +544,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         minHeight: 260,
                         showToolbar: true,
                         showSourceToggle: true,
+                        pendingInsertText: $pendingCitationInsert,
                         onOpenEntity: { kind, id in
                             if kind == "task" {
                                 NSApp.keyWindow?.makeFirstResponder(nil)
@@ -547,8 +553,18 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                                 store.openFromNotificationURL("/inbox/\(id)")
                             }
                         },
+                        onOpenVitalURL: { store.openFromNotificationURL($0) },
                         resolveUploadURL: { attId in
                             await store.resolveUploadURL(attachmentId: attId)
+                        },
+                        onUploadAttachment: { data, mime, name in
+                            await store.uploadEditorAttachment(
+                                data: data,
+                                mime: mime,
+                                filename: name,
+                                ownerType: "report",
+                                ownerId: report.id
+                            )
                         }
                     )
                     .id(report.id)
@@ -618,6 +634,11 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             store.showToast("正文中已包含该引用")
             return
         }
+        if !previewMode {
+            pendingCitationInsert = token + "\n"
+            store.showToast("已插入引用到复盘正文")
+            return
+        }
         if editBody.isEmpty {
             editBody = token + "\n"
         } else if editBody.hasSuffix("\n") {
@@ -650,15 +671,17 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func runFillSummary() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
         Task {
             autoSaveTask?.cancel()
             let sentVersion = editVersion
+            let hasDirtyEdits = dirty || editTitle != report.title || editBody != report.bodyMd
             saving = true
             defer { saving = false }
             let (updated, didFill) = await store.fillCurrentReport(
                 report,
-                dirtyTitle: dirty ? editTitle : nil,
-                dirtyBody: dirty ? editBody : nil,
+                dirtyTitle: hasDirtyEdits ? editTitle : nil,
+                dirtyBody: hasDirtyEdits ? editBody : nil,
                 baseRevision: baseRevision
             )
             if didFill, let updated {
@@ -677,15 +700,17 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func runAIGenerate() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
         Task {
             autoSaveTask?.cancel()
             let sentVersion = editVersion
+            let hasDirtyEdits = dirty || editTitle != report.title || editBody != report.bodyMd
             saving = true
             defer { saving = false }
             if let updated = await store.generateCurrentReportAI(
                 report,
-                dirtyTitle: dirty ? editTitle : nil,
-                dirtyBody: dirty ? editBody : nil,
+                dirtyTitle: hasDirtyEdits ? editTitle : nil,
+                dirtyBody: hasDirtyEdits ? editBody : nil,
                 baseRevision: baseRevision
             ) {
                 baseRevision = updated.revision
@@ -704,7 +729,9 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         guard !isHydrating else { return }
         editVersion += 1
         if editTitle == report.title && editBody == report.bodyMd {
+            autoSaveTask?.cancel()
             dirty = false
+            recoveredDraft = false
             store.clearReportDraft(reportId: report.id)
             return
         }
@@ -724,6 +751,9 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func save(silent: Bool) async {
+        if !silent {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
         if saving {
             pendingSaveAfterInFlight = true
             pendingSaveSilent = pendingSaveSilent && silent
@@ -732,6 +762,11 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
             if !silent { store.showToast("复盘标题不能为空", isError: true) }
+            return
+        }
+        let hasChanges = dirty || recoveredDraft || cleanTitle != report.title || editBody != report.bodyMd
+        if !hasChanges {
+            if !silent { store.showToast("已是最新，无需保存") }
             return
         }
         autoSaveTask?.cancel()

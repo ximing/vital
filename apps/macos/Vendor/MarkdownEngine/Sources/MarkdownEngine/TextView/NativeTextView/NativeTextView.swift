@@ -216,6 +216,11 @@ final class NativeTextView: NSTextView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        linkTextAttributes = [
+            .foregroundColor: configuration.theme.link,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand
+        ]
         // Forward appearance changes to the embedder's highlighter via its registered notification.
         if let name = configuration.services.syntaxHighlighter.appearanceDidChangeNotification {
             NotificationCenter.default.post(name: name, object: self)
@@ -237,7 +242,18 @@ final class NativeTextView: NSTextView {
         // pre-edit parse may have cached stale text at the current generation.
         coord.parseGeneration &+= 1
         coord.backtickCensusNeedsRescan = true
-        guard !coord.configuration.rawSourceMode else { return }
+        if !hasMarkedText() {
+            coord.pendingEditedRange = nil
+            coord.pendingTextMutation = nil
+            coord.pendingEditCount = 0
+            coord.pendingPreEditActiveTokenIndices = nil
+        }
+        if coord.configuration.rawSourceMode {
+            if !hasMarkedText() && hadMarkedBefore {
+                coord.flushDeferredIMEUpdatesIfNeeded(in: self)
+            }
+            return
+        }
         if hasMarkedText() {
             let marked = markedRange()
             guard marked.location != NSNotFound, marked.length > 0 else { return }
@@ -254,6 +270,7 @@ final class NativeTextView: NSTextView {
                 let paragraph = nsText.paragraphRange(for: NSRange(location: loc, length: 0))
                 coord.restyleParagraphs([paragraph], in: self)
             }
+            coord.flushDeferredIMEUpdatesIfNeeded(in: self)
         }
     }
 
@@ -264,6 +281,14 @@ final class NativeTextView: NSTextView {
         coord.parseGeneration &+= 1
         coord.backtickCensusNeedsRescan = true
         refreshPlaceholderVisibility()
+        if !hasMarkedText() {
+            coord.pendingEditedRange = nil
+            coord.pendingTextMutation = nil
+            coord.pendingEditCount = 0
+            coord.pendingPreEditActiveTokenIndices = nil
+            didChangeText()
+            coord.flushDeferredIMEUpdatesIfNeeded(in: self)
+        }
     }
 
     deinit { caretIndicatorObservation?.invalidate() }

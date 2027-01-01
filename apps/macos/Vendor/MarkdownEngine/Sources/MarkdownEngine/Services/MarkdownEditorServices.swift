@@ -215,7 +215,7 @@ public struct NoOpLatexRenderer: LatexRenderer {
 /// The engine observes the request notifications it is configured with and
 /// posts the response notifications when supplied. Embedders that don't
 /// need cross-view formatting commands simply leave every name `nil`.
-public struct MarkdownEditorBus: Sendable {
+public struct MarkdownEditorBus: Sendable, Equatable {
     /// Posted by the host UI to request the engine apply bold styling.
     public var applyBoldRequest: Notification.Name?
     /// Posted by the host UI to request the engine apply italic styling.
@@ -245,6 +245,9 @@ public struct MarkdownEditorBus: Sendable {
     /// Posted by the host UI to insert an image embed.
     /// Expected `userInfo["url"] as? String`.
     public var applyImageRequest: Notification.Name?
+    /// Posted by the host UI to insert arbitrary text at the current selection/caret.
+    /// Expected `userInfo["text"] as? String`.
+    public var applyInsertTextRequest: Notification.Name?
     /// Posted by the engine after every selection change with `userInfo["isBold"] as? Bool`.
     public var selectionBoldDidChange: Notification.Name?
     /// Posted by the engine after every selection change with `userInfo["isItalic"] as? Bool`.
@@ -293,6 +296,7 @@ public struct MarkdownEditorBus: Sendable {
         applyCodeBlockRequest: Notification.Name? = nil,
         applyHorizontalRuleRequest: Notification.Name? = nil,
         applyImageRequest: Notification.Name? = nil,
+        applyInsertTextRequest: Notification.Name? = nil,
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
         selectionHighlightDidChange: Notification.Name? = nil,
@@ -316,6 +320,7 @@ public struct MarkdownEditorBus: Sendable {
         self.applyCodeBlockRequest = applyCodeBlockRequest
         self.applyHorizontalRuleRequest = applyHorizontalRuleRequest
         self.applyImageRequest = applyImageRequest
+        self.applyInsertTextRequest = applyInsertTextRequest
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
         self.selectionHighlightDidChange = selectionHighlightDidChange
