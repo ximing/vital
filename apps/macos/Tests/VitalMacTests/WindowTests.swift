@@ -207,7 +207,9 @@ final class WindowTests: XCTestCase {
         guard hasWindowServer && !isHeadlessCI else { return }
 
         _ = NSApplication.shared
-        try render(RootView(store: authStore), size: CGSize(width: 920, height: 620), dark: false, to: outDir?.appendingPathComponent("auth-light.png"))
+        try render(RootView(store: authStore), size: CGSize(width: 1160, height: 740), dark: false, to: outDir?.appendingPathComponent("auth-light.png"))
+        try render(RootView(store: authStore), size: CGSize(width: 1160, height: 740), dark: true, to: outDir?.appendingPathComponent("auth-dark.png"))
+        try render(RootView(store: authStore), size: CGSize(width: 940, height: 620), dark: true, to: outDir?.appendingPathComponent("auth-dark-940.png"))
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: false, to: outDir?.appendingPathComponent("today-light.png"))
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("today-dark.png"))
         try render(RootView(store: todayDrawerStore), size: CGSize(width: 1200, height: 780), dark: false, to: outDir?.appendingPathComponent("today-drawer-light.png"))

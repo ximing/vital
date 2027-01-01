@@ -57,6 +57,7 @@ struct VitalSegmentedControl<T: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
             }
         }
         .animation(.easeInOut(duration: 0.14), value: userTapCount)

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct AuthView: View {
     @ObservedObject var store: VitalStore
+    @Environment(\.colorScheme) private var colorScheme
 
     enum LoginTab: String, CaseIterable, Identifiable {
         case oidc = "统一登录"
@@ -22,6 +23,30 @@ struct AuthView: View {
 
     private static let sharedCIContext = CIContext()
 
+    private static let heroDarkImage: NSImage? = loadBundledArtwork(named: "auth-hero-dark")
+    private static let heroLightImage: NSImage? = loadBundledArtwork(named: "auth-hero-light")
+
+    private static func loadBundledArtwork(named name: String) -> NSImage? {
+        for ext in ["jpg", "png"] {
+            if let path = Bundle.main.path(forResource: name, ofType: ext),
+               let img = NSImage(contentsOfFile: path) {
+                return img
+            }
+        }
+        // Development / offscreen preview fallback when running directly via SwiftPM/swiftc outside `.app`
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Auth
+            .deletingLastPathComponent() // Features
+            .deletingLastPathComponent() // VitalMac
+            .deletingLastPathComponent() // Sources
+            .deletingLastPathComponent() // apps/macos
+            .appendingPathComponent("Resources/\(name).jpg")
+        if let img = NSImage(contentsOf: sourceURL) {
+            return img
+        }
+        return nil
+    }
+
     @State private var qrTicket: QrLoginTicket?
     @State private var qrImage: NSImage?
     @State private var qrStatusText: String = "正在生成二维码…"
@@ -32,57 +57,73 @@ struct AuthView: View {
         store.oidcAvailable ? LoginTab.allCases : [.password, .qr]
     }
 
+    private var displayServerHost: String {
+        let trimmed = store.serverOriginInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let host = URL(string: trimmed)?.host, !host.isEmpty {
+            return host
+        }
+        return trimmed.isEmpty ? "vital.aimo.plus" : trimmed
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            // Left brand panel
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack(spacing: 12) {
-                        VitalBrandMark(size: 38, cornerRadius: 10)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Vital")
-                                .font(.system(size: 22, weight: .bold))
-                                .foregroundStyle(Theme.ink)
-                            Text("macOS 原生版")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.accent)
-                        }
-                    }
-
-                    Text("把待办、日程、收集与复盘\n装进轻巧常驻的原生工作台。")
-                        .font(.system(size: 18, weight: .semibold))
+            // Left brand & editorial showcase
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 11) {
+                    VitalBrandMark(size: 34, cornerRadius: 9)
+                    Text("Vital")
+                        .font(.system(size: 21, weight: .bold))
                         .foregroundStyle(Theme.ink)
-                        .lineSpacing(5)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        featureRow("bolt.fill", "纯 SwiftUI + AppKit，零 WebView 低占用后台常驻")
-                        featureRow("calendar", "原生 EventKit 读取系统日历，跨午夜镜像保护")
-                        featureRow("bell.badge", "WebSocket 实时同步，系统通知与置顶强提醒")
-                        featureRow("lock.shield", "凭据仅存系统钥匙串，多账号本地草稿严格隔离")
-                    }
-                    .padding(.top, 6)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+
+                Spacer(minLength: 18)
+
+                VStack(alignment: .leading, spacing: 20) {
+                    heroArtwork
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("把每一天的事，安排得从容有序。")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .lineSpacing(4)
+                        Text("待办、日程、灵感与复盘，安放在同一处安静的空间。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.muted)
+                            .lineSpacing(3)
+                    }
+
+                    VStack(alignment: .leading, spacing: 11) {
+                        highlightRow("checkmark.circle.fill", "今天与待办", "聚焦当下要做的事，轻点即刻推进")
+                        highlightRow("calendar", "日程与习惯", "一眼看清时间节奏，留住每日坚持")
+                        highlightRow("sparkles", "收集与复盘", "随手记下灵感文章，沉淀每周成长")
+                    }
+                    .padding(.top, 2)
+                }
+
+                Spacer(minLength: 18)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    VitalDivider(style: .subtle)
-
                     Button {
-                        showServerConfig.toggle()
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showServerConfig.toggle()
+                        }
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "server.rack")
-                            Text("服务端：\(store.serverOriginInput)")
+                            Image(systemName: "globe")
+                                .font(.system(size: 11.5))
+                            Text(displayServerHost)
                                 .lineLimit(1)
                             Image(systemName: showServerConfig ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .medium))
                         }
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
+                        .foregroundStyle(Theme.tertiary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .vitalHover(cornerRadius: 7)
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
 
                     if showServerConfig {
                         VitalTextField(placeholder: "https://vital.aimo.plus", text: $store.serverOriginInput, fontSize: 12.5, monospaced: true) {
@@ -106,65 +147,78 @@ struct AuthView: View {
                 }
             }
             .padding(.horizontal, 36)
-            .padding(.vertical, 28)
-            .frame(width: 360)
+            .padding(.top, 42)
+            .padding(.bottom, 24)
+            .frame(width: 420)
             .frame(maxHeight: .infinity, alignment: .leading)
             .background(Theme.railSurface)
 
             VitalDivider(style: .pane, axis: .vertical)
 
-            // Right sign-in form
-            VStack(alignment: .leading, spacing: 20) {
-                Spacer()
+            // Right sign-in panel (balanced max width, zero stretched buttons)
+            VStack(alignment: .center, spacing: 0) {
+                Spacer(minLength: 24)
 
-                VitalSegmentedControl(
-                    options: availableTabs.map { VitalSegmentedOption(value: $0, label: $0.rawValue) },
-                    selection: $tab
-                )
-                .onChange(of: tab) { _, next in
-                    store.authError = nil
-                    if next == .qr {
-                        startQrFlow()
-                    } else {
-                        stopQrFlow()
+                VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("欢迎回来")
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundStyle(Theme.ink)
+                        Text("登录你的 Vital 账号，在各端同步日程与记录。")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Theme.muted)
+                    }
+
+                    VitalSegmentedControl(
+                        options: availableTabs.map { VitalSegmentedOption(value: $0, label: $0.rawValue) },
+                        selection: $tab
+                    )
+                    .onChange(of: tab) { _, next in
+                        store.authError = nil
+                        if next == .qr {
+                            startQrFlow()
+                        } else {
+                            stopQrFlow()
+                        }
+                    }
+                    .onChange(of: store.oidcAvailable) { _, available in
+                        if !available && tab == .oidc {
+                            tab = .password
+                        }
+                    }
+                    .onAppear {
+                        if !store.oidcAvailable && tab == .oidc {
+                            tab = .password
+                        }
+                    }
+
+                    switch tab {
+                    case .oidc:
+                        oidcSection
+                    case .password:
+                        passwordSection
+                    case .qr:
+                        qrSection
+                    }
+
+                    if let err = store.authError, !err.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(Theme.danger)
+                            Text(err)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.dangerSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
-                .onChange(of: store.oidcAvailable) { _, available in
-                    if !available && tab == .oidc {
-                        tab = .password
-                    }
-                }
-                .onAppear {
-                    if !store.oidcAvailable && tab == .oidc {
-                        tab = .password
-                    }
-                }
+                .frame(maxWidth: 380, alignment: .leading)
 
-                switch tab {
-                case .oidc:
-                    oidcSection
-                case .password:
-                    passwordSection
-                case .qr:
-                    qrSection
-                }
-
-                if let err = store.authError, !err.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundStyle(Theme.danger)
-                        Text(err)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.danger)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.dangerSoft, in: RoundedRectangle(cornerRadius: 8))
-                }
-
-                Spacer()
+                Spacer(minLength: 24)
             }
-            .padding(40)
+            .padding(.horizontal, 44)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.surface)
         }
@@ -176,7 +230,47 @@ struct AuthView: View {
         }
     }
 
-    private func featureRow(_ icon: String, _ text: String) -> some View {
+    @ViewBuilder
+    private var heroArtwork: some View {
+        let artwork = (colorScheme == .dark) ? Self.heroDarkImage : Self.heroLightImage
+        Group {
+            if let artwork {
+                Image(nsImage: artwork)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 224)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
+                    )
+            } else {
+                // Pure SwiftUI fallback if bundled artwork is unavailable
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Theme.surfaceSubtle)
+                    Circle()
+                        .fill(Theme.warning.opacity(0.28))
+                        .frame(width: 64, height: 64)
+                        .offset(x: 42, y: -32)
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 52))
+                        .foregroundStyle(Theme.accent.opacity(0.65))
+                        .offset(x: -24, y: 12)
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(Theme.ink.opacity(0.85))
+                        .offset(x: 56, y: -14)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 200)
+            }
+        }
+    }
+
+    private func highlightRow(_ icon: String, _ title: String, _ subtitle: String) -> some View {
         HStack(alignment: .center, spacing: 11) {
             ZStack {
                 Circle()
@@ -186,22 +280,27 @@ struct AuthView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Theme.accent)
             }
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Text("·")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.tertiary)
+                Text(subtitle)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
         }
     }
 
     private var oidcSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("统一账号登录")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(Theme.ink)
-            Text("通过系统安全认证窗口完成 Aimo 统一账号登录（PKCE + vital:// 回调）。")
+            Text("前往 Aimo 账号页面完成授权，登录成功后会自动回到 Vital。")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted)
-                .lineSpacing(3)
+                .lineSpacing(4)
 
             Button {
                 Task { await store.signInWithOIDC() }
@@ -212,21 +311,27 @@ struct AuthView: View {
                     } else {
                         Image(systemName: "person.badge.key.fill")
                     }
-                    Text("使用统一账号登录")
+                    Text("使用 Aimo 账号登录")
                 }
                 .frame(maxWidth: .infinity)
+                .frame(height: 22)
             }
             .buttonStyle(VitalPrimaryButtonStyle())
+            .focusEffectDisabled()
             .disabled(store.authLoading)
 
             Button {
-                showManualCode.toggle()
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showManualCode.toggle()
+                }
             } label: {
                 Text(showManualCode ? "收起手动登录码" : "浏览器未自动返回？输入 8 位登录码")
                     .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(.vertical, 3)
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
 
             if showManualCode {
                 let trimmedManualCode = manualCode.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -251,10 +356,6 @@ struct AuthView: View {
 
     private var passwordSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("邮箱密码登录")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(Theme.ink)
-
             VStack(alignment: .leading, spacing: 6) {
                 Text("邮箱")
                     .font(.system(size: 12.5, weight: .medium))
@@ -282,41 +383,41 @@ struct AuthView: View {
                     Text("登录")
                 }
                 .frame(maxWidth: .infinity)
+                .frame(height: 22)
             }
             .buttonStyle(VitalPrimaryButtonStyle())
+            .focusEffectDisabled()
             .disabled(store.authLoading || email.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
         }
     }
 
     private var qrSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("手机扫码登录")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(Theme.ink)
-            Text("打开已登录 Vital 的手机客户端（鸿蒙或安卓），扫描下方二维码确认登录。")
+            Text("打开手机端 Vital 扫一扫，即可快速登录当前电脑。")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted)
+                .lineSpacing(3)
 
-            HStack(spacing: 20) {
+            HStack(spacing: 18) {
                 ZStack {
                     if let qrImg = qrImage {
                         Image(nsImage: qrImg)
                             .interpolation(.none)
                             .resizable()
                             .scaledToFit()
-                            .frame(width: 152, height: 152)
+                            .frame(width: 148, height: 148)
                     } else {
                         ProgressView()
                     }
                 }
-                .frame(width: 176, height: 176)
+                .frame(width: 170, height: 170)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Color.white)
                         .shadow(color: Theme.cardShadow, radius: 6, x: 0, y: 2)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
                 )
 

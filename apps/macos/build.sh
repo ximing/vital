@@ -99,6 +99,9 @@ fi
 if [[ -f "$tray_png" ]]; then
   cp "$tray_png" "$app/Contents/Resources/tray.png"
 fi
+if [[ -d "Resources" ]]; then
+  cp -R Resources/. "$app/Contents/Resources/"
+fi
 if [[ -f "$icon_icns" ]]; then
   cp "$icon_icns" "$app/Contents/Resources/AppIcon.icns"
 elif [[ -f "$icon_png" ]]; then
