@@ -1015,6 +1015,100 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(finalCounts.discard, 3)
         XCTAssertEqual(finalCounts.refresh, 0)
     }
+
+    func testTodayInspectorHotCacheSubtasksAndExternalPatch() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-today-drawer-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let now = Date()
+        let todayISO = VitalDate.formatISOUTC(now)
+        let futureISO = VitalDate.formatISOUTC(now.addingTimeInterval(3 * 86_400))
+        let t1 = "2027-01-01T08:05:00Z"
+        let t2 = "2027-01-01T08:10:00Z"
+
+        let parent = makeTestTask(id: "today-p1", title: "今天侧边浮层任务", dueAt: todayISO, updatedAt: todayISO)
+        let sub = makeTestTask(id: "today-c1", parentId: parent.id, title: "浮层子任务", dueAt: nil, updatedAt: todayISO)
+        var afterPin = parent
+        afterPin.pinned = true
+        afterPin.updatedAt = t1
+        var afterReschedule = afterPin
+        afterReschedule.dueAt = futureISO
+        afterReschedule.updatedAt = t2
+
+        let pinData = try JSONEncoder().encode(afterPin)
+        let rescheduleData = try JSONEncoder().encode(afterReschedule)
+        let listData = try JSONEncoder().encode(TaskCollection(items: [afterPin, sub], nextCursor: nil))
+        let countsData = try JSONEncoder().encode(TaskCounts(counts: [:]))
+        let calData = try JSONEncoder().encode(CalendarResponse(instances: []))
+
+        let lock = NSLock()
+        var patchStep = 0
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "PATCH" && path == "/api/v1/tasks/\(parent.id)" {
+                lock.lock()
+                patchStep += 1
+                let step = patchStep
+                lock.unlock()
+                return (200, step == 1 ? pinData : rescheduleData)
+            }
+            if request.httpMethod == "GET" && path == "/api/v1/tasks" {
+                return (200, listData)
+            }
+            if request.httpMethod == "DELETE" && path == "/api/v1/tasks/\(parent.id)" {
+                return (204, Data())
+            }
+            if path == "/api/v1/tasks/counts" { return (200, countsData) }
+            if path == "/api/v1/tasks/calendar" { return (200, calData) }
+            return (404, Data())
+        }
+
+        store.activeSection = .today
+        store.tasks = [] // Todos list intentionally empty (cold launch on Today)
+        store.todayDashboard = TodayDashboard(
+            outcomes: [],
+            tasks: [parent],
+            nextCursor: nil,
+            taskTotal: 1,
+            doneTodayCount: 0,
+            pulse: TodayPulse(inboxPending: 0, reportStreak: 1, todayReportId: nil, upcomingDay: nil),
+            now: TodayNow(continuousMinutes: 0, quiet: true, recommendations: [], reason: ""),
+            generatedAt: todayISO
+        )
+
+        // 1. Hot-cache open in Today never leaves `.today` and populates activeEditedTaskId
+        store.openTodayInspector(task: parent)
+        XCTAssertEqual(store.activeSection, .today)
+        XCTAssertEqual(store.activeEditedTaskId, parent.id)
+        XCTAssertEqual(store.inspectedTodayTask?.id, parent.id)
+
+        // 2. External quick-action from Today row publishes externalTaskPatches for the open Today drawer
+        let pinned = await store.updateTask(parent, fields: ["pinned": true], silentToast: true, draftMode: .mergeExternalPatch)
+        XCTAssertEqual(pinned?.pinned, true)
+        XCTAssertEqual(store.externalTaskPatches[parent.id]?.changedFields, Set(["pinned"]))
+        XCTAssertEqual(store.inspectedTodayTask?.pinned, true)
+
+        // 3. Subtask loading works even when Todos `store.tasks` is empty
+        await store.loadSubtasksForParent(afterPin, force: true, intoTodayInspector: true)
+        XCTAssertEqual(store.todayInspectorTasks[sub.id]?.parentId, parent.id)
+
+        // 4. Rescheduling past today removes from Today dashboard list yet keeps drawer hot and live
+        let moved = await store.updateTask(afterPin, fields: ["dueAt": futureISO], silentToast: true, draftMode: .preserveEditorManaged, keepSelectedInPlace: false)
+        XCTAssertEqual(moved?.dueAt, futureISO)
+        XCTAssertFalse(store.todayDashboard?.tasks.contains(where: { $0.id == parent.id }) ?? true)
+        XCTAssertEqual(store.inspectedTodayTask?.dueAt, futureISO)
+
+        // 5. Deleting parent purges parent + subtask from hot cache and closes drawer
+        await store.deleteTask(afterReschedule)
+        XCTAssertNil(store.todayInspectorTaskId)
+        XCTAssertNil(store.todayInspectorTasks[parent.id])
+        XCTAssertNil(store.todayInspectorTasks[sub.id])
+    }
 }
 
 private final class MockVitalStoreAPIProtocol: URLProtocol {

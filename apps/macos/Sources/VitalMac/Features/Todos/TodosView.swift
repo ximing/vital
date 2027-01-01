@@ -688,11 +688,15 @@ private struct TodosQuickAddField: View {
     }
 }
 
-private struct TaskDetailEditor: View {
+struct TaskDetailEditor: View {
     private static let customRecurrenceSentinel = "__custom__"
 
     let task: VitalTask
     @ObservedObject var store: VitalStore
+    var isDrawer: Bool = false
+    var onSelectTask: ((String) -> Void)? = nil
+    var onOpenInTodos: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
 
     @State private var title: String = ""
     @State private var notes: String = ""
@@ -731,16 +735,30 @@ private struct TaskDetailEditor: View {
     @State private var newTagName: String = ""
 
     private var currentServerTask: VitalTask {
-        store.tasks.first(where: { $0.id == task.id }) ?? task
+        store.cachedTask(id: task.id) ?? task
     }
 
     private var subtasks: [VitalTask] {
-        store.tasks.filter { $0.parentId == task.id }
+        var map: [String: VitalTask] = [:]
+        for item in store.tasks where item.parentId == task.id && item.deletedAt == nil {
+            map[item.id] = item
+        }
+        for item in store.todayInspectorTasks.values where item.parentId == task.id && item.deletedAt == nil {
+            if let existing = map[item.id] {
+                if item.updatedAt >= existing.updatedAt { map[item.id] = item }
+            } else {
+                map[item.id] = item
+            }
+        }
+        return map.values.sorted { lhs, rhs in
+            if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+            return lhs.createdAt < rhs.createdAt
+        }
     }
 
     private var parentTaskTitle: String? {
         guard let pid = task.parentId else { return nil }
-        return store.tasks.first(where: { $0.id == pid })?.title
+        return store.cachedTask(id: pid)?.title
     }
 
     private var listMenuOptions: [VitalMenuOption<String>] {
@@ -989,6 +1007,15 @@ private struct TaskDetailEditor: View {
                         }
                     }
 
+                    if let onOpenInTodos {
+                        Divider()
+                        Button {
+                            onOpenInTodos()
+                        } label: {
+                            Label("在待办页查看", systemImage: "arrow.up.right.square")
+                        }
+                    }
+
                     Divider()
 
                     Button(role: .destructive) {
@@ -1007,6 +1034,20 @@ private struct TaskDetailEditor: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .help("更多任务操作")
+
+                if let onClose {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 28, height: 28)
+                            .background(Theme.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.escape, modifiers: [])
+                    .help("关闭详情 (Esc)")
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 48)
@@ -1058,7 +1099,9 @@ private struct TaskDetailEditor: View {
                 HStack(spacing: 6) {
                     Button {
                         NSApp.keyWindow?.makeFirstResponder(nil)
-                        if store.tasks.contains(where: { $0.id == parentId }) {
+                        if let onSelectTask {
+                            onSelectTask(parentId)
+                        } else if store.tasks.contains(where: { $0.id == parentId }) {
                             store.selectTask(parentId)
                         } else {
                             Task { await store.openTaskDeepLink(listId: task.listId, taskId: parentId) }
@@ -1245,7 +1288,11 @@ private struct TaskDetailEditor: View {
                                         .buttonStyle(.plain)
                                         Button {
                                             NSApp.keyWindow?.makeFirstResponder(nil)
-                                            store.selectTask(sub.id)
+                                            if let onSelectTask {
+                                                onSelectTask(sub.id)
+                                            } else {
+                                                store.selectTask(sub.id)
+                                            }
                                         } label: {
                                             HStack(spacing: 6) {
                                                 Text(sub.title)
@@ -1431,7 +1478,7 @@ private struct TaskDetailEditor: View {
         }
         .onAppear { loadFrom(task) }
         .task(id: task.id) {
-            await store.loadSubtasksForParent(task)
+            await store.loadSubtasksForParent(task, force: isDrawer, intoTodayInspector: isDrawer)
         }
         .onChange(of: task.updatedAt) { _, newUpdatedAt in
             if let notice = store.externalTaskPatches[task.id],
@@ -1526,7 +1573,35 @@ private struct TaskDetailEditor: View {
                    notice.updatedAt != baseUpdatedAt {
                     return
                 }
-                store.saveTaskDraft(currentDraftSnapshot(), immediate: true)
+                let snapshot = currentDraftSnapshot()
+                store.saveTaskDraft(snapshot, immediate: true)
+                // In Today's floating drawer, flush pending edits smoothly on dismiss so quick edits don't sit unsent.
+                if isDrawer && !saving && store.taskConflictMessage == nil {
+                    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let baseline = currentServerTask
+                    let fields = buildDiffFields()
+                    let expectedAt = baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt
+                    if !cleanTitle.isEmpty && !fields.isEmpty {
+                        let storeRef = store
+                        let snapshotSavedAt = snapshot.savedAt
+                        Task { @MainActor in
+                            if await storeRef.updateTask(
+                                baseline,
+                                fields: fields,
+                                enforceVersion: true,
+                                expectedUpdatedAt: expectedAt,
+                                silentToast: true,
+                                draftMode: .preserveEditorManaged,
+                                keepSelectedInPlace: false
+                            ) != nil {
+                                // Only clear draft if no newer edits arrived since this drawer closed.
+                                if storeRef.latestTaskDraft(taskId: baseline.id)?.savedAt == snapshotSavedAt {
+                                    storeRef.clearTaskDraft(taskId: baseline.id)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1947,7 +2022,7 @@ private struct TaskDetailEditor: View {
         let target = currentServerTask
         await store.toggleTaskCompletion(target)
         // Reload entire server state (including rolled-forward `dueDate`/`startDate` on recurring tasks!).
-        if let fresh = store.tasks.first(where: { $0.id == task.id }) {
+        if let fresh = store.cachedTask(id: task.id) {
             loadFrom(fresh)
         }
     }
@@ -1991,7 +2066,7 @@ private struct TaskDetailEditor: View {
             expectedUpdatedAt: baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt,
             silentToast: silent,
             draftMode: .preserveEditorManaged,
-            keepSelectedInPlace: true
+            keepSelectedInPlace: !isDrawer
         )
         saving = false
 

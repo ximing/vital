@@ -108,6 +108,10 @@ final class VitalStore: ObservableObject {
     @Published var todayCompletedTasks: [VitalTask] = []
     @Published var todayEnergyLogs: [EnergyLog] = []
     @Published var loadingToday: Bool = false
+    /// Hot in-place inspector drawer state for `TodayView` so editing a task never navigates away from Today.
+    @Published var todayInspectorTaskId: String?
+    @Published var todayInspectorTasks: [String: VitalTask] = [:]
+    @Published var loadingTodayInspectorTask: Bool = false
 
     // MARK: - Todos
     enum TaskDraftSyncMode {
@@ -707,6 +711,9 @@ final class VitalStore: ObservableObject {
         todayDashboard = nil
         todayCompletedTasks = []
         todayEnergyLogs = []
+        todayInspectorTaskId = nil
+        todayInspectorTasks = [:]
+        loadingTodayInspectorTask = false
         lists = []
         tags = []
         outcomes = []
@@ -1292,6 +1299,35 @@ final class VitalStore: ObservableObject {
             ($0.completedAt ?? $0.updatedAt) > ($1.completedAt ?? $1.updatedAt)
         }
 
+        // Keep hot Today inspector cache synchronized across sync/WS updates, reschedules, completions, and soft-deletes.
+        if !todayInspectorTasks.isEmpty || todayInspectorTaskId != nil {
+            var deletedInspectorIds: Set<String> = []
+            for item in incoming {
+                if item.deletedAt != nil {
+                    todayInspectorTasks.removeValue(forKey: item.id)
+                    deletedInspectorIds.insert(item.id)
+                } else if todayInspectorTasks[item.id] != nil
+                            || item.id == todayInspectorTaskId
+                            || (item.parentId != nil && (item.parentId == todayInspectorTaskId || todayInspectorTasks[item.parentId!] != nil)) {
+                    todayInspectorTasks[item.id] = item
+                }
+            }
+            if !deletedInspectorIds.isEmpty {
+                let orphanedChildren = todayInspectorTasks.values.filter {
+                    if let pid = $0.parentId { return deletedInspectorIds.contains(pid) }
+                    return false
+                }.map(\.id)
+                for cid in orphanedChildren {
+                    todayInspectorTasks.removeValue(forKey: cid)
+                    deletedInspectorIds.insert(cid)
+                }
+                if let insp = todayInspectorTaskId, deletedInspectorIds.contains(insp) {
+                    todayInspectorTaskId = nil
+                    loadingTodayInspectorTask = false
+                }
+            }
+        }
+
         guard let dash = todayDashboard else { return }
         var map = Dictionary(dash.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         for item in incoming {
@@ -1748,19 +1784,113 @@ final class VitalStore: ObservableObject {
         }
     }
 
-    /// Loads dateless/unlisted subtasks of a parent task (works both in smart lists and after parent restore).
-    func loadSubtasksForParent(_ parent: VitalTask, force: Bool = false) async {
-        guard let api, parent.parentId == nil, (force || selectedListId.hasPrefix("smart:")) else { return }
+    /// Task currently open in the foreground section's `TaskDetailEditor`.
+    var activeEditedTaskId: String? {
+        switch activeSection {
+        case .today: return todayInspectorTaskId
+        case .todos: return selectedTaskId
+        default: return nil
+        }
+    }
+
+    /// True when `id` is tracked by either `TodayView`'s floating drawer or `TodosView`'s detail editor.
+    func isActivelyEditedTask(_ id: String) -> Bool {
+        id == todayInspectorTaskId || id == selectedTaskId
+    }
+
+    /// Returns the freshest in-memory snapshot of a task across Todos, Today, Completed-Today, and Today Inspector hot cache.
+    func cachedTask(id: String) -> VitalTask? {
+        var best: VitalTask?
+        let candidates: [VitalTask?] = [
+            todayInspectorTasks[id],
+            tasks.first(where: { $0.id == id }),
+            todayDashboard?.tasks.first(where: { $0.id == id }),
+            todayCompletedTasks.first(where: { $0.id == id }),
+        ]
+        for candidate in candidates.compactMap({ $0 }) {
+            if let current = best {
+                if candidate.updatedAt > current.updatedAt {
+                    best = candidate
+                }
+            } else {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    var inspectedTodayTask: VitalTask? {
+        todayInspectorTaskId.flatMap { cachedTask(id: $0) }
+    }
+
+    func openTodayInspector(task: VitalTask) {
+        if todayInspectorTasks.count > 60 {
+            let keepId = todayInspectorTaskId
+            todayInspectorTasks = todayInspectorTasks.filter { $0.key == keepId || $0.value.parentId == keepId }
+        }
+        todayInspectorTasks[task.id] = task
+        loadingTodayInspectorTask = false
+        if todayInspectorTaskId != task.id {
+            todayInspectorTaskId = task.id
+            if taskConflictMessage != nil { taskConflictMessage = nil }
+        }
+    }
+
+    func openTodayInspector(taskId: String) async {
+        if let cached = cachedTask(id: taskId) {
+            openTodayInspector(task: cached)
+            return
+        }
+        guard let api else { return }
+        let gen = sessionGeneration
+        todayInspectorTaskId = taskId
+        if taskConflictMessage != nil { taskConflictMessage = nil }
+        loadingTodayInspectorTask = true
+        defer {
+            if todayInspectorTaskId == taskId {
+                loadingTodayInspectorTask = false
+            }
+        }
+        do {
+            let fresh = try await api.getTask(id: taskId)
+            guard sessionGeneration == gen, todayInspectorTaskId == taskId else { return }
+            todayInspectorTasks[fresh.id] = fresh
+        } catch {
+            if sessionGeneration == gen, todayInspectorTaskId == taskId {
+                todayInspectorTaskId = nil
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func closeTodayInspector() {
+        todayInspectorTaskId = nil
+        loadingTodayInspectorTask = false
+        if activeSection == .today && taskConflictMessage != nil {
+            taskConflictMessage = nil
+        }
+    }
+
+    /// Loads dateless/unlisted subtasks of a parent task (works in smart lists, after parent restore, and inside Today's drawer).
+    func loadSubtasksForParent(_ parent: VitalTask, force: Bool = false, intoTodayInspector: Bool = false) async {
+        guard let api, parent.parentId == nil, (intoTodayInspector || force || selectedListId.hasPrefix("smart:")) else { return }
         let gen = sessionGeneration
         let tGen = tasksGeneration
         let listSnapshot = selectedListId
-        if let col = try? await api.listTasks(listId: parent.listId, limit: 100),
-           sessionGeneration == gen,
-           tasksGeneration == tGen,
+        guard let col = try? await api.listTasks(listId: parent.listId, limit: 100),
+              sessionGeneration == gen else { return }
+        let children = col.items.filter { $0.parentId == parent.id && $0.deletedAt == nil }
+        guard !children.isEmpty else { return }
+        if intoTodayInspector {
+            if todayInspectorTaskId == parent.id || todayInspectorTasks[parent.id] != nil {
+                for child in children {
+                    todayInspectorTasks[child.id] = child
+                }
+            }
+        }
+        if tasksGeneration == tGen,
            selectedListId == listSnapshot,
            tasks.contains(where: { $0.id == parent.id }) {
-            let children = col.items.filter { $0.parentId == parent.id && $0.deletedAt == nil }
-            guard !children.isEmpty else { return }
             let existing = Set(tasks.map(\.id))
             let missing = children.filter { !existing.contains($0.id) }
             if !missing.isEmpty {
@@ -2087,6 +2217,9 @@ final class VitalStore: ObservableObject {
                 tasks.removeAll { $0.id == created.id }
                 tasks.insert(created, at: 0)
             }
+            if let parentId, todayInspectorTaskId == parentId || todayInspectorTasks[parentId] != nil {
+                todayInspectorTasks[created.id] = created
+            }
             mergeTodayTasksInPlace([created])
             if parentId == nil && belongsToSelectedList(created) { selectTask(created.id) }
             await refreshTaskCounts()
@@ -2355,7 +2488,7 @@ final class VitalStore: ObservableObject {
         if enforceVersion {
             body["expectedUpdatedAt"] = expectedUpdatedAt ?? task.updatedAt
         }
-        if task.id == selectedTaskId && draftMode != .mergeExternalPatch && taskConflictMessage != nil {
+        if isActivelyEditedTask(task.id) && draftMode != .mergeExternalPatch && taskConflictMessage != nil {
             taskConflictMessage = nil
         }
         do {
@@ -2512,7 +2645,7 @@ final class VitalStore: ObservableObject {
             }
             taskDrafts[updated.id] = draft
         }
-        if updated.id == selectedTaskId {
+        if isActivelyEditedTask(updated.id) {
             let prevStr = previousUpdatedAt ?? ""
             let existing = externalTaskPatches[updated.id]
             let mergedFields = (existing?.changedFields ?? []).union(changedFields)
@@ -2600,12 +2733,24 @@ final class VitalStore: ObservableObject {
             guard sessionGeneration == gen else { return }
             markLocalMutation()
             // Server cascades soft-delete to all subtasks (`parentId == task.id`); purge them locally too so they never resurrect as ghost top-level items.
-            let removedIds = Set(tasks.filter { $0.id == task.id || $0.parentId == task.id }.map(\.id)).union([task.id])
+            let removedIds = Set(tasks.filter { $0.id == task.id || $0.parentId == task.id }.map(\.id))
+                .union(todayInspectorTasks.values.filter { $0.id == task.id || $0.parentId == task.id }.map(\.id))
+                .union([task.id])
             if let pinned = pinnedInPlaceTaskId, removedIds.contains(pinned) {
                 pinnedInPlaceTaskId = nil
             }
             tasks.removeAll { removedIds.contains($0.id) }
             todayCompletedTasks.removeAll { removedIds.contains($0.id) }
+            for rid in removedIds {
+                todayInspectorTasks.removeValue(forKey: rid)
+            }
+            if let insp = todayInspectorTaskId, removedIds.contains(insp) {
+                if let pid = task.parentId, cachedTask(id: pid) != nil {
+                    todayInspectorTaskId = pid
+                } else {
+                    todayInspectorTaskId = nil
+                }
+            }
             if let sel = selectedTaskId, removedIds.contains(sel) {
                 if let pid = task.parentId, tasks.contains(where: { $0.id == pid }) {
                     selectTask(pid)
@@ -2714,6 +2859,11 @@ final class VitalStore: ObservableObject {
     private func replaceTaskLocally(_ updated: VitalTask) {
         if let idx = tasks.firstIndex(where: { $0.id == updated.id }) {
             tasks[idx] = updated
+        }
+        if todayInspectorTasks[updated.id] != nil
+            || updated.id == todayInspectorTaskId
+            || (updated.parentId != nil && (updated.parentId == todayInspectorTaskId || todayInspectorTasks[updated.parentId!] != nil)) {
+            todayInspectorTasks[updated.id] = updated
         }
         if let dash = todayDashboard {
             var copy = dash.tasks

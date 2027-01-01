@@ -51,63 +51,146 @@ struct TodayView: View {
 
     var body: some View {
         let buckets = computeTodayBuckets()
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                headerSection(openCount: buckets.openCount)
-                TodayQuickAddBar(store: store)
-                if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
-                    nowRecommendationCard(dash.now)
-                }
+        let drawerOpen = (store.todayInspectorTaskId != nil)
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        headerSection(openCount: buckets.openCount)
+                        TodayQuickAddBar(store: store)
+                        if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
+                            nowRecommendationCard(dash.now)
+                        }
 
-                // Main 2-column desktop overview
-                HStack(alignment: .top, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
-                        if !queuedOfflineTasks.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Theme.warning)
-                                ForEach(queuedOfflineTasks.prefix(4)) { op in
-                                    Text("• \(op.payload["title"] ?? op.displaySummary)")
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(Theme.ink)
-                                        .lineLimit(1)
+                        // Main 2-column desktop overview
+                        HStack(alignment: .top, spacing: 18) {
+                            VStack(alignment: .leading, spacing: 16) {
+                                let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
+                                if !queuedOfflineTasks.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(Theme.warning)
+                                        ForEach(queuedOfflineTasks.prefix(4)) { op in
+                                            Text("• \(op.payload["title"] ?? op.displaySummary)")
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(Theme.ink)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
+                                }
+                                if !buckets.overdue.isEmpty {
+                                    taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
+                                }
+                                taskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular)
+                                if !buckets.done.isEmpty {
+                                    taskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done)
                                 }
                             }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
-                        }
-                        if !buckets.overdue.isEmpty {
-                            taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
-                        }
-                        taskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular)
-                        if !buckets.done.isEmpty {
-                            taskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                    VStack(alignment: .leading, spacing: 16) {
-                        habitsStripCard
-                        TodayEnergyCard(store: store)
-                        todayCalendarCard
+                            VStack(alignment: .leading, spacing: 16) {
+                                habitsStripCard
+                                TodayEnergyCard(store: store)
+                                todayCalendarCard
+                            }
+                            .frame(width: 296, alignment: .topLeading)
+                        }
+
+                        threadsGridSection
                     }
-                    .frame(width: 296, alignment: .topLeading)
+                    .padding(24)
                 }
+                .background(Theme.canvas)
 
-                threadsGridSection
+                if drawerOpen {
+                    Color.black.opacity(0.18)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                store.closeTodayInspector()
+                            }
+                        }
+                        .transition(.opacity)
+
+                    let drawerWidth = min(500, max(400, geo.size.width * 0.48))
+                    todayInspectorDrawer
+                        .frame(width: drawerWidth)
+                        .frame(maxHeight: .infinity)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Theme.hairline, lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.22), radius: 22, x: -4, y: 4)
+                        .padding(10)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
-            .padding(24)
+            .animation(.easeOut(duration: 0.18), value: drawerOpen)
         }
-        .background(Theme.canvas)
         .sheet(item: $store.selectedOutcomeDetail) { detail in
             OutcomeDetailSheet(detail: detail, store: store)
         }
         .sheet(isPresented: $showNewOutcomeSheet) {
             NewOutcomeSheet(store: store)
+        }
+    }
+
+    @ViewBuilder
+    private var todayInspectorDrawer: some View {
+        if let inspected = store.inspectedTodayTask {
+            TaskDetailEditor(
+                task: inspected,
+                store: store,
+                isDrawer: true,
+                onSelectTask: { targetId in
+                    Task { await store.openTodayInspector(taskId: targetId) }
+                },
+                onOpenInTodos: {
+                    let targetList = inspected.listId
+                    let targetId = inspected.id
+                    store.closeTodayInspector()
+                    store.activeSection = .todos
+                    Task { await store.openTaskDeepLink(listId: targetList, taskId: targetId) }
+                },
+                onClose: {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        store.closeTodayInspector()
+                    }
+                }
+            )
+            .id(inspected.id)
+        } else {
+            VStack(spacing: 10) {
+                HStack {
+                    Spacer()
+                    Button {
+                        store.closeTodayInspector()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.escape, modifiers: [])
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                Spacer()
+                ProgressView("加载任务详情…")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+                Spacer()
+            }
         }
     }
 
@@ -218,8 +301,8 @@ struct TodayView: View {
             HStack(spacing: 10) {
                 ForEach(now.recommendations.prefix(3)) { rec in
                     Button {
-                        store.activeSection = .todos
-                        Task { await store.openTaskDeepLink(listId: SmartListId.today.rawValue, taskId: rec.taskId) }
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        Task { await store.openTodayInspector(taskId: rec.taskId) }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(rec.title)
@@ -290,7 +373,8 @@ struct TodayView: View {
     }
 
     private func todayTaskRow(_ task: VitalTask) -> some View {
-        HStack(spacing: 10) {
+        let isInspecting = (store.todayInspectorTaskId == task.id)
+        return HStack(spacing: 10) {
             Button {
                 Task { await store.toggleTaskCompletion(task) }
             } label: {
@@ -301,8 +385,10 @@ struct TodayView: View {
             .buttonStyle(.plain)
 
             Button {
-                store.activeSection = .todos
-                Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                withAnimation(.easeOut(duration: 0.18)) {
+                    store.openTodayInspector(task: task)
+                }
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -335,8 +421,15 @@ struct TodayView: View {
             }
             .buttonStyle(.plain)
         }
+        .padding(.horizontal, isInspecting ? 8 : 0)
         .padding(.vertical, 8)
+        .background(isInspecting ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contextMenu {
+            Button("在右侧浮层编辑") {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    store.openTodayInspector(task: task)
+                }
+            }
             Button(task.status == .done ? "标记为未完成" : "标记为完成") {
                 Task { await store.toggleTaskCompletion(task) }
             }
@@ -350,7 +443,8 @@ struct TodayView: View {
                 let fields = TodosView.rescheduleFields(for: task, targetDay: tmr)
                 Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
             }
-            Button("在待办中编辑") {
+            Button("在待办页查看") {
+                store.closeTodayInspector()
                 store.activeSection = .todos
                 Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
             }
@@ -822,8 +916,7 @@ private struct OutcomeDetailSheet: View {
                                 Button {
                                     store.selectedOutcomeDetail = nil
                                     dismiss()
-                                    store.activeSection = .todos
-                                    Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
+                                    store.openTodayInspector(task: task)
                                 } label: {
                                     HStack {
                                         Text(task.title)

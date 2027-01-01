@@ -163,6 +163,10 @@ final class WindowTests: XCTestCase {
 
         let authStore = demoStore(authenticated: false)
         let todayStore = demoStore(authenticated: true)
+        let todayDrawerStore = demoStore(authenticated: true)
+        if let firstToday = todayDrawerStore.todayDashboard?.tasks.first {
+            todayDrawerStore.openTodayInspector(task: firstToday)
+        }
         let todosStore = demoStore(authenticated: true); todosStore.activeSection = .todos
         let scheduleStore = demoStore(authenticated: true); scheduleStore.activeSection = .schedule
         let inboxStore = demoStore(authenticated: true); inboxStore.activeSection = .inbox
@@ -192,6 +196,9 @@ final class WindowTests: XCTestCase {
         try render(RootView(store: authStore), size: CGSize(width: 920, height: 620), dark: false, to: outDir?.appendingPathComponent("auth-light.png"))
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: false, to: outDir?.appendingPathComponent("today-light.png"))
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("today-dark.png"))
+        try render(RootView(store: todayDrawerStore), size: CGSize(width: 1200, height: 780), dark: false, to: outDir?.appendingPathComponent("today-drawer-light.png"))
+        try render(RootView(store: todayDrawerStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("today-drawer-dark.png"))
+        try render(RootView(store: todayDrawerStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("today-drawer-dark-940.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: false, to: outDir?.appendingPathComponent("todos-light.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: true, to: outDir?.appendingPathComponent("todos-dark.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("todos-dark-940.png"))
