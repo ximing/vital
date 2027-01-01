@@ -363,39 +363,54 @@ struct TodayView: View {
                     store.openTaskInspector(task: task, in: .today)
                 }
             } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            if task.pinned {
-                                Image(systemName: "pin.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Theme.accent)
-                            }
-                            Text(task.title)
-                                .font(.system(size: 14))
-                                .strikethrough(task.status == .done)
-                                .foregroundStyle(task.status == .done ? Theme.muted : Theme.ink)
-                                .lineLimit(1)
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        if task.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.accent)
                         }
-                        if task.calendarKey != nil {
-                            Text("系统日历镜像")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.tertiary)
-                        }
+                        Text(task.title)
+                            .font(.system(size: 14))
+                            .strikethrough(task.status == .done)
+                            .foregroundStyle(task.status == .done ? Theme.muted : Theme.ink)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    Spacer()
-                    if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
-                        Text(due.text)
-                            .font(.system(size: 11.5).monospacedDigit())
-                            .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 6) {
+                        if task.calendarKey != nil {
+                            HStack(spacing: 3) {
+                                Image(systemName: "calendar")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text("日历")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.surfaceMuted, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("系统日历镜像（只读）")
+                        }
+                        if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
+                            Text(due.text)
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                 }
+                .frame(minHeight: 24)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
+        .frame(minHeight: 38)
         .vitalHover(cornerRadius: 8, active: isInspecting)
         .contextMenu {
             Button("在右侧浮层编辑") {
