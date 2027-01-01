@@ -612,6 +612,7 @@ struct TodosView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .vitalHover(cornerRadius: 9, active: selected)
+        .vitalClaimsHitBounds()
         .onTapGesture {
             VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -1492,6 +1493,9 @@ struct TaskDetailEditor: View {
                                                 Image(systemName: sub.status == .done ? "checkmark.circle.fill" : (sub.status == .canceled ? "xmark.circle" : "circle"))
                                                     .font(.system(size: 14))
                                                     .foregroundStyle(sub.status == .done ? Theme.accent : (sub.status == .canceled ? Theme.tertiary : Theme.muted))
+                                                    .padding(.leading, 8)
+                                                    .padding(.vertical, 7)
+                                                    .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
                                             Button {
@@ -1514,6 +1518,7 @@ struct TaskDetailEditor: View {
                                                         .font(.system(size: 10))
                                                         .foregroundStyle(Theme.tertiary)
                                                 }
+                                                .padding(.vertical, 7)
                                                 .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
@@ -1523,12 +1528,13 @@ struct TaskDetailEditor: View {
                                                 Image(systemName: "trash")
                                                     .font(.system(size: 11))
                                                     .foregroundStyle(Theme.tertiary)
+                                                    .padding(.trailing, 8)
+                                                    .padding(.vertical, 7)
+                                                    .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
                                             .help("删除子任务")
                                         }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 7)
                                         .vitalHover(cornerRadius: 7)
                                     }
                                 }

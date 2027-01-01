@@ -433,6 +433,9 @@ struct DesktopWidgetBodyView: View {
                                                 .font(.system(size: 14))
                                                 .foregroundStyle(Theme.priorityColor(task.priority))
                                                 .frame(width: 14)
+                                                .padding(.leading, 8)
+                                                .padding(.vertical, 5)
+                                                .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
 
@@ -468,11 +471,12 @@ struct DesktopWidgetBodyView: View {
                                                 }
                                             }
                                             .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.trailing, 8)
+                                            .padding(.vertical, 5)
+                                            .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
                                     .vitalHover(cornerRadius: 8)
                                 }
                             }

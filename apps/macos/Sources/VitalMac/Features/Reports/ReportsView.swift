@@ -491,16 +491,19 @@ struct ReportsView: View {
                 .help(helpText ?? "")
             }
 
-            Button("+ 引用") { onInsert() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .padding(.horizontal, 7.5)
-                .padding(.vertical, 3.5)
-                .vitalHover(cornerRadius: 10)
-                .background(Theme.surfaceSubtle, in: Capsule())
-                .fixedSize(horizontal: true, vertical: false)
-                .help("插入引用到复盘正文")
+            Button(action: onInsert) {
+                Text("+ 引用")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .vitalHover(cornerRadius: 10)
+                    .background(Theme.surfaceSubtle, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("插入引用到复盘正文")
         }
         .padding(.vertical, 1)
     }

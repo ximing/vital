@@ -203,6 +203,13 @@ extension View {
         modifier(VitalHoverModifier(cornerRadius: cornerRadius, active: active))
     }
 
+    /// macOS hit-tests taps against drawn pixels, so a row's vertical padding does not receive clicks.
+    /// A near-invisible fill plus `contentShape` makes that padding part of the row's hit bounds.
+    func vitalClaimsHitBounds() -> some View {
+        background(Color.primary.opacity(0.001))
+            .contentShape(Rectangle())
+    }
+
     /// Unified Mineral Garden elevated card surface with whisper-thin rim and subtle ambient depth.
     /// Shadow is applied strictly to the background shape so SwiftUI never offscreen-rasterizes child subtrees.
     func vitalCard(cornerRadius: CGFloat = 14) -> some View {

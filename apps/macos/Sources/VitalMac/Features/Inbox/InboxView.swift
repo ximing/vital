@@ -225,7 +225,7 @@ struct InboxView: View {
                     HStack(spacing: 6) {
                         ForEach(InboxFilterStatus.allCases) { status in
                             let active = store.inboxFilter == status
-                            Button(status.label) {
+                            Button {
                                 if editingMode {
                                     guard status != store.inboxFilter else { return }
                                     guardOrPerform(.changeFilter(status))
@@ -237,14 +237,17 @@ struct InboxView: View {
                                     store.inboxFilter = status
                                     Task { await store.loadInbox(reset: true) }
                                 }
+                            } label: {
+                                Text(status.label)
+                                    .font(.system(size: 12, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? Theme.accent : Theme.muted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .vitalHover(cornerRadius: 12, active: active)
+                                    .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? Theme.accent : Theme.muted)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .vitalHover(cornerRadius: 12, active: active)
-                            .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
                         }
                     }
                 }
@@ -310,7 +313,7 @@ struct InboxView: View {
 
     private func tagFilterChip(id: String?, title: String) -> some View {
         let active = store.inboxTagFilter == id
-        return Button(title) {
+        return Button {
             if editingMode {
                 guard id != store.inboxTagFilter else { return }
                 guardOrPerform(.changeTagFilter(id))
@@ -322,14 +325,17 @@ struct InboxView: View {
                 store.inboxTagFilter = id
                 Task { await store.loadInbox(reset: true) }
             }
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Theme.accent : Theme.muted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .vitalHover(cornerRadius: 12, active: active)
+                .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .font(.system(size: 11, weight: active ? .semibold : .regular))
-        .foregroundStyle(active ? Theme.accent : Theme.muted)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
-        .vitalHover(cornerRadius: 12, active: active)
-        .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
     }
 
     private func isBodyReady(for itemId: String) -> Bool {

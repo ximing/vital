@@ -370,13 +370,17 @@ struct TodayView: View {
         let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == task.id
         let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone)
         let hasTrailingMeta = task.calendarKey != nil || due != nil
-        return HStack(spacing: 10) {
+        return HStack(spacing: 0) {
             Button {
                 Task { await store.toggleTaskCompletion(task) }
             } label: {
                 Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 16))
                     .foregroundStyle(task.status == .done ? Theme.accent : Theme.priorityColor(task.priority))
+                    .frame(minHeight: 24)
+                    .padding(.leading, 8)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -430,13 +434,13 @@ struct TodayView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .padding(.leading, 10)
+                .padding(.trailing, 8)
+                .padding(.vertical, 7)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .frame(minHeight: 38)
         .vitalHover(cornerRadius: 8, active: isInspecting)
         .contextMenu {
             Button("在右侧浮层编辑") {
@@ -923,6 +927,9 @@ private struct OutcomeDetailSheet: View {
                                         } label: {
                                             Image(systemName: task.status == .done ? "checkmark.circle.fill" : (task.status == .canceled ? "xmark.circle" : "circle"))
                                                 .foregroundStyle(task.status == .done ? Theme.accent : (task.status == .canceled ? Theme.tertiary : Theme.priorityColor(task.priority)))
+                                                .padding(.leading, 8)
+                                                .padding(.vertical, 6)
+                                                .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
 
@@ -942,12 +949,12 @@ private struct OutcomeDetailSheet: View {
                                                     .font(.system(size: 10.5))
                                                     .foregroundStyle(Theme.tertiary)
                                             }
+                                            .padding(.trailing, 8)
+                                            .padding(.vertical, 6)
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
                                     .vitalHover(cornerRadius: 8)
                                 }
                             }

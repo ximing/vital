@@ -215,13 +215,16 @@ struct ScheduleView: View {
                         .contextMenu { allDayContextMenu(for: item) }
                     }
                     if allDayItems.count > 3 {
-                        Button("+\(allDayItems.count - 3) 更多") {
+                        Button {
                             expandedAllDayKey = dayKey
+                        } label: {
+                            Text("+\(allDayItems.count - 3) 更多")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 4)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 4)
                         .popover(isPresented: Binding(
                             get: { expandedAllDayKey == dayKey },
                             set: { if !$0 { expandedAllDayKey = nil } }
