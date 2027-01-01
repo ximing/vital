@@ -251,6 +251,14 @@ struct SettingsView: View {
                 isOn: $store.globalHotKeyEnabled,
                 trailingBadge: "⌃⌥⌘V"
             )
+
+            Divider().overlay(Theme.hairline)
+
+            VitalSwitchRow(
+                title: "实时 Markdown 渲染",
+                subtitle: "在任务备注、回顾与收集箱编辑时即时排版（可随时切回源码）",
+                isOn: $store.liveMarkdownEditorEnabled
+            )
         }
     }
 

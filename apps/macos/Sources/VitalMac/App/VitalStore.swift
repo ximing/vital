@@ -92,6 +92,11 @@ final class VitalStore: ObservableObject {
             }
         }
     }
+    @Published var liveMarkdownEditorEnabled: Bool {
+        didSet {
+            if persistPreferences { UserDefaults.standard.set(liveMarkdownEditorEnabled, forKey: "vital.editor.liveMarkdown") }
+        }
+    }
     @Published var launchAtLogin: Bool = false
     @Published var calendarAuthState: CalendarSyncService.AuthState = .notDetermined
     @Published var calendarSyncStatus: String = "未同步"
@@ -336,6 +341,7 @@ final class VitalStore: ObservableObject {
             self.systemNotificationsEnabled = defaults.object(forKey: "vital.notify.system") as? Bool ?? true
             self.stickyAlertsEnabled = defaults.object(forKey: "vital.notify.sticky") as? Bool ?? true
             self.calendarSyncEnabled = defaults.object(forKey: "vital.calendar.sync") as? Bool ?? false
+            self.liveMarkdownEditorEnabled = defaults.object(forKey: "vital.editor.liveMarkdown") as? Bool ?? true
             self.serverOriginInput = defaults.string(forKey: "vital.origin") ?? VitalProtocol.defaultOrigin
             self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         } else {
@@ -346,6 +352,7 @@ final class VitalStore: ObservableObject {
             self.systemNotificationsEnabled = true
             self.stickyAlertsEnabled = true
             self.calendarSyncEnabled = false
+            self.liveMarkdownEditorEnabled = true
         }
 
         notificationEngine.onTriggerStickyAlert = { [weak self] item in

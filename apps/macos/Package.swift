@@ -8,13 +8,18 @@ let package = Package(
         .executable(name: "VitalMac", targets: ["VitalMac"])
     ],
     targets: [
+        .target(
+            name: "MarkdownEngine",
+            path: "Vendor/MarkdownEngine/Sources/MarkdownEngine"
+        ),
         .executableTarget(
             name: "VitalMac",
+            dependencies: ["MarkdownEngine"],
             path: "Sources/VitalMac"
         ),
         .testTarget(
             name: "VitalMacTests",
-            dependencies: ["VitalMac"],
+            dependencies: ["VitalMac", "MarkdownEngine"],
             path: "Tests/VitalMacTests"
         ),
     ]

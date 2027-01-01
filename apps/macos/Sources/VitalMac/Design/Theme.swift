@@ -27,8 +27,8 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
 
 /// Mineral Garden semantic palette matching Vital Web & HarmonyOS (`apps/harmony/DESIGN.md`).
 enum Theme {
-    private static func dynamic(light: UInt32, dark: UInt32, alphaLight: CGFloat = 1, alphaDark: CGFloat = 1) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    static func dynamicNS(light: UInt32, dark: UInt32, alphaLight: CGFloat = 1, alphaDark: CGFloat = 1) -> NSColor {
+        NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let hex = isDark ? dark : light
             let alpha = isDark ? alphaDark : alphaLight
@@ -38,8 +38,21 @@ enum Theme {
                 blue: CGFloat(hex & 0xFF) / 255.0,
                 alpha: alpha
             )
-        })
+        }
     }
+
+    private static func dynamic(light: UInt32, dark: UInt32, alphaLight: CGFloat = 1, alphaDark: CGFloat = 1) -> Color {
+        Color(nsColor: dynamicNS(light: light, dark: dark, alphaLight: alphaLight, alphaDark: alphaDark))
+    }
+
+    static let nsCanvas = dynamicNS(light: 0xF3F5F2, dark: 0x0F1210)
+    static let nsSurface = dynamicNS(light: 0xFFFFFF, dark: 0x161B18)
+    static let nsSurfaceMuted = dynamicNS(light: 0xE9EEE9, dark: 0x1E2521)
+    static let nsInk = dynamicNS(light: 0x1B211D, dark: 0xECEFEB)
+    static let nsMuted = dynamicNS(light: 0x4F5A52, dark: 0xABB5AC)
+    static let nsTertiary = dynamicNS(light: 0x7A877D, dark: 0x768279)
+    static let nsAccent = dynamicNS(light: 0x186E47, dark: 0x5FD3A1)
+    static let nsSelected = dynamicNS(light: 0xEAF4EE, dark: 0x1C3529)
 
     static let canvas = dynamic(light: 0xF3F5F2, dark: 0x0F1210)
     static let surface = dynamic(light: 0xFFFFFF, dark: 0x161B18)

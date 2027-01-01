@@ -741,7 +741,7 @@ struct TaskDetailEditor: View {
     @State private var showTagPopover: Bool = false
     @State private var showMoreProperties: Bool = false
     @State private var newTagName: String = ""
-    @State private var notesPreviewMode: Bool = false
+    @State private var notesRawSourceOverride: Bool? = nil
     @State private var agentProposals = VitalStore.TaskAgentProposals()
     @State private var aiActionBusy: Bool = false
     @State private var draftPollTask: Task<Void, Never>?
@@ -1338,99 +1338,78 @@ struct TaskDetailEditor: View {
 
                     // Markdown Notes Editor — immediately takes center stage
                     VStack(alignment: .leading, spacing: 6) {
+                        let notesRawMode = notesRawSourceOverride ?? !store.liveMarkdownEditorEnabled
                         HStack(spacing: 8) {
                             Text("备注")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(Theme.tertiary)
                             Spacer()
-                            if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || notesPreviewMode {
-                                HStack(spacing: 2) {
-                                    Button {
-                                        notesPreviewMode = false
-                                    } label: {
-                                        Text("编辑")
-                                            .font(.system(size: 11, weight: !notesPreviewMode ? .semibold : .medium))
-                                            .foregroundStyle(!notesPreviewMode ? Theme.accent : Theme.muted)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(!notesPreviewMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
+                            HStack(spacing: 2) {
+                                Button {
+                                    notesRawSourceOverride = false
+                                } label: {
+                                    Text("实时")
+                                        .font(.system(size: 11, weight: !notesRawMode ? .semibold : .medium))
+                                        .foregroundStyle(!notesRawMode ? Theme.accent : Theme.muted)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(!notesRawMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
 
-                                    Button {
-                                        notesPreviewMode = true
-                                    } label: {
-                                        Text("预览")
-                                            .font(.system(size: 11, weight: notesPreviewMode ? .semibold : .medium))
-                                            .foregroundStyle(notesPreviewMode ? Theme.accent : Theme.muted)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(notesPreviewMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
+                                Button {
+                                    notesRawSourceOverride = true
+                                } label: {
+                                    Text("源码")
+                                        .font(.system(size: 11, weight: notesRawMode ? .semibold : .medium))
+                                        .foregroundStyle(notesRawMode ? Theme.accent : Theme.muted)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(notesRawMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .contentShape(Rectangle())
                                 }
-                                .padding(2)
-                                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(Theme.hairline, lineWidth: 1)
-                                )
-                            } else {
-                                Text("Markdown · 停输自动保存")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.tertiary)
+                                .buttonStyle(.plain)
                             }
-                        }
-
-                        if notesPreviewMode {
-                            Group {
-                                if notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text("暂无备注内容")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Theme.tertiary)
-                                } else {
-                                    MarkdownDocumentView(
-                                        markdown: notes,
-                                        fontSize: 14,
-                                        embeds: store.localReportEmbeds(),
-                                        resolveUploadURL: { attId in
-                                            await store.resolveUploadURL(attachmentId: attId)
-                                        },
-                                        onOpenEntity: { kind, id in
-                                            if kind == "task" {
-                                                if let onSelectTask {
-                                                    onSelectTask(id)
-                                                } else {
-                                                    store.openFromNotificationURL("/todos?task=\(id)")
-                                                }
-                                            } else if kind == "inbox" {
-                                                store.openFromNotificationURL("/inbox/\(id)")
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
-                            .padding(12)
-                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-                        } else {
-                            NativeTextEditor(
-                                text: $notes,
-                                fontSize: 14,
-                                placeholder: "补充背景、步骤或参考链接…",
-                                onCommit: {
-                                    Task { await saveChanges(enforceVersion: true, silent: false) }
-                                }
+                            .padding(2)
+                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Theme.hairline, lineWidth: 1)
                             )
-                            .frame(minHeight: 220)
-                            .padding(8)
-                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-                            .onChange(of: notes) { _, _ in onFieldEdited() }
                         }
+
+                        VitalMarkdownEditor(
+                            text: $notes,
+                            documentId: "task:\(task.id)",
+                            store: store,
+                            fontSize: 14,
+                            placeholder: "补充背景、步骤或参考链接…",
+                            isEditable: true,
+                            fitsContent: true,
+                            minHeight: 200,
+                            showToolbar: true,
+                            showSourceToggle: false,
+                            externalRawSourceMode: Binding(
+                                get: { notesRawSourceOverride ?? !store.liveMarkdownEditorEnabled },
+                                set: { notesRawSourceOverride = $0 }
+                            ),
+                            onOpenEntity: { kind, id in
+                                if kind == "task" {
+                                    if let onSelectTask {
+                                        onSelectTask(id)
+                                    } else {
+                                        store.openFromNotificationURL("/todos?task=\(id)")
+                                    }
+                                } else if kind == "inbox" {
+                                    store.openFromNotificationURL("/inbox/\(id)")
+                                }
+                            },
+                            resolveUploadURL: { attId in
+                                await store.resolveUploadURL(attachmentId: attId)
+                            }
+                        )
+                        .onChange(of: notes) { _, _ in onFieldEdited() }
                     }
 
                     // Subtasks checklist (top-level non-habit tasks only; server rejects 3rd-level nested subtasks with HTTP 400)

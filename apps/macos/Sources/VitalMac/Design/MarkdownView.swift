@@ -6,7 +6,7 @@ import SwiftUI
 /// Non-isolated streaming image downloader & decoder running completely off `@MainActor`.
 /// Enforces a hard 16 MB limit in both `didReceive response:` and chunked `didReceive data:`,
 /// cancels immediately on Swift `Task` cancellation, and decodes to `CGImage` on a background executor.
-private final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let shared = BoundedImageDownloader()
     static let maxBytes = 16 * 1024 * 1024
 
@@ -225,8 +225,7 @@ private final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @u
 
 /// Bounded in-memory image cache for Inbox reader & attachment galleries (auto-purged when window closes).
 /// Costs are estimated from decoded bitmap dimensions (`w * h * 4`) to bound real RAM accurately.
-@MainActor
-final class RemoteImageCache {
+final class RemoteImageCache: @unchecked Sendable {
     static let shared = RemoteImageCache()
     private let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
@@ -234,6 +233,10 @@ final class RemoteImageCache {
         c.totalCostLimit = 48 * 1024 * 1024
         return c
     }()
+
+    func cachedImageSync(for key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
 
     func image(for key: String) -> NSImage? {
         cache.object(forKey: key as NSString)

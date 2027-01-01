@@ -883,16 +883,30 @@ private struct InboxEditorPane: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(Theme.ink)
-            NativeTextEditor(
+            VitalMarkdownEditor(
                 text: $editBody,
+                documentId: "inbox:\(item.id)",
+                store: store,
                 fontSize: 14,
                 placeholder: "编辑 Markdown 正文（⌘↵ 保存）…",
-                onCommit: { commit() }
+                isEditable: true,
+                fitsContent: false,
+                minHeight: 240,
+                showToolbar: true,
+                showSourceToggle: true,
+                onOpenEntity: { kind, id in
+                    if kind == "task" {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        Task { await store.openTaskInspector(taskId: id, in: .inbox) }
+                    } else if kind == "inbox" {
+                        store.openFromNotificationURL("/inbox/\(id)")
+                    }
+                },
+                resolveUploadURL: { attId in
+                    await store.resolveUploadURL(attachmentId: attId)
+                }
             )
             .id(item.id)
-            .padding(8)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 1))
             HStack {
                 Spacer()
                 Button("取消") { onClose() }

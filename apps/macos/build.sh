@@ -30,19 +30,46 @@ EOF
     vfs_args=(-vfsoverlay .build/direct/clt-fix.yaml -Xcc -ivfsoverlay -Xcc .build/direct/clt-fix.yaml)
   fi
   modcache="${VITAL_MODCACHE:-$PWD/.build/ModuleCache}"
-  mkdir -p "$modcache"
+  mkdir -p "$modcache" .build/direct/me_modules
   jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+  # Build and cache vendored MarkdownEngine static library (rebuilt only when its sources or target change).
+  me_sources="$(find Vendor/MarkdownEngine/Sources/MarkdownEngine -name '*.swift' | sort)"
+  me_hash="$(printf '%s\n%s\n%s\n' "$arch" "$sdk_path" "$(echo "$me_sources" | xargs shasum -a 256)" | shasum -a 256 | awk '{print $1}')"
+  me_lib=".build/direct/libMarkdownEngine-${me_hash}.a"
+  me_mod=".build/direct/me_modules/MarkdownEngine.swiftmodule"
+  me_stamp=".build/direct/me_modules/.hash"
+  if [[ ! -f "$me_lib" || ! -f "$me_mod" || "$(cat "$me_stamp" 2>/dev/null || true)" != "$me_hash" ]]; then
+    echo "Compiling vendored MarkdownEngine ($arch)..." >&2
+    rm -f .build/direct/libMarkdownEngine-*.a .build/direct/me_modules/MarkdownEngine.*
+    swiftc -O -j "$jobs" -swift-version 5 -parse-as-library \
+      -target "${arch}-apple-macosx14.0" \
+      -sdk "$sdk_path" \
+      "${vfs_args[@]}" \
+      -module-cache-path "$modcache" \
+      -module-name MarkdownEngine \
+      -emit-library -static \
+      -emit-module -emit-module-path "$me_mod" \
+      -framework AppKit -framework SwiftUI \
+      -o "$me_lib" \
+      $me_sources
+    printf '%s' "$me_hash" > "$me_stamp"
+  fi
+
   swiftc -O -j "$jobs" -swift-version 5 -parse-as-library \
     -target "${arch}-apple-macosx14.0" \
     -sdk "$sdk_path" \
     "${vfs_args[@]}" \
     -module-cache-path "$modcache" \
+    -I .build/direct/me_modules \
+    -Xlinker -ObjC \
     -module-name VitalMac \
     -framework AppKit -framework SwiftUI -framework AuthenticationServices \
     -framework Security -framework CryptoKit -framework EventKit -framework UserNotifications \
     -framework CoreImage -framework ServiceManagement -framework Network -framework Carbon \
     -o .build/direct/VitalMac \
-    $(find Sources/VitalMac -name '*.swift' | sort)
+    $(find Sources/VitalMac -name '*.swift' | sort) \
+    "$me_lib"
   bin_path=".build/direct/VitalMac"
 fi
 

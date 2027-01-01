@@ -528,18 +528,30 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         .padding(.vertical, 6)
                     }
                 } else {
-                    NativeTextEditor(
+                    VitalMarkdownEditor(
                         text: $editBody,
+                        documentId: "report:\(report.id)",
+                        store: store,
                         fontSize: 14,
                         placeholder: "写下本期的完成情况、反思与下阶段计划…（停输自动保存，或从右侧插入任务/收集引用）",
-                        onCommit: {
-                            Task { await save(silent: false) }
+                        isEditable: true,
+                        fitsContent: false,
+                        minHeight: 260,
+                        showToolbar: true,
+                        showSourceToggle: true,
+                        onOpenEntity: { kind, id in
+                            if kind == "task" {
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                Task { await store.openTaskInspector(taskId: id, in: .reports) }
+                            } else if kind == "inbox" {
+                                store.openFromNotificationURL("/inbox/\(id)")
+                            }
+                        },
+                        resolveUploadURL: { attId in
+                            await store.resolveUploadURL(attachmentId: attId)
                         }
                     )
                     .id(report.id)
-                    .padding(8)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                     .onChange(of: editBody) { _, _ in onBodyOrTitleEdited() }
                 }
             }
