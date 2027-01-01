@@ -274,43 +274,38 @@ enum VitalDate {
         return ymdFormatter.date(from: raw)
     }
 
-    static func shortTime(_ date: Date) -> String {
+    static func shortTime(_ date: Date, timeZone: TimeZone = .current) -> String {
         lock.lock()
         defer { lock.unlock() }
-        let tz = TimeZone.current
-        if shortTimeFormatter.timeZone != tz { shortTimeFormatter.timeZone = tz }
+        if shortTimeFormatter.timeZone != timeZone { shortTimeFormatter.timeZone = timeZone }
         return shortTimeFormatter.string(from: date)
     }
 
-    static func shortDate(_ date: Date) -> String {
+    static func shortDate(_ date: Date, timeZone: TimeZone = .current) -> String {
         lock.lock()
         defer { lock.unlock() }
-        let tz = TimeZone.current
-        if shortDateFormatter.timeZone != tz { shortDateFormatter.timeZone = tz }
+        if shortDateFormatter.timeZone != timeZone { shortDateFormatter.timeZone = timeZone }
         return shortDateFormatter.string(from: date)
     }
 
-    static func shortDateTime(_ date: Date) -> String {
+    static func shortDateTime(_ date: Date, timeZone: TimeZone = .current) -> String {
         lock.lock()
         defer { lock.unlock() }
-        let tz = TimeZone.current
-        if shortDateTimeFormatter.timeZone != tz { shortDateTimeFormatter.timeZone = tz }
+        if shortDateTimeFormatter.timeZone != timeZone { shortDateTimeFormatter.timeZone = timeZone }
         return shortDateTimeFormatter.string(from: date)
     }
 
-    static func fullHeader(_ date: Date = Date()) -> String {
+    static func fullHeader(_ date: Date = Date(), timeZone: TimeZone = .current) -> String {
         lock.lock()
         defer { lock.unlock() }
-        let tz = TimeZone.current
-        if fullDateHeaderFormatter.timeZone != tz { fullDateHeaderFormatter.timeZone = tz }
+        if fullDateHeaderFormatter.timeZone != timeZone { fullDateHeaderFormatter.timeZone = timeZone }
         return fullDateHeaderFormatter.string(from: date)
     }
 
-    static func dayHeader(_ date: Date) -> String {
+    static func dayHeader(_ date: Date, timeZone: TimeZone = .current) -> String {
         lock.lock()
         defer { lock.unlock() }
-        let tz = TimeZone.current
-        if dayHeaderFormatter.timeZone != tz { dayHeaderFormatter.timeZone = tz }
+        if dayHeaderFormatter.timeZone != timeZone { dayHeaderFormatter.timeZone = timeZone }
         return dayHeaderFormatter.string(from: date)
     }
 
@@ -380,15 +375,15 @@ enum VitalDate {
         let days = cal.dateComponents([.day], from: todayStart, to: targetStart).day ?? 0
         let overdue = isAllDay ? (targetStart < todayStart) : (date < now)
         if days == 0 {
-            return (isAllDay ? "今天" : "今天 \(shortTime(date))", overdue)
+            return (isAllDay ? "今天" : "今天 \(shortTime(date, timeZone: timeZone))", overdue)
         }
         if days == 1 {
-            return (isAllDay ? "明天" : "明天 \(shortTime(date))", false)
+            return (isAllDay ? "明天" : "明天 \(shortTime(date, timeZone: timeZone))", false)
         }
         if days == -1 {
-            return (isAllDay ? "昨天" : "昨天 \(shortTime(date))", true)
+            return (isAllDay ? "昨天" : "昨天 \(shortTime(date, timeZone: timeZone))", true)
         }
-        return (isAllDay ? shortDate(date) : shortDateTime(date), overdue)
+        return (isAllDay ? shortDate(date, timeZone: timeZone) : shortDateTime(date, timeZone: timeZone), overdue)
     }
 
     /// Returns the next upcoming Monday (always 1..7 days ahead of `reference`) at local start-of-day.

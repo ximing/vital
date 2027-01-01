@@ -65,6 +65,7 @@ struct ReportsView: View {
                 }
             }
         }
+        .taskInspectorDrawer(store: store, section: .reports)
         .onChange(of: store.selectedReport?.id) { _, _ in
             showReviewPopover = false
         }
@@ -517,7 +518,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                             embeds: mergedEmbeds(),
                             onOpenEntity: { kind, id in
                                 if kind == "task" {
-                                    store.openFromNotificationURL("/todos?task=\(id)")
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
+                                    Task { await store.openTaskInspector(taskId: id, in: .reports) }
                                 } else if kind == "inbox" {
                                     store.openFromNotificationURL("/inbox/\(id)")
                                 }

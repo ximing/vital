@@ -132,7 +132,7 @@ struct TodayView: View {
                 Text("今天")
                     .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(Theme.ink)
-                Text(VitalDate.fullHeader())
+                Text(VitalDate.fullHeader(Date(), timeZone: store.userTimeZone))
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.muted)
             }
@@ -405,7 +405,7 @@ struct TodayView: View {
                     .foregroundStyle(Theme.muted)
             } else {
                 ForEach(store.habits.filter(\.active).prefix(6)) { habit in
-                    let target = habit.targetCount ?? max(1, habit.todayTotal)
+                    let target = habit.effectiveTarget
                     let completed = habit.todayDone >= target
                     HStack(spacing: 10) {
                         Button {
@@ -428,6 +428,22 @@ struct TodayView: View {
                             .foregroundStyle(completed ? Theme.accent : Theme.muted)
                     }
                     .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        Button("今日打卡 +1") {
+                            Task { await store.tickHabit(habit) }
+                        }
+                        .disabled(completed)
+                        Button("撤销今日最近一次打卡") {
+                            Task { await store.undoHabitTick(habit) }
+                        }
+                        .disabled(habit.todayDone <= 0)
+                        Divider()
+                        Button("在习惯页管理") {
+                            store.activeSection = .habits
+                            Task { await store.refreshHabits() }
+                        }
+                    }
                 }
             }
         }
@@ -437,7 +453,8 @@ struct TodayView: View {
     }
 
     private var todayCalendarCard: some View {
-        let cal = Calendar.current
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = store.userTimeZone
         let todayStart = cal.startOfDay(for: Date())
         let todayEnd = cal.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart.addingTimeInterval(86_400)
         // Strictly read the dedicated today snapshot and use interval overlap so overnight events into today appear.
@@ -485,8 +502,8 @@ struct TodayView: View {
                                         .font(.system(size: 11))
                                         .foregroundStyle(Theme.muted)
                                 } else if let s = VitalDate.parseISO(ev.occurrenceAt) {
-                                    let eStr = VitalDate.parseISO(ev.endsAt).map { " - \(VitalDate.shortTime($0))" } ?? ""
-                                    Text("\(VitalDate.shortTime(s))\(eStr)")
+                                    let eStr = VitalDate.parseISO(ev.endsAt).map { " - \(VitalDate.shortTime($0, timeZone: store.userTimeZone))" } ?? ""
+                                    Text("\(VitalDate.shortTime(s, timeZone: store.userTimeZone))\(eStr)")
                                         .font(.system(size: 11).monospacedDigit())
                                         .foregroundStyle(Theme.muted)
                                 }
@@ -839,7 +856,7 @@ private struct OutcomeDetailSheet: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Theme.ink)
                         ForEach(detail.habits) { habit in
-                            let target = habit.targetCount ?? max(1, habit.todayTotal)
+                            let target = habit.effectiveTarget
                             let done = habit.todayDone >= target
                             HStack(spacing: 8) {
                                 Button {

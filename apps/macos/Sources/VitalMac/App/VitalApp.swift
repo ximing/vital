@@ -348,6 +348,30 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
               !store.showQuickCreateInbox else {
             return event
         }
+        // Let visible child popovers / menus (e.g. schedule or tag popover) receive Escape / arrows / Space natively.
+        if mainWindow.childWindows?.contains(where: { $0.isVisible }) == true {
+            return event
+        }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        // Escape dismisses the shared task inspector drawer without interrupting active IME composition or controls.
+        if mods.isEmpty && event.keyCode == 53 && !event.isARepeat,
+           store.isInspectorOpen(in: store.activeSection) {
+            if let tv = mainWindow.firstResponder as? NSTextView {
+                if tv.hasMarkedText() {
+                    return event
+                }
+                mainWindow.makeFirstResponder(nil)
+                return nil
+            }
+            if let responder = mainWindow.firstResponder,
+               (responder is NSText || responder is NSControl) {
+                return event
+            }
+            store.closeTaskInspector()
+            return nil
+        }
+
         let isTodos = (store.activeSection == .todos)
         let isTodayInspector = (store.activeSection == .today && store.isInspectorOpen(in: .today))
         guard isTodos || isTodayInspector else {
@@ -358,7 +382,6 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
            (responder is NSTextView || responder is NSText || responder is NSControl) {
             return event
         }
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         // Up / Down arrows navigate tasks
         if mods.isEmpty && (event.keyCode == 126 || event.keyCode == 125) {
             let delta = event.keyCode == 126 ? -1 : 1
@@ -376,9 +399,10 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             Task { await store.toggleTaskCompletion(task) }
             return nil
         }
-        // Cmd+Delete deletes selected task (ignore key auto-repeat so holding key never cascades deletes)
+        // Cmd+Delete deletes selected task (ignore key auto-repeat and protect habit instances)
         if mods == [.command] && event.keyCode == 51 && !event.isARepeat,
-           let task = shortcutTargetTask(isTodos: isTodos) {
+           let task = shortcutTargetTask(isTodos: isTodos),
+           task.habitId == nil {
             Task { await store.deleteTask(task) }
             return nil
         }
@@ -592,7 +616,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if sender === mainWindow
             && store.online
             && store.hasUnsavedWork
-            && store.taskConflictMessage == nil
+            && !store.hasTaskConflicts
             && store.reportConflictMessage == nil {
             sender.orderOut(nil)
             store.windowVisible = false

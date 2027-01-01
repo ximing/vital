@@ -177,6 +177,11 @@ final class WindowTests: XCTestCase {
         let inboxStore = demoStore(authenticated: true); inboxStore.activeSection = .inbox
         let habitsStore = demoStore(authenticated: true); habitsStore.activeSection = .habits
         let reportsStore = demoStore(authenticated: true); reportsStore.activeSection = .reports
+        let reportsDrawerStore = demoStore(authenticated: true)
+        reportsDrawerStore.activeSection = .reports
+        if let firstToday = reportsDrawerStore.todayDashboard?.tasks.first {
+            reportsDrawerStore.openTaskInspector(task: firstToday, in: .reports)
+        }
 
         let alertState = StickyAlertState()
         alertState.push(StickyAlertItem(id: "a1", title: "提交架构评审", body: "距离会议开始还有 15 分钟", url: "/todos/lists/list-work?task=t-1"))
@@ -190,6 +195,7 @@ final class WindowTests: XCTestCase {
         _ = RootView(store: inboxStore)
         _ = RootView(store: habitsStore)
         _ = RootView(store: reportsStore)
+        _ = RootView(store: reportsDrawerStore)
         _ = SettingsView(store: todayStore)
         _ = DesktopWidgetBodyView(store: todayStore)
         _ = StickyAlertBodyView(state: alertState, onOpen: { _ in }, onSnooze: { _ in }, onDismiss: { _ in }, onDismissAll: {})
@@ -204,6 +210,7 @@ final class WindowTests: XCTestCase {
         try render(RootView(store: todayStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("today-dark.png"))
         try render(RootView(store: todayDrawerStore), size: CGSize(width: 1200, height: 780), dark: false, to: outDir?.appendingPathComponent("today-drawer-light.png"))
         try render(RootView(store: todayDrawerStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("today-drawer-dark.png"))
+        try render(RootView(store: todayDrawerStore), size: CGSize(width: 1360, height: 780), dark: true, to: outDir?.appendingPathComponent("today-drawer-docked-dark.png"))
         try render(RootView(store: todayDrawerStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("today-drawer-dark-940.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: false, to: outDir?.appendingPathComponent("todos-light.png"))
         try render(RootView(store: todosStore), size: CGSize(width: 1240, height: 780), dark: true, to: outDir?.appendingPathComponent("todos-dark.png"))
@@ -211,10 +218,12 @@ final class WindowTests: XCTestCase {
         try render(RootView(store: scheduleStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("schedule-dark.png"))
         try render(RootView(store: scheduleStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("schedule-dark-940.png"))
         try render(RootView(store: scheduleDrawerStore), size: CGSize(width: 1200, height: 780), dark: true, to: outDir?.appendingPathComponent("schedule-drawer-dark.png"))
+        try render(RootView(store: scheduleDrawerStore), size: CGSize(width: 1360, height: 780), dark: true, to: outDir?.appendingPathComponent("schedule-drawer-docked-dark.png"))
         try render(RootView(store: inboxStore), size: CGSize(width: 1180, height: 760), dark: false, to: outDir?.appendingPathComponent("inbox-light.png"))
         try render(RootView(store: reportsStore), size: CGSize(width: 1180, height: 760), dark: true, to: outDir?.appendingPathComponent("reports-dark.png"))
         try render(RootView(store: reportsStore), size: CGSize(width: 1040, height: 700), dark: true, to: outDir?.appendingPathComponent("reports-dark-1040.png"))
         try render(RootView(store: reportsStore), size: CGSize(width: 940, height: 680), dark: true, to: outDir?.appendingPathComponent("reports-dark-940.png"))
+        try render(RootView(store: reportsDrawerStore), size: CGSize(width: 1360, height: 780), dark: true, to: outDir?.appendingPathComponent("reports-drawer-dark.png"))
         try render(DesktopWidgetBodyView(store: todayStore), size: VitalWidgetPlacement.size, dark: false, to: outDir?.appendingPathComponent("widget-light.png"))
         try render(StickyAlertBodyView(state: alertState, onOpen: { _ in }, onSnooze: { _ in }, onCompleteTask: { _, _ in }, onDismiss: { _ in }, onDismissAll: {}), size: StickyAlertController.panelSize, dark: true, to: outDir?.appendingPathComponent("sticky-alert-dark.png"))
         try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 680), dark: false, to: outDir?.appendingPathComponent("settings-light.png"))

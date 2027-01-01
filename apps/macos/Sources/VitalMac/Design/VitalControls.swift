@@ -421,30 +421,37 @@ struct VitalDateField: View {
     @Binding var date: Date
     var isAllDay: Bool
     var isSet: Bool = true
+    var timeZone: TimeZone = .current
+    var commitImmediately: Bool = false
     var onEnable: (() -> Void)? = nil
     var onClear: (() -> Void)? = nil
 
     @State private var showPopover: Bool = false
     @State private var hovering: Bool = false
     @State private var draftDate: Date = Date()
+    @State private var originalDate: Date = Date()
     @State private var userModified: Bool = false
     @State private var committedExplicitly: Bool = false
 
     private var formattedValue: String {
         if !isSet { return placeholder }
-        let ymd = VitalDate.ymd(date).replacingOccurrences(of: "-", with: "/")
-        return isAllDay ? ymd : "\(ymd) \(VitalDate.shortTime(date))"
+        let ymd = VitalDate.ymd(date, timeZone: timeZone).replacingOccurrences(of: "-", with: "/")
+        return isAllDay ? ymd : "\(ymd) \(VitalDate.shortTime(date, timeZone: timeZone))"
     }
 
     private func commitDraft() {
-        date = draftDate
+        if date != draftDate {
+            date = draftDate
+        }
         if !isSet { onEnable?() }
     }
 
     var body: some View {
         HStack(spacing: 0) {
             Button {
-                draftDate = isSet ? date : Date()
+                let initial = isSet ? date : Date()
+                draftDate = initial
+                originalDate = initial
                 userModified = false
                 committedExplicitly = false
                 showPopover = true
@@ -501,9 +508,18 @@ struct VitalDateField: View {
             VitalDatePopoverContent(
                 date: $draftDate,
                 isAllDay: isAllDay,
-                onMutated: { userModified = true },
+                timeZone: timeZone,
+                onMutated: {
+                    userModified = true
+                    if commitImmediately {
+                        commitDraft()
+                    }
+                },
                 onCancel: {
                     committedExplicitly = true
+                    if commitImmediately && userModified && isSet && date != originalDate {
+                        date = originalDate
+                    }
                     userModified = false
                     showPopover = false
                 },
@@ -540,10 +556,17 @@ enum VitalTimeOptions {
 private struct VitalDatePopoverContent: View {
     @Binding var date: Date
     let isAllDay: Bool
+    let timeZone: TimeZone
     var onMutated: () -> Void
     var onCancel: () -> Void
     var onClear: (() -> Void)?
     var onDone: () -> Void
+
+    private var tzCalendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = timeZone
+        return c
+    }
 
     private var trackedDateBinding: Binding<Date> {
         Binding(
@@ -559,11 +582,12 @@ private struct VitalDatePopoverContent: View {
 
     private var hourBinding: Binding<Int> {
         Binding(
-            get: { Calendar.current.component(.hour, from: date) },
+            get: { tzCalendar.component(.hour, from: date) },
             set: { newHour in
-                var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                let cal = tzCalendar
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
                 comps.hour = newHour
-                if let d = Calendar.current.date(from: comps), d != date {
+                if let d = cal.date(from: comps), d != date {
                     date = d
                     onMutated()
                 }
@@ -573,11 +597,12 @@ private struct VitalDatePopoverContent: View {
 
     private var minuteBinding: Binding<Int> {
         Binding(
-            get: { Calendar.current.component(.minute, from: date) },
+            get: { tzCalendar.component(.minute, from: date) },
             set: { newMin in
-                var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                let cal = tzCalendar
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
                 comps.minute = newMin
-                if let d = Calendar.current.date(from: comps), d != date {
+                if let d = cal.date(from: comps), d != date {
                     date = d
                     onMutated()
                 }
@@ -599,6 +624,7 @@ private struct VitalDatePopoverContent: View {
             DatePicker("", selection: trackedDateBinding, displayedComponents: [.date])
                 .datePickerStyle(.graphical)
                 .labelsHidden()
+                .environment(\.timeZone, timeZone)
                 .tint(Theme.accent)
 
             if !isAllDay {
@@ -656,7 +682,7 @@ private struct VitalDatePopoverContent: View {
     }
 
     private func setDayOffset(_ days: Int) {
-        let cal = Calendar.current
+        let cal = tzCalendar
         let targetDay = cal.date(byAdding: .day, value: days, to: cal.startOfDay(for: Date())) ?? Date()
         var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
         let timeComps = cal.dateComponents([.hour, .minute], from: date)
@@ -827,8 +853,8 @@ enum VitalScheduleSummary {
                     let startDay = dayLabel(for: state.startDate, now: now, timeZone: timeZone)
                     return "\(startDay) – \(dueDay)"
                 } else {
-                    let sTime = VitalDate.shortTime(state.startDate)
-                    let dTime = VitalDate.shortTime(state.dueDate)
+                    let sTime = VitalDate.shortTime(state.startDate, timeZone: timeZone)
+                    let dTime = VitalDate.shortTime(state.dueDate, timeZone: timeZone)
                     if startYmd == dueYmd {
                         return sTime == dTime ? "\(dueDay) \(dTime)" : "\(dueDay) \(sTime)–\(dTime)"
                     }
@@ -836,10 +862,10 @@ enum VitalScheduleSummary {
                     return "\(startDay) \(sTime) – \(dueDay) \(dTime)"
                 }
             }
-            return state.isAllDay ? dueDay : "\(dueDay) \(VitalDate.shortTime(state.dueDate))"
+            return state.isAllDay ? dueDay : "\(dueDay) \(VitalDate.shortTime(state.dueDate, timeZone: timeZone))"
         }
         let startDay = dayLabel(for: state.startDate, now: now, timeZone: timeZone)
-        return state.isAllDay ? "\(startDay) 开始" : "\(startDay) \(VitalDate.shortTime(state.startDate)) 开始"
+        return state.isAllDay ? "\(startDay) 开始" : "\(startDay) \(VitalDate.shortTime(state.startDate, timeZone: timeZone)) 开始"
     }
 }
 
@@ -850,6 +876,7 @@ struct VitalTaskScheduleButton: View {
     var isDone: Bool = false
     var timeZone: TimeZone = .current
     var compact: Bool = false
+    var disabled: Bool = false
     var onCommit: (() -> Void)? = nil
 
     @State private var showPopover: Bool = false
@@ -885,13 +912,14 @@ struct VitalTaskScheduleButton: View {
             return Theme.surfaceMuted
         }()
         let borderColor: Color = {
-            if hovering || showPopover { return Theme.accent.opacity(0.45) }
+            if (hovering || showPopover) && !disabled { return Theme.accent.opacity(0.45) }
             if overdue { return Theme.danger.opacity(0.32) }
             if today { return Theme.accent.opacity(0.28) }
             return Theme.hairline
         }()
 
         Button {
+            guard !disabled else { return }
             draft = schedule
             userModified = false
             committedExplicitly = false
@@ -928,6 +956,8 @@ struct VitalTaskScheduleButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.65 : 1.0)
         .layoutPriority(2)
         .onHover { hovering = $0 }
         .onChange(of: showPopover) { _, open in
@@ -973,12 +1003,17 @@ private struct VitalTaskSchedulePopoverContent: View {
     var onClear: () -> Void
     var onDone: () -> Void
 
+    private var tzCalendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = timeZone
+        return c
+    }
+
     private var calendarDateBinding: Binding<Date> {
         Binding(
             get: { draft.hasDueDate ? draft.dueDate : (draft.hasStartDate ? draft.startDate : Date()) },
             set: { next in
-                var cal = Calendar.current
-                cal.timeZone = timeZone
+                let cal = tzCalendar
                 let dayComps = cal.dateComponents([.year, .month, .day], from: next)
                 let prevTime = cal.dateComponents([.hour, .minute], from: draft.hasDueDate ? draft.dueDate : Date())
                 var merged = dayComps
@@ -995,11 +1030,12 @@ private struct VitalTaskSchedulePopoverContent: View {
 
     private func hourBinding(for keyPath: WritableKeyPath<TaskScheduleState, Date>) -> Binding<Int> {
         Binding(
-            get: { Calendar.current.component(.hour, from: draft[keyPath: keyPath]) },
+            get: { tzCalendar.component(.hour, from: draft[keyPath: keyPath]) },
             set: { newHour in
-                var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: draft[keyPath: keyPath])
+                let cal = tzCalendar
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: draft[keyPath: keyPath])
                 comps.hour = newHour
-                if let d = Calendar.current.date(from: comps), d != draft[keyPath: keyPath] {
+                if let d = cal.date(from: comps), d != draft[keyPath: keyPath] {
                     draft[keyPath: keyPath] = d
                     onMutated()
                 }
@@ -1009,11 +1045,12 @@ private struct VitalTaskSchedulePopoverContent: View {
 
     private func minuteBinding(for keyPath: WritableKeyPath<TaskScheduleState, Date>) -> Binding<Int> {
         Binding(
-            get: { Calendar.current.component(.minute, from: draft[keyPath: keyPath]) },
+            get: { tzCalendar.component(.minute, from: draft[keyPath: keyPath]) },
             set: { newMin in
-                var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: draft[keyPath: keyPath])
+                let cal = tzCalendar
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: draft[keyPath: keyPath])
                 comps.minute = newMin
-                if let d = Calendar.current.date(from: comps), d != draft[keyPath: keyPath] {
+                if let d = cal.date(from: comps), d != draft[keyPath: keyPath] {
                     draft[keyPath: keyPath] = d
                     onMutated()
                 }
@@ -1037,10 +1074,10 @@ private struct VitalTaskSchedulePopoverContent: View {
                 } else if token == "due" {
                     draft.reminderMode = "due"
                 } else if token == "custom" {
-                    draft.reminderMode = "custom"
-                    if draft.customReminderDate.timeIntervalSince1970 < 1000 {
+                    if draft.reminderMode != "custom" {
                         draft.customReminderDate = draft.dueDate.addingTimeInterval(-900)
                     }
+                    draft.reminderMode = "custom"
                 } else if token.hasPrefix("offset:"), let mins = Int(token.dropFirst("offset:".count)) {
                     draft.reminderMode = "offset"
                     draft.reminderOffsetMinutes = mins
@@ -1134,6 +1171,7 @@ private struct VitalTaskSchedulePopoverContent: View {
             DatePicker("", selection: calendarDateBinding, displayedComponents: [.date])
                 .datePickerStyle(.graphical)
                 .labelsHidden()
+                .environment(\.timeZone, timeZone)
                 .tint(Theme.accent)
 
             Divider().overlay(Theme.hairline)
@@ -1179,6 +1217,8 @@ private struct VitalTaskSchedulePopoverContent: View {
                         ),
                         isAllDay: draft.isAllDay,
                         isSet: true,
+                        timeZone: timeZone,
+                        commitImmediately: true,
                         onClear: {
                             draft.hasStartDate = false
                             onMutated()
@@ -1235,7 +1275,9 @@ private struct VitalTaskSchedulePopoverContent: View {
                             }
                         ),
                         isAllDay: false,
-                        isSet: true
+                        isSet: true,
+                        timeZone: timeZone,
+                        commitImmediately: true
                     )
                 }
             }
@@ -1292,15 +1334,13 @@ private struct VitalTaskSchedulePopoverContent: View {
     }
 
     private func offsetYmd(_ days: Int) -> String {
-        var cal = Calendar.current
-        cal.timeZone = timeZone
+        let cal = tzCalendar
         let target = cal.date(byAdding: .day, value: days, to: Date()) ?? Date()
         return VitalDate.ymd(target, timeZone: timeZone)
     }
 
     private func setDayOffset(_ days: Int) {
-        var cal = Calendar.current
-        cal.timeZone = timeZone
+        let cal = tzCalendar
         let targetDay = cal.date(byAdding: .day, value: days, to: cal.startOfDay(for: Date())) ?? Date()
         var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
         let timeComps = cal.dateComponents([.hour, .minute], from: draft.dueDate)
@@ -1314,7 +1354,7 @@ private struct VitalTaskSchedulePopoverContent: View {
     }
 
     private func ensureReasonableTime(for keyPath: WritableKeyPath<TaskScheduleState, Date>) {
-        let cal = Calendar.current
+        let cal = tzCalendar
         var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: draft[keyPath: keyPath])
         if comps.hour == 0 && comps.minute == 0 {
             comps.hour = 9
@@ -1395,6 +1435,23 @@ struct VitalPriorityMenuButton: View {
     }
 }
 
+/// Tight-hugging max-width cap layout: hugs short content tightly while clamping wide content at `maxWidth`.
+private struct VitalMaxWidthContainer: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let sub = subviews.first else { return .zero }
+        let clamped = ProposedViewSize(width: min(proposal.width ?? maxWidth, maxWidth), height: proposal.height)
+        let size = sub.sizeThatFits(clamped)
+        return CGSize(width: min(size.width, maxWidth), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let sub = subviews.first else { return }
+        sub.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
 /// Compact Mineral Garden toolbar List selector pill (shared by TaskDetailEditor & QuickCreateTaskSheet).
 struct VitalCompactListMenu: View {
     let options: [VitalMenuOption<String>]
@@ -1440,30 +1497,32 @@ struct VitalCompactListMenu: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.muted)
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(Theme.tertiary)
+            VitalMaxWidthContainer(maxWidth: maxWidth) {
+                HStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.muted)
+                    Text(label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.tertiary)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 27)
+                .background(
+                    hovering && !disabled ? Theme.surfaceMuted : Theme.surfaceMuted.opacity(0.55),
+                    in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .strokeBorder(hovering && !disabled ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .frame(height: 27)
-            .background(
-                hovering && !disabled ? Theme.surfaceMuted : Theme.surfaceMuted.opacity(0.55),
-                in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .strokeBorder(hovering && !disabled ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -1496,47 +1555,97 @@ struct VitalTaskQuickAddBar: View {
     @State private var initializedSchedule: Bool = false
     @State private var submitting: Bool = false
 
-    var body: some View {
-        HStack(spacing: compact ? 6 : 8) {
-            Image(systemName: useAI ? "sparkles" : "plus.circle.fill")
-                .font(.system(size: compact ? 15 : 16))
-                .foregroundStyle(Theme.accent)
+    private var canShowSubmit: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || submitting
+    }
 
-            TextField(useAI ? aiPlaceholder : placeholder, text: $title)
-                .textFieldStyle(.plain)
-                .font(.system(size: compact ? 13 : 14))
-                .foregroundStyle(Theme.ink)
-                .onSubmit { submit() }
-
-            if !useAI {
-                VitalTaskScheduleButton(
-                    schedule: $schedule,
-                    timeZone: store.userTimeZone,
-                    compact: true
-                )
-                VitalPriorityMenuButton(priority: $priority, compact: true)
-            }
-
-            if showAIToggle {
-                VitalToggleChip(label: "AI 解析", icon: "sparkles", isOn: $useAI)
-            }
-
-            if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || submitting {
-                Button {
-                    submit()
-                } label: {
-                    if submitting {
-                        ProgressView().controlSize(.mini).tint(Theme.onAccent)
-                    } else {
-                        Text("添加")
-                    }
-                }
-                .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                .disabled(submitting)
+    private var submitButton: some View {
+        Button {
+            submit()
+        } label: {
+            if submitting {
+                ProgressView().controlSize(.mini).tint(Theme.onAccent)
+            } else {
+                Text("添加")
             }
         }
-        .padding(.horizontal, compact ? 10 : 14)
-        .padding(.vertical, compact ? 7 : 9)
+        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+        .disabled(submitting)
+    }
+
+    var body: some View {
+        Group {
+            if compact {
+                // 2-row card composer for narrow Todos column (aligned with Web QuickAdd variant="card")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 7) {
+                        Image(systemName: useAI ? "sparkles" : "plus.circle.fill")
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(Theme.accent)
+
+                        TextField(useAI ? aiPlaceholder : placeholder, text: $title)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.ink)
+                            .onSubmit { submit() }
+                    }
+
+                    HStack(spacing: 6) {
+                        if !useAI {
+                            VitalTaskScheduleButton(
+                                schedule: $schedule,
+                                timeZone: store.userTimeZone,
+                                compact: true
+                            )
+                            VitalPriorityMenuButton(priority: $priority, compact: true)
+                        }
+
+                        if showAIToggle {
+                            VitalToggleChip(label: "AI 解析", icon: "sparkles", isOn: $useAI)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if canShowSubmit {
+                            submitButton
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: useAI ? "sparkles" : "plus.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.accent)
+
+                    TextField(useAI ? aiPlaceholder : placeholder, text: $title)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.ink)
+                        .onSubmit { submit() }
+
+                    if !useAI {
+                        VitalTaskScheduleButton(
+                            schedule: $schedule,
+                            timeZone: store.userTimeZone,
+                            compact: true
+                        )
+                        VitalPriorityMenuButton(priority: $priority, compact: true)
+                    }
+
+                    if showAIToggle {
+                        VitalToggleChip(label: "AI 解析", icon: "sparkles", isOn: $useAI)
+                    }
+
+                    if canShowSubmit {
+                        submitButton
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+            }
+        }
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
@@ -1554,6 +1663,11 @@ struct VitalTaskQuickAddBar: View {
             }
         }
         .onChange(of: targetListId) { _, _ in
+            if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resetSchedule()
+            }
+        }
+        .onChange(of: store.currentDayKey) { _, _ in
             if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 resetSchedule()
             }
@@ -1606,6 +1720,8 @@ struct VitalTaskQuickAddBar: View {
             )
             if case .failed = res, title.isEmpty {
                 title = text
+                priority = chosenPriority
+                schedule = activeSchedule
             }
         }
     }
@@ -1617,26 +1733,33 @@ struct VitalTaskRescheduleMenu: View {
     @ObservedObject var store: VitalStore
 
     var body: some View {
-        Menu("改期") {
-            Button("今天") {
-                let fields = TodosView.rescheduleFields(for: task, targetDay: Date())
-                Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
-            }
-            Button("明天") {
-                let tmr = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                let fields = TodosView.rescheduleFields(for: task, targetDay: tmr)
-                Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
-            }
-            Button("下周一") {
-                let mon = VitalDate.nextMonday(from: Date(), timeZone: store.userTimeZone)
-                let fields = TodosView.rescheduleFields(for: task, targetDay: mon)
-                Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
-            }
-            if task.dueAt != nil || task.startAt != nil {
-                Divider()
-                Button("清除日期") {
-                    let clearFields = TodosView.clearDueFields(for: task)
-                    Task { _ = await store.updateTask(task, fields: clearFields, draftMode: .mergeExternalPatch) }
+        if task.calendarKey == nil && task.habitId == nil {
+            Menu("改期") {
+                Button("今天") {
+                    let tz = store.userTimeZone
+                    let fields = TodosView.rescheduleFields(for: task, targetDay: Date(), timeZone: tz)
+                    Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
+                }
+                Button("明天") {
+                    let tz = store.userTimeZone
+                    var cal = Calendar(identifier: .gregorian)
+                    cal.timeZone = tz
+                    let tmr = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                    let fields = TodosView.rescheduleFields(for: task, targetDay: tmr, timeZone: tz)
+                    Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
+                }
+                Button("下周一") {
+                    let tz = store.userTimeZone
+                    let mon = VitalDate.nextMonday(from: Date(), timeZone: tz)
+                    let fields = TodosView.rescheduleFields(for: task, targetDay: mon, timeZone: tz)
+                    Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
+                }
+                if task.dueAt != nil || task.startAt != nil {
+                    Divider()
+                    Button("清除日期") {
+                        let clearFields = TodosView.clearDueFields(for: task)
+                        Task { _ = await store.updateTask(task, fields: clearFields, draftMode: .mergeExternalPatch) }
+                    }
                 }
             }
         }

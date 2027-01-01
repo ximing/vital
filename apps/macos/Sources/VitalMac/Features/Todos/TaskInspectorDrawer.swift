@@ -1,39 +1,58 @@
 import AppKit
 import SwiftUI
 
-/// Reusable non-blocking right-side floating task inspector drawer shared across `TodayView`, `ScheduleView`, and `InboxView`.
+/// Reusable right-side task inspector drawer shared across `TodayView`, `ScheduleView`, `InboxView`, and `ReportsView`.
 /// Reuses `TaskDetailEditor` directly with zero duplicated editor logic:
-/// - Does NOT place an opaque click-blocking scrim over the left list, so clicking another task on the left
-///   immediately hot-swaps the drawer in 1 single click.
-/// - Pressing `Esc` or clicking `×` dismisses cleanly (and empty background clicks can also call `store.closeTaskInspector()`).
+/// - Zero idle overhead: when closed, returns `content` directly with no `GeometryReader` wrapper.
+/// - Wide windows (`>= 980pt` content width): docks as a non-occluding split-pane alongside `content` so left views stay 100% visible & clickable.
+/// - Narrow windows (`< 980pt` content width): presents as a floating trailing card without an opaque click-blocking scrim.
+/// - Escape dismissal is handled centrally in `VitalApp.handleLocalKeyDown` (IME & child-popover safe).
 struct TaskInspectorDrawerModifier: ViewModifier {
     @ObservedObject var store: VitalStore
     let section: AppSection
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         let isOpen = store.isInspectorOpen(in: section)
-        GeometryReader { geo in
-            ZStack(alignment: .trailing) {
-                content
+        if !isOpen {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            GeometryReader { geo in
+                if geo.size.width >= 980 {
+                    let drawerWidth = min(460, max(380, geo.size.width * 0.39))
+                    HStack(spacing: 0) {
+                        content
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Divider()
+                            .overlay(Theme.hairline)
+                        drawerBody
+                            .frame(width: drawerWidth)
+                            .frame(maxHeight: .infinity)
+                            .background(Theme.surface)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    let drawerWidth = min(470, max(360, geo.size.width * 0.54))
+                    ZStack(alignment: .trailing) {
+                        content
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if isOpen {
-                    let drawerWidth = min(500, max(390, geo.size.width * 0.46))
-                    drawerBody
-                        .frame(width: drawerWidth)
-                        .frame(maxHeight: .infinity)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Theme.hairline, lineWidth: 1)
-                        )
-                        .shadow(color: .black.opacity(0.24), radius: 26, x: -6, y: 4)
-                        .shadow(color: .black.opacity(0.08), radius: 6, x: -1, y: 1)
-                        .padding(10)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        drawerBody
+                            .frame(width: drawerWidth)
+                            .frame(maxHeight: .infinity)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Theme.hairline, lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(0.24), radius: 26, x: -6, y: 4)
+                            .shadow(color: .black.opacity(0.08), radius: 6, x: -1, y: 1)
+                            .padding(10)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .animation(.easeOut(duration: 0.18), value: isOpen)
         }
     }
 
@@ -77,7 +96,6 @@ struct TaskInspectorDrawerModifier: ViewModifier {
                             .background(Theme.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(.escape, modifiers: [])
                     .help("关闭详情 (Esc)")
                 }
                 .padding(.horizontal, 14)

@@ -69,7 +69,7 @@ struct HabitsView: View {
     }
 
     private func habitCard(_ habit: VitalHabit, days35: [String]) -> some View {
-        let target = habit.targetCount ?? max(1, habit.todayTotal)
+        let target = habit.effectiveTarget
         let done = habit.todayDone >= target
         let dayMap = store.habitCheckins[habit.id] ?? [:]
 

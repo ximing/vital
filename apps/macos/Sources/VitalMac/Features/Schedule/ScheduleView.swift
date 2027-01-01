@@ -16,8 +16,14 @@ struct ScheduleView: View {
 
     private let hourHeight: CGFloat = 54
 
+    private var tzCalendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = store.userTimeZone
+        return c
+    }
+
     private var visibleDays: [Date] {
-        let cal = Calendar.current
+        let cal = tzCalendar
         if store.scheduleMode == .day {
             return [cal.startOfDay(for: store.scheduleAnchorDate)]
         }
@@ -48,75 +54,101 @@ struct ScheduleView: View {
     }
 
     private var toolbarHeader: some View {
-        HStack(spacing: 12) {
+        let isDrawerOpen = store.isInspectorOpen(in: .schedule)
+        return HStack(spacing: 8) {
             Text("日程")
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 19, weight: .bold))
                 .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Button { shiftPeriod(-1) } label: {
-                    Image(systemName: "chevron.left").frame(width: 24, height: 24)
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .buttonStyle(.plain)
+                .help(store.scheduleMode == .day ? "上一天" : "上一周")
 
-                Button("今天") {
+                Button {
                     store.scheduleAnchorDate = Date()
                     Task { await store.refreshSchedule() }
-                }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-
-                Button { shiftPeriod(1) } label: {
-                    Image(systemName: "chevron.right").frame(width: 24, height: 24)
-                }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-            }
-
-            if let first = visibleDays.first, let last = visibleDays.last {
-                Text(store.scheduleMode == .day ? VitalDate.fullHeader(first) : "\(VitalDate.shortDate(first)) – \(VitalDate.shortDate(last))")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-
-            Spacer(minLength: 6)
-
-            HStack(spacing: 6) {
-                let authState = store.calendarAuthState
-                Image(systemName: store.calendarSyncEnabled && authState == .authorized ? "calendar.badge.checkmark" : "calendar")
-                    .foregroundStyle(authState == .denied ? Theme.warning : (store.calendarSyncEnabled ? Theme.accent : Theme.muted))
-                    .help(store.calendarSyncEnabled ? store.calendarSyncStatus : "系统日历同步未开启")
-
-                let syncButtonTitle: String = {
-                    if authState == .denied || authState == .restricted {
-                        return "系统日历权限"
-                    }
-                    return store.calendarSyncEnabled ? "立即同步" : "开启同步"
-                }()
-
-                Button(syncButtonTitle) {
-                    if authState == .denied || authState == .restricted {
-                        Task {
-                            _ = await store.calendarService.openSystemCalendarPrivacySettingsEnsuringEntry()
-                            store.refreshCalendarAuthState()
-                        }
-                    } else if !store.calendarSyncEnabled {
-                        store.calendarSyncEnabled = true
-                    } else {
-                        Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
-                    }
+                } label: {
+                    Text("今天")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 .fixedSize(horizontal: true, vertical: false)
-                .help(store.calendarSyncEnabled ? store.calendarSyncStatus : "只读同步 macOS 系统日历未来 8 天日程")
+
+                Button { shiftPeriod(1) } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(store.scheduleMode == .day ? "下一天" : "下一周")
             }
+
+            if let first = visibleDays.first, let last = visibleDays.last {
+                Text(
+                    store.scheduleMode == .day
+                        ? VitalDate.fullHeader(first, timeZone: store.userTimeZone)
+                        : "\(VitalDate.shortDate(first, timeZone: store.userTimeZone)) – \(VitalDate.shortDate(last, timeZone: store.userTimeZone))"
+                )
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.9)
+            }
+
+            Spacer(minLength: 4)
+
+            let authState = store.calendarAuthState
+            let syncButtonTitle: String = {
+                if authState == .denied || authState == .restricted {
+                    return isDrawerOpen ? "日历权限" : "系统日历权限"
+                }
+                return store.calendarSyncEnabled ? (isDrawerOpen ? "同步" : "立即同步") : (isDrawerOpen ? "日历同步" : "开启同步")
+            }()
+
+            Button {
+                if authState == .denied || authState == .restricted {
+                    Task {
+                        _ = await store.calendarService.openSystemCalendarPrivacySettingsEnsuringEntry()
+                        store.refreshCalendarAuthState()
+                    }
+                } else if !store.calendarSyncEnabled {
+                    store.calendarSyncEnabled = true
+                } else {
+                    Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: store.calendarSyncEnabled && authState == .authorized ? "calendar.badge.checkmark" : "calendar")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(authState == .denied ? Theme.warning : (store.calendarSyncEnabled ? Theme.accent : Theme.muted))
+                    Text(syncButtonTitle)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            .fixedSize(horizontal: true, vertical: false)
+            .help(store.calendarSyncEnabled ? store.calendarSyncStatus : "只读同步 macOS 系统日历未来 8 天日程")
 
             VitalSegmentedControl(
                 options: VitalStore.ScheduleMode.allCases.map { VitalSegmentedOption(value: $0, label: $0.rawValue) },
                 selection: $store.scheduleMode,
                 compact: true
             )
-            .frame(width: 92)
+            .frame(width: 72)
             .onChange(of: store.scheduleMode) { _, _ in
                 Task { await store.refreshSchedule() }
             }
@@ -124,19 +156,20 @@ struct ScheduleView: View {
             Button {
                 draftSheetContext = NewEventContext(start: Date(), allDay: false)
             } label: {
-                Label("新建日程", systemImage: "plus")
+                Label(isDrawerOpen ? "新建" : "新建日程", systemImage: "plus")
             }
             .buttonStyle(VitalPrimaryButtonStyle(compact: true))
             .fixedSize(horizontal: true, vertical: false)
+            .help("新建日程")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
         .background(Theme.surface)
     }
 
     private var allDayStrip: some View {
-        let cal = Calendar.current
-        let todayKey = VitalDate.ymd()
+        let cal = tzCalendar
+        let todayKey = VitalDate.ymd(Date(), timeZone: store.userTimeZone)
         return HStack(spacing: 0) {
             Text("全天")
                 .font(.system(size: 11))
@@ -147,16 +180,17 @@ struct ScheduleView: View {
             ForEach(visibleDays, id: \.self) { day in
                 let dayStart = cal.startOfDay(for: day)
                 let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
-                let isToday = VitalDate.ymd(day) == todayKey
+                let dayKey = VitalDate.ymd(day, timeZone: store.userTimeZone)
+                let isToday = dayKey == todayKey
                 let allDayItems = store.calendarInstances.filter { inst in
                     guard inst.isAllDay, let start = VitalDate.parseISO(inst.occurrenceAt) else { return false }
                     if let end = VitalDate.parseISO(inst.endsAt), end > start {
                         return start < dayEnd && end > dayStart
                     }
-                    return VitalDate.ymd(start) == VitalDate.ymd(day)
+                    return VitalDate.ymd(start, timeZone: store.userTimeZone) == dayKey
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(VitalDate.dayHeader(day))
+                    Text(VitalDate.dayHeader(day, timeZone: store.userTimeZone))
                         .font(.system(size: 12, weight: isToday ? .bold : .medium))
                         .foregroundStyle(isToday ? Theme.accent : Theme.muted)
                     ForEach(allDayItems.prefix(3)) { item in
@@ -185,7 +219,6 @@ struct ScheduleView: View {
                         .buttonStyle(.plain)
                     }
                     if allDayItems.count > 3 {
-                        let dayKey = VitalDate.ymd(day)
                         Button("+\(allDayItems.count - 3) 更多") {
                             expandedAllDayKey = dayKey
                         }
@@ -198,7 +231,7 @@ struct ScheduleView: View {
                             set: { if !$0 { expandedAllDayKey = nil } }
                         ), arrowEdge: .bottom) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("\(VitalDate.dayHeader(day)) 全部全天日程（\(allDayItems.count)）")
+                                Text("\(VitalDate.dayHeader(day, timeZone: store.userTimeZone)) 全部全天日程（\(allDayItems.count)）")
                                     .font(.system(size: 12.5, weight: .bold))
                                     .foregroundStyle(Theme.ink)
                                 ForEach(allDayItems) { item in
@@ -240,6 +273,11 @@ struct ScheduleView: View {
                 .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
+                    if store.isInspectorOpen(in: .schedule) {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        store.closeTaskInspector()
+                        return
+                    }
                     draftSheetContext = NewEventContext(start: day, allDay: true)
                 }
                 .overlay(alignment: .leading) {
@@ -285,7 +323,7 @@ struct ScheduleView: View {
                 .padding(.vertical, 10)
             }
             .onAppear {
-                let currentHour = Calendar.current.component(.hour, from: Date())
+                let currentHour = tzCalendar.component(.hour, from: Date())
                 let targetHour = max(7, min(18, currentHour - 2))
                 proxy.scrollTo("hour-\(targetHour)", anchor: .top)
             }
@@ -297,10 +335,10 @@ struct ScheduleView: View {
     }
 
     private func dayTimelineColumn(_ day: Date) -> some View {
-        let cal = Calendar.current
+        let cal = tzCalendar
         let dayStart = cal.startOfDay(for: day)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
-        let isToday = VitalDate.ymd(day) == VitalDate.ymd()
+        let isToday = VitalDate.ymd(day, timeZone: store.userTimeZone) == VitalDate.ymd(Date(), timeZone: store.userTimeZone)
         let placements = ScheduleLayout.layoutDayEvents(store.calendarInstances, dayStart: dayStart, dayEnd: dayEnd)
 
         return GeometryReader { geo in
@@ -312,6 +350,11 @@ struct ScheduleView: View {
                             .frame(height: hourHeight)
                             .contentShape(Rectangle())
                             .onTapGesture {
+                                if store.isInspectorOpen(in: .schedule) {
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
+                                    store.closeTaskInspector()
+                                    return
+                                }
                                 if let slot = cal.date(byAdding: .hour, value: hour, to: dayStart) {
                                     draftSheetContext = NewEventContext(start: slot, allDay: false)
                                 }
@@ -366,7 +409,7 @@ struct ScheduleView: View {
                                     .lineLimit(h < 36 ? 1 : 2)
                             }
                             if h >= 36 || isDraggingThis {
-                                Text("\(VitalDate.shortTime(displayStart)) – \(VitalDate.shortTime(displayEnd))")
+                                Text("\(VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)) – \(VitalDate.shortTime(displayEnd, timeZone: store.userTimeZone))")
                                     .font(.system(size: 10).monospacedDigit())
                                     .foregroundStyle(isDraggingThis ? Theme.accent : Theme.muted)
                                     .lineLimit(1)
@@ -422,13 +465,35 @@ struct ScheduleView: View {
                             }
                     )
                     .contextMenu {
-                        Button("在右侧浮层查看") {
-                            openInstanceInDrawer(block.instance)
-                        }
-                        Button("在待办页查看") {
-                            openInstanceInTodos(block.instance)
-                        }
-                        if !isCalendarMirror {
+                        if isHabitBlock {
+                            Button("查看习惯详情") {
+                                openInstanceInDrawer(block.instance)
+                            }
+                            Button("在习惯页管理") {
+                                store.closeTaskInspector()
+                                store.activeSection = .habits
+                                Task { await store.refreshHabits() }
+                            }
+                            Divider()
+                            Button(isDone ? "标记为未完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                                toggleInstanceCompletion(block.instance)
+                            }
+                        } else if isCalendarMirror {
+                            Button("在右侧浮层查看") {
+                                openInstanceInDrawer(block.instance)
+                            }
+                            Button("在待办页查看") {
+                                openInstanceInTodos(block.instance)
+                            }
+                            Divider()
+                            Text("标题与时间由系统日历同步")
+                        } else {
+                            Button("在右侧浮层查看") {
+                                openInstanceInDrawer(block.instance)
+                            }
+                            Button("在待办页查看") {
+                                openInstanceInTodos(block.instance)
+                            }
                             Button(isDone ? "标记为未完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
                                 toggleInstanceCompletion(block.instance)
                             }
@@ -439,17 +504,13 @@ struct ScheduleView: View {
                             Button("推迟 30 分钟") {
                                 shiftInstance(block, bySeconds: 1800)
                             }
-                            if !isHabitBlock {
-                                Button("推迟到明天此时") {
-                                    shiftInstance(block, bySeconds: 86_400)
-                                }
+                            Button("推迟到明天此时") {
+                                shiftInstance(block, bySeconds: 86_400)
                             }
                             Divider()
                             Button("删除日程", role: .destructive) {
                                 deleteInstance(block.instance)
                             }
-                        } else {
-                            Text("系统日历镜像（只读）")
                         }
                     }
                     .offset(x: xOffset, y: y)
@@ -479,7 +540,7 @@ struct ScheduleView: View {
     private func shiftInstance(_ block: ScheduleBlockPlacement, bySeconds: TimeInterval) {
         Task {
             // Read-only fetch avoids wiping any unsaved TaskDraft for this task.
-            var target = store.tasks.first(where: { $0.id == block.instance.taskId })
+            var target = store.cachedTask(id: block.instance.taskId)
             if target == nil {
                 target = await store.fetchTaskReadOnly(id: block.instance.taskId)
             }
@@ -492,15 +553,15 @@ struct ScheduleView: View {
             var fields: [String: Any] = ["isAllDay": false]
             var shiftedAny = false
             if let origStart = VitalDate.parseISO(existing.startAt) {
-                fields["startAt"] = VitalDate.formatISO(origStart.addingTimeInterval(bySeconds))
+                fields["startAt"] = VitalDate.formatISO(origStart.addingTimeInterval(bySeconds), timeZone: store.userTimeZone)
                 shiftedAny = true
             }
             if let origDue = VitalDate.parseISO(existing.dueAt) {
-                fields["dueAt"] = VitalDate.formatISO(origDue.addingTimeInterval(bySeconds))
+                fields["dueAt"] = VitalDate.formatISO(origDue.addingTimeInterval(bySeconds), timeZone: store.userTimeZone)
                 shiftedAny = true
             }
             if !shiftedAny, let rawStart = VitalDate.parseISO(block.instance.occurrenceAt) {
-                fields["dueAt"] = VitalDate.formatISO(rawStart.addingTimeInterval(bySeconds))
+                fields["dueAt"] = VitalDate.formatISO(rawStart.addingTimeInterval(bySeconds), timeZone: store.userTimeZone)
             }
             _ = await store.shiftCalendarTask(id: existing.id, fields: fields, expectedUpdatedAt: existing.updatedAt)
         }
@@ -508,7 +569,7 @@ struct ScheduleView: View {
 
     private func toggleInstanceCompletion(_ inst: CalendarInstance) {
         Task {
-            var task = store.tasks.first(where: { $0.id == inst.taskId })
+            var task = store.cachedTask(id: inst.taskId)
             if task == nil { task = await store.fetchTaskReadOnly(id: inst.taskId) }
             guard let task else { return }
             await store.toggleTaskCompletion(task)
@@ -517,7 +578,7 @@ struct ScheduleView: View {
 
     private func deleteInstance(_ inst: CalendarInstance) {
         Task {
-            var task = store.tasks.first(where: { $0.id == inst.taskId })
+            var task = store.cachedTask(id: inst.taskId)
             if task == nil { task = await store.fetchTaskReadOnly(id: inst.taskId) }
             guard let task else { return }
             await store.deleteTask(task)
@@ -526,7 +587,7 @@ struct ScheduleView: View {
 
     private func shiftPeriod(_ delta: Int) {
         let step = store.scheduleMode == .day ? delta : delta * 7
-        if let next = Calendar.current.date(byAdding: .day, value: step, to: store.scheduleAnchorDate) {
+        if let next = tzCalendar.date(byAdding: .day, value: step, to: store.scheduleAnchorDate) {
             store.scheduleAnchorDate = next
             Task { await store.refreshSchedule() }
         }
@@ -577,7 +638,7 @@ private struct NewScheduleEventSheet: View {
                     Text("开始时间")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Theme.muted)
-                    VitalDateField(placeholder: "开始时间", date: $eventStart, isAllDay: eventAllDay)
+                    VitalDateField(placeholder: "开始时间", date: $eventStart, isAllDay: eventAllDay, timeZone: store.userTimeZone)
                         .onChange(of: eventStart) { _, next in
                             if eventEnd <= next {
                                 eventEnd = next.addingTimeInterval(3600)
@@ -591,7 +652,7 @@ private struct NewScheduleEventSheet: View {
                         Text("结束时间")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(Theme.muted)
-                        VitalDateField(placeholder: "结束时间", date: $eventEnd, isAllDay: false)
+                        VitalDateField(placeholder: "结束时间", date: $eventEnd, isAllDay: false, timeZone: store.userTimeZone)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -624,7 +685,7 @@ private struct NewScheduleEventSheet: View {
             let finalEnd = max(eventEnd, eventStart.addingTimeInterval(900))
             let res = await store.createTaskQuickWithResult(
                 title: t,
-                dueYmd: eventAllDay ? VitalDate.ymd(eventStart) : nil,
+                dueYmd: eventAllDay ? VitalDate.ymd(eventStart, timeZone: store.userTimeZone) : nil,
                 dueAt: eventAllDay ? nil : finalEnd,
                 startAt: eventAllDay ? nil : eventStart,
                 isAllDay: eventAllDay

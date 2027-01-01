@@ -232,7 +232,7 @@ final class ProtocolTests: XCTestCase {
             completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
             createdAt: "2026-12-31T08:00:00Z", updatedAt: "2026-12-31T08:00:00Z"
         )
-        let fields = TodosView.rescheduleFields(for: timedTask, targetDay: nextDay, calendar: cal)
+        let fields = TodosView.rescheduleFields(for: timedTask, targetDay: nextDay, timeZone: cal.timeZone)
         XCTAssertEqual(fields["isAllDay"] as? Bool, false)
         let newDue = VitalDate.parseISO(fields["dueAt"] as? String)
         let newStart = VitalDate.parseISO(fields["startAt"] as? String)
@@ -295,7 +295,7 @@ final class ProtocolTests: XCTestCase {
 
         // Today timed
         let todayTimed = TaskScheduleState(hasDueDate: true, dueDate: todayAfternoon, isAllDay: false)
-        XCTAssertEqual(VitalScheduleSummary.label(for: todayTimed, now: now, timeZone: tz), "今天 \(VitalDate.shortTime(todayAfternoon))")
+        XCTAssertEqual(VitalScheduleSummary.label(for: todayTimed, now: now, timeZone: tz), "今天 \(VitalDate.shortTime(todayAfternoon, timeZone: tz))")
         XCTAssertTrue(VitalScheduleSummary.isToday(todayTimed, now: now, timeZone: tz))
         XCTAssertFalse(VitalScheduleSummary.isOverdue(todayTimed, isDone: false, now: now, timeZone: tz))
 
@@ -347,5 +347,103 @@ final class ProtocolTests: XCTestCase {
             XCTAssertEqual(cal.component(.hour, from: candidate), 0)
             XCTAssertEqual(cal.component(.minute, from: candidate), 0)
         }
+    }
+
+    @MainActor
+    func testTimezoneAwareDateFormattingAndReschedule() throws {
+        let shanghai = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let auckland = try XCTUnwrap(TimeZone(identifier: "Pacific/Auckland"))
+
+        // 1. `VitalDate.relativeDueLabel` formats both day label and clock time consistently in explicit timezones.
+        // `now` = 2026-12-31T10:00:00Z (Shanghai: Dec 31 18:00; Los Angeles: Dec 31 02:00)
+        // `due` = 2026-12-31T17:30:00Z (Shanghai: Jan 01 01:30 -> "明天 01:30"; Los Angeles: Dec 31 09:30 -> "今天 09:30")
+        let now = try XCTUnwrap(VitalDate.parseISO("2026-12-31T10:00:00Z"))
+        let futureDueISO = "2026-12-31T17:30:00Z"
+        let futureDueDate = try XCTUnwrap(VitalDate.parseISO(futureDueISO))
+
+        let shanghaiLabel = try XCTUnwrap(VitalDate.relativeDueLabel(dueAt: futureDueISO, isAllDay: false, now: now, timeZone: shanghai))
+        XCTAssertEqual(shanghaiLabel.text, "明天 01:30")
+        XCTAssertFalse(shanghaiLabel.overdue)
+
+        let laLabel = try XCTUnwrap(VitalDate.relativeDueLabel(dueAt: futureDueISO, isAllDay: false, now: now, timeZone: losAngeles))
+        XCTAssertEqual(laLabel.text, "今天 09:30")
+        XCTAssertFalse(laLabel.overdue)
+
+        XCTAssertEqual(VitalDate.shortTime(futureDueDate, timeZone: shanghai), "01:30")
+        XCTAssertEqual(VitalDate.shortTime(futureDueDate, timeZone: losAngeles), "09:30")
+        XCTAssertEqual(VitalDate.shortDate(futureDueDate, timeZone: shanghai), "1月1日")
+        XCTAssertEqual(VitalDate.shortDate(futureDueDate, timeZone: losAngeles), "12月31日")
+        XCTAssertEqual(VitalDate.shortDateTime(futureDueDate, timeZone: shanghai), "1月1日 01:30")
+        XCTAssertEqual(VitalDate.shortDateTime(futureDueDate, timeZone: losAngeles), "12月31日 09:30")
+
+        // Overdue instant on the same day in both timezones
+        let overdueISO = "2026-12-31T08:15:00Z"
+        let shanghaiOverdue = try XCTUnwrap(VitalDate.relativeDueLabel(dueAt: overdueISO, isAllDay: false, now: now, timeZone: shanghai))
+        XCTAssertEqual(shanghaiOverdue.text, "今天 16:15")
+        XCTAssertTrue(shanghaiOverdue.overdue)
+
+        let laOverdue = try XCTUnwrap(VitalDate.relativeDueLabel(dueAt: overdueISO, isAllDay: false, now: now, timeZone: losAngeles))
+        XCTAssertEqual(laOverdue.text, "今天 00:15")
+        XCTAssertTrue(laOverdue.overdue)
+
+        // 2. `nextMonday(..., timeZone:)` -> `TodosView.rescheduleFields(..., timeZone:)` always yields Monday's YMD
+        // regardless of host `TimeZone.current` (Shanghai 00:00+08 is Sun in UTC/US; Auckland 00:00+13 is Sun in Shanghai).
+        let refWed = try XCTUnwrap(VitalDate.parseISO("2026-12-30T10:00:00Z"))
+        let monShanghai = VitalDate.nextMonday(from: refWed, timeZone: shanghai)
+        let monAuckland = VitalDate.nextMonday(from: refWed, timeZone: auckland)
+
+        let allDayTask = VitalTask(
+            id: "t-tz-allday", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "周一例会准备", notes: "", status: .todo, priority: 2, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: "2026-12-30T00:00:00+08:00", startAt: nil,
+            reminderMode: "none", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: true, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z"
+        )
+
+        let shanghaiReschedule = TodosView.rescheduleFields(for: allDayTask, targetDay: monShanghai, timeZone: shanghai)
+        XCTAssertEqual(shanghaiReschedule["dueYmd"] as? String, "2027-01-04")
+        XCTAssertEqual(shanghaiReschedule["isAllDay"] as? Bool, true)
+
+        let aucklandReschedule = TodosView.rescheduleFields(for: allDayTask, targetDay: monAuckland, timeZone: auckland)
+        XCTAssertEqual(aucklandReschedule["dueYmd"] as? String, "2027-01-04")
+        XCTAssertEqual(aucklandReschedule["isAllDay"] as? Bool, true)
+
+        // Timed task rescheduling preserves hour/minute in the target timezone
+        var aucklandCal = Calendar(identifier: .gregorian)
+        aucklandCal.timeZone = auckland
+        let origStart = try XCTUnwrap(aucklandCal.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 9, minute: 15)))
+        let origDue = try XCTUnwrap(aucklandCal.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 10, minute: 45)))
+        let timedTask = VitalTask(
+            id: "t-tz-timed", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "跨时区评审", notes: "", status: .todo, priority: 1, pinned: false,
+            estimateMinutes: 90, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: VitalDate.formatISO(origDue, timeZone: auckland),
+            startAt: VitalDate.formatISO(origStart, timeZone: auckland),
+            reminderMode: "due", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: false, timezone: "Pacific/Auckland", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 1, tagIds: [], deletedAt: nil,
+            createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z"
+        )
+        let timedFields = TodosView.rescheduleFields(for: timedTask, targetDay: monAuckland, timeZone: auckland)
+        XCTAssertEqual(timedFields["isAllDay"] as? Bool, false)
+        let shiftedDue = try XCTUnwrap(VitalDate.parseISO(timedFields["dueAt"] as? String))
+        let shiftedStart = try XCTUnwrap(VitalDate.parseISO(timedFields["startAt"] as? String))
+        XCTAssertEqual(VitalDate.ymd(shiftedDue, timeZone: auckland), "2027-01-04")
+        XCTAssertEqual(aucklandCal.component(.hour, from: shiftedDue), 10)
+        XCTAssertEqual(aucklandCal.component(.minute, from: shiftedDue), 45)
+        XCTAssertEqual(aucklandCal.component(.hour, from: shiftedStart), 9)
+        XCTAssertEqual(aucklandCal.component(.minute, from: shiftedStart), 15)
+
+        // 3. `TodosView.clearDueFields(for:)` clears both `dueAt` and `startAt`.
+        let cleared = TodosView.clearDueFields(for: timedTask)
+        XCTAssertTrue(cleared["dueAt"] is NSNull)
+        XCTAssertTrue(cleared["startAt"] is NSNull)
+        XCTAssertEqual(cleared["reminderMode"] as? String, "none")
     }
 }

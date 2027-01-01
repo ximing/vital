@@ -714,6 +714,7 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertNil(store.externalTaskPatches[chainBase.id])
 
         // 2. Diverged draft (baseUpdatedAt == t0, server at t1, external patch t1 -> t2) preserves conflict & baseUpdatedAt
+        store.activeSection = .todos
         store.selectedTaskId = divergedServerAtT1.id
         let staleDraft = TaskDraft(
             taskId: divergedServerAtT1.id,
@@ -737,6 +738,7 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(divergedUpdated?.updatedAt, t2)
         XCTAssertEqual(store.latestTaskDraft(taskId: divergedServerAtT1.id)?.baseUpdatedAt, t0)
         XCTAssertEqual(store.latestTaskDraft(taskId: divergedServerAtT1.id)?.title, "本地冲突标题")
+        XCTAssertEqual(store.taskConflict(for: divergedServerAtT1.id), conflictText)
         XCTAssertEqual(store.taskConflictMessage, conflictText)
         XCTAssertEqual(store.externalTaskPatches[divergedServerAtT1.id]?.previousUpdatedAt, t1)
         XCTAssertEqual(store.externalTaskPatches[divergedServerAtT1.id]?.updatedAt, t2)
@@ -1121,7 +1123,6 @@ final class SyncAndDraftTests: XCTestCase {
         let store = makeStubbedStore(tempDir: tempDir)
         let now = Date()
         let todayKey = VitalDate.ymd(now, timeZone: store.userTimeZone)
-        let todayLocalYmd = VitalDate.ymd(now)
         let todayISO = VitalDate.formatISOUTC(now)
         let t0 = "2027-01-01T08:00:00Z"
         let t1 = "2027-01-01T08:05:00Z"
@@ -1362,7 +1363,7 @@ final class SyncAndDraftTests: XCTestCase {
         store.tasks = [movedToWork]
         await store.handleTaskDrop(taskId: dropTask.id, ontoListId: SmartListId.today.rawValue)
         XCTAssertEqual(recorder.dropPatchBodies.count, 2)
-        XCTAssertEqual(recorder.dropPatchBodies[1]["dueYmd"] as? String, todayLocalYmd)
+        XCTAssertEqual(recorder.dropPatchBodies[1]["dueYmd"] as? String, todayKey)
         XCTAssertEqual(recorder.dropPatchBodies[1]["isAllDay"] as? Bool, true)
         XCTAssertEqual(store.tasks.first(where: { $0.id == dropTask.id })?.dueAt, todayISO)
 
@@ -1411,6 +1412,322 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(recorder.uncompleteCompletionId, "comp-latest")
         XCTAssertEqual(store.habits.first(where: { $0.id == habitBefore.id })?.todayDone, 1)
         XCTAssertEqual(store.habitCheckins[habitBefore.id]?[todayKey], 1)
+    }
+
+    func testPerTaskConflictIsolationDetachedFlushAndListIdDropSync() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-v8-conflict-flush-drop-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        store.activeSection = .todos
+
+        // 1. Per-task conflict isolation: setting conflict for task-a must never leak to task-b
+        store.selectedTaskId = "task-a"
+        store.setTaskConflict("conflict-A", for: "task-a")
+        XCTAssertTrue(store.hasTaskConflicts)
+        XCTAssertEqual(store.taskConflict(for: "task-a"), "conflict-A")
+        XCTAssertNil(store.taskConflict(for: "task-b"))
+        XCTAssertEqual(store.taskConflictMessage, "conflict-A")
+
+        store.selectedTaskId = "task-b"
+        XCTAssertNil(store.taskConflictMessage)
+
+        store.setTaskConflict(nil, for: "task-a")
+        XCTAssertNil(store.taskConflict(for: "task-a"))
+        XCTAssertFalse(store.hasTaskConflicts)
+
+        // 2. Detached flush emits ExternalTaskPatchNotice with clearsDirtyIfMatchesSavedAt
+        //    and advances draft baseUpdatedAt without losing newer edits when savedAt changed.
+        let t0 = "2027-01-01T08:00:00Z"
+        let t1 = "2027-01-01T08:05:00Z"
+        let t2 = "2027-01-01T08:10:00Z"
+        let flushTask = makeTestTask(id: "t-flush-v8", listId: "list-work", title: "初始标题", updatedAt: t0)
+        var flushedT1 = flushTask
+        flushedT1.title = "第一版草稿"
+        flushedT1.updatedAt = t1
+        var flushedT2 = flushedT1
+        flushedT2.title = "第二版较新草稿"
+        flushedT2.notes = "后续补充笔记"
+        flushedT2.updatedAt = t2
+
+        let listInbox = VitalList(id: "list-inbox", kind: "inbox", name: "收集清单", color: nil, icon: nil, parentId: nil, sortOrder: 0, pinned: false, isArchived: false, createdAt: nil, updatedAt: nil)
+        let listWork = VitalList(id: "list-work", kind: "user", name: "产品工程", color: nil, icon: nil, parentId: nil, sortOrder: 1, pinned: false, isArchived: false, createdAt: nil, updatedAt: nil)
+        store.lists = [listInbox, listWork]
+
+        let dropTask = makeTestTask(id: "t-drop-v8", listId: "list-inbox", title: "跨清单任务", updatedAt: t0)
+        var dropToWork = dropTask
+        dropToWork.listId = "list-work"
+        dropToWork.updatedAt = t1
+        var dropToInbox = dropToWork
+        dropToInbox.listId = "list-inbox"
+        dropToInbox.updatedAt = t2
+
+        let canceledTask = makeTestTask(id: "t-canceled-v8", listId: "list-work", title: "已取消任务", status: .canceled, updatedAt: t0)
+
+        let flushedT1Data = try JSONEncoder().encode(flushedT1)
+        let flushedT2Data = try JSONEncoder().encode(flushedT2)
+        let dropToWorkData = try JSONEncoder().encode(dropToWork)
+        let dropToInboxData = try JSONEncoder().encode(dropToInbox)
+        let countsData = try JSONEncoder().encode(TaskCounts(counts: [:]))
+        let calData = try JSONEncoder().encode(CalendarResponse(instances: []))
+
+        final class V8Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var flushStep = 0
+            private var dropStep = 0
+            private var _dropBodies: [[String: Any]] = []
+            private var _canceledTouched = false
+
+            func nextFlush() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                flushStep += 1
+                return flushStep
+            }
+
+            func nextDrop(body: [String: Any]) -> Int {
+                lock.lock(); defer { lock.unlock() }
+                dropStep += 1
+                _dropBodies.append(body)
+                return dropStep
+            }
+
+            func markCanceledTouched() {
+                lock.lock(); defer { lock.unlock() }
+                _canceledTouched = true
+            }
+
+            var dropBodies: [[String: Any]] {
+                lock.lock(); defer { lock.unlock() }; return _dropBodies
+            }
+
+            var canceledTouched: Bool {
+                lock.lock(); defer { lock.unlock() }; return _canceledTouched
+            }
+        }
+        let recorder = V8Recorder()
+
+        MockVitalStoreAPIProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            let method = request.httpMethod ?? "GET"
+            if method == "PATCH" && path == "/api/v1/tasks/\(flushTask.id)" {
+                return (200, recorder.nextFlush() == 1 ? flushedT1Data : flushedT2Data)
+            }
+            if method == "PATCH" && path == "/api/v1/tasks/\(dropTask.id)" {
+                let step = recorder.nextDrop(body: readRequestJSONBody(request))
+                return (200, step == 1 ? dropToWorkData : dropToInboxData)
+            }
+            if path.contains(canceledTask.id) {
+                recorder.markCanceledTouched()
+                return (500, Data())
+            }
+            if path == "/api/v1/tasks/counts" { return (200, countsData) }
+            if path == "/api/v1/tasks/calendar" { return (200, calData) }
+            return (404, Data())
+        }
+
+        store.selectedListId = "list-work"
+        store.tasks = [flushTask]
+        store.selectedTaskId = flushTask.id
+
+        let snapshot1 = Date(timeIntervalSince1970: 1_800_000_000)
+        let snapshot2 = Date(timeIntervalSince1970: 1_800_000_005)
+        // Newer draft exists with a newer `savedAt` (`snapshot2`) while detached flush sends `snapshot1`
+        let newerDraft = TaskDraft(
+            taskId: flushTask.id,
+            title: "第二版较新草稿",
+            notes: "后续补充笔记",
+            baseUpdatedAt: t0,
+            savedAt: snapshot2
+        )
+        store.saveTaskDraft(newerDraft, immediate: true)
+
+        store.flushDetachedTaskEdit(
+            taskId: flushTask.id,
+            baseline: flushTask,
+            fields: ["title": "第一版草稿"],
+            expectedUpdatedAt: t0,
+            snapshotSavedAt: snapshot1
+        )
+        let deadline1 = Date().addingTimeInterval(2.0)
+        while Date() < deadline1 && store.externalTaskPatches[flushTask.id]?.updatedAt != t1 {
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
+
+        let notice1 = try XCTUnwrap(store.externalTaskPatches[flushTask.id])
+        XCTAssertEqual(notice1.previousUpdatedAt, t0)
+        XCTAssertEqual(notice1.updatedAt, t1)
+        XCTAssertEqual(notice1.clearsDirtyIfMatchesSavedAt, snapshot1)
+
+        // Newer draft must NOT be cleared or overwritten; only its `baseUpdatedAt` advances to `t1`
+        let rebasedDraft = try XCTUnwrap(store.latestTaskDraft(taskId: flushTask.id))
+        XCTAssertEqual(rebasedDraft.title, "第二版较新草稿")
+        XCTAssertEqual(rebasedDraft.notes, "后续补充笔记")
+        XCTAssertEqual(rebasedDraft.baseUpdatedAt, t1)
+        XCTAssertEqual(rebasedDraft.savedAt, snapshot2)
+
+        // Second flush matching exact `snapshot2` clears the draft cleanly and emits matching notice
+        store.consumeExternalTaskPatch(taskId: flushTask.id, nonce: notice1.nonce)
+        store.flushDetachedTaskEdit(
+            taskId: flushTask.id,
+            baseline: flushedT1,
+            fields: ["title": "第二版较新草稿", "notes": "后续补充笔记"],
+            expectedUpdatedAt: t1,
+            snapshotSavedAt: snapshot2
+        )
+        let deadline2 = Date().addingTimeInterval(2.0)
+        while Date() < deadline2 && store.externalTaskPatches[flushTask.id]?.updatedAt != t2 {
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
+
+        let notice2 = try XCTUnwrap(store.externalTaskPatches[flushTask.id])
+        XCTAssertEqual(notice2.previousUpdatedAt, t1)
+        XCTAssertEqual(notice2.updatedAt, t2)
+        XCTAssertEqual(notice2.clearsDirtyIfMatchesSavedAt, snapshot2)
+        XCTAssertNil(store.latestTaskDraft(taskId: flushTask.id))
+
+        // 3. `handleTaskDrop` onto user list syncs `draft.listId` + `externalTaskPatches[id].changedFields`,
+        //    supports `smart:inbox`, and refuses to reopen `.canceled` tasks dropped onto `smart:done`.
+        store.selectedListId = "list-inbox"
+        store.tasks = [dropTask, canceledTask]
+        store.selectedTaskId = dropTask.id
+        let dropDraft = TaskDraft(
+            taskId: dropTask.id,
+            title: "未保存编辑标题",
+            notes: "草稿内容",
+            baseUpdatedAt: t0,
+            savedAt: Date(),
+            listId: "list-inbox"
+        )
+        store.saveTaskDraft(dropDraft, immediate: true)
+
+        await store.handleTaskDrop(taskId: dropTask.id, ontoListId: "list-work")
+        XCTAssertEqual(recorder.dropBodies.count, 1)
+        XCTAssertEqual(recorder.dropBodies[0]["listId"] as? String, "list-work")
+        XCTAssertEqual(store.latestTaskDraft(taskId: dropTask.id)?.listId, "list-work")
+        XCTAssertEqual(store.latestTaskDraft(taskId: dropTask.id)?.title, "未保存编辑标题")
+        XCTAssertEqual(store.latestTaskDraft(taskId: dropTask.id)?.baseUpdatedAt, t1)
+        XCTAssertTrue(store.externalTaskPatches[dropTask.id]?.changedFields.contains("listId") == true)
+
+        // Drop onto `smart:inbox` resolves default inbox list UUID and updates `listId` back to `list-inbox`
+        store.selectedListId = "list-work"
+        store.tasks = [dropToWork, canceledTask]
+        store.selectedTaskId = dropTask.id
+        await store.handleTaskDrop(taskId: dropTask.id, ontoListId: SmartListId.inbox.rawValue)
+        XCTAssertEqual(recorder.dropBodies.count, 2)
+        XCTAssertEqual(recorder.dropBodies[1]["listId"] as? String, "list-inbox")
+        XCTAssertEqual(store.latestTaskDraft(taskId: dropTask.id)?.listId, "list-inbox")
+
+        // Dropping a `.canceled` task onto `smart:done` must be a safe no-op (never reopens it)
+        await store.handleTaskDrop(taskId: canceledTask.id, ontoListId: SmartListId.done.rawValue)
+        XCTAssertFalse(recorder.canceledTouched)
+        XCTAssertEqual(store.tasks.first(where: { $0.id == canceledTask.id })?.status, .canceled)
+    }
+
+    func testResilientAgentActionDecodingAndOfflineHabitUndo() async throws {
+        // 1. Resilient AgentAction decoding handles float estimateMinutes, free-form payload keys, and malformed subtasks
+        let resilientJSON = Data(#"""
+        [
+          {
+            "id": "act-decompose-resilient",
+            "actionType": "task.decompose",
+            "targetType": "task",
+            "targetId": "task-99",
+            "payload": {
+              "subtasks": [
+                { "title": "梳理接口契约", "estimateMinutes": 25.5 },
+                { "unexpected": true, "estimateMinutes": "nan" },
+                null,
+                { "title": "补充回归单测", "estimateMinutes": 15 }
+              ],
+              "deferCount": 3.0
+            },
+            "feedback": "pending",
+            "payloadSummary": "拆分建议",
+            "createdAt": "2027-01-01T08:00:00Z"
+          },
+          {
+            "id": "act-followup-freeform",
+            "actionType": "task.followup",
+            "targetType": "task",
+            "targetId": "task-99",
+            "payload": {
+              "reason": "waiting_on_external_review",
+              "nudgeAfterHours": 12.5,
+              "meta": { "channel": "email", "attempts": [1, 2, 3] },
+              "draft": 42
+            },
+            "feedback": "pending",
+            "payloadSummary": "跟进提醒",
+            "createdAt": "2027-01-01T08:05:00Z"
+          }
+        ]
+        """#.utf8)
+
+        let actions = try JSONDecoder().decode([AgentAction].self, from: resilientJSON)
+        XCTAssertEqual(actions.count, 2)
+        XCTAssertEqual(actions[0].actionType, "task.decompose")
+        XCTAssertEqual(actions[0].payload?.deferCount, 3)
+        XCTAssertEqual(actions[0].payload?.subtasks?.count, 2)
+        XCTAssertEqual(actions[0].payload?.subtasks?[0], AgentSubtaskProposal(title: "梳理接口契约", estimateMinutes: 26))
+        XCTAssertEqual(actions[0].payload?.subtasks?[1], AgentSubtaskProposal(title: "补充回归单测", estimateMinutes: 15))
+
+        XCTAssertEqual(actions[1].actionType, "task.followup")
+        XCTAssertNil(actions[1].payload?.draft)
+        XCTAssertNil(actions[1].payload?.subtasks)
+
+        // Verify `VitalHabit.effectiveTarget` matches daily vs count contracts
+        let dailyHabit = VitalHabit(
+            id: "h-daily", name: "早起冥想", kind: "daily", targetCount: nil,
+            windowStart: nil, windowEnd: nil, active: true, createdBy: "user",
+            sortOrder: 0, outcomeId: nil, createdAt: nil, updatedAt: nil, todayDone: 0, todayTotal: 3
+        )
+        XCTAssertEqual(dailyHabit.effectiveTarget, 1)
+
+        // 2. Offline habit undo pops queued `.tickHabit` and decrements optimistic `todayDone` without hitting network
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-v8-offline-undo-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        final class NetworkHitCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _hits = 0
+            func increment() { lock.lock(); _hits += 1; lock.unlock() }
+            var hits: Int { lock.lock(); defer { lock.unlock() }; return _hits }
+        }
+        let counter = NetworkHitCounter()
+        MockVitalStoreAPIProtocol.setHandler { _ in
+            counter.increment()
+            return (500, Data())
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let todayKey = VitalDate.ymd(Date(), timeZone: store.userTimeZone)
+        let countHabit = VitalHabit(
+            id: "h-pushups", name: "俯卧撑", kind: "count", targetCount: 3,
+            windowStart: nil, windowEnd: nil, active: true, createdBy: "user",
+            sortOrder: 0, outcomeId: nil, createdAt: nil, updatedAt: nil, todayDone: 2, todayTotal: 3
+        )
+        XCTAssertEqual(countHabit.effectiveTarget, 3)
+
+        let unrelatedOp = OfflineOperation(kind: .createTask, payload: ["title": "离线任务"], label: "离线任务")
+        let habitTickOp = OfflineOperation(kind: .tickHabit, targetId: countHabit.id, label: countHabit.name)
+        store.habits = [countHabit]
+        store.habitCheckins = [countHabit.id: [todayKey: 2]]
+        store.offlineQueue = [unrelatedOp, habitTickOp]
+
+        await store.undoHabitTick(countHabit)
+        XCTAssertEqual(counter.hits, 0)
+        XCTAssertEqual(store.offlineQueue.count, 1)
+        XCTAssertEqual(store.offlineQueue.first?.id, unrelatedOp.id)
+        XCTAssertEqual(store.habits.first(where: { $0.id == countHabit.id })?.todayDone, 1)
+        XCTAssertEqual(store.habitCheckins[countHabit.id]?[todayKey], 1)
     }
 }
 

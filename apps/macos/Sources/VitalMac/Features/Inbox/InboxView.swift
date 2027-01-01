@@ -68,6 +68,19 @@ struct InboxView: View {
         .onChange(of: store.selectedInboxId) { _, _ in
             editingMode = false
             showTagPicker = false
+            if store.isInspectorOpen(in: .inbox) {
+                store.closeTaskInspector()
+            }
+        }
+        .onChange(of: store.inboxFilter) { _, _ in
+            if store.isInspectorOpen(in: .inbox) {
+                store.closeTaskInspector()
+            }
+        }
+        .onChange(of: store.inboxTagFilter) { _, _ in
+            if store.isInspectorOpen(in: .inbox) {
+                store.closeTaskInspector()
+            }
         }
         .sheet(item: $convertingItem) { item in
             ConvertInboxSheet(item: item, store: store)
@@ -119,6 +132,9 @@ struct InboxView: View {
                         ForEach(InboxFilterStatus.allCases) { status in
                             let active = store.inboxFilter == status
                             Button(status.label) {
+                                if store.isInspectorOpen(in: .inbox) {
+                                    store.closeTaskInspector()
+                                }
                                 store.inboxFilter = status
                                 Task { await store.loadInbox(reset: true) }
                             }
@@ -193,6 +209,9 @@ struct InboxView: View {
     private func tagFilterChip(id: String?, title: String) -> some View {
         let active = store.inboxTagFilter == id
         return Button(title) {
+            if store.isInspectorOpen(in: .inbox) {
+                store.closeTaskInspector()
+            }
             store.inboxTagFilter = id
             Task { await store.loadInbox(reset: true) }
         }
@@ -240,7 +259,7 @@ struct InboxView: View {
                         Label("\(assets.count)", systemImage: "paperclip")
                     }
                     if let dt = VitalDate.parseISO(item.capturedAt) {
-                        Text(VitalDate.shortDate(dt))
+                        Text(VitalDate.shortDate(dt, timeZone: store.userTimeZone))
                     }
                     Spacer()
                     Text(statusBadgeText(item.status))
@@ -277,6 +296,9 @@ struct InboxView: View {
             }
             Divider()
             Button("删除", role: .destructive) {
+                if store.isInspectorOpen(in: .inbox) {
+                    store.closeTaskInspector()
+                }
                 Task { await store.deleteInboxItem(item) }
             }
         }
@@ -349,6 +371,9 @@ struct InboxView: View {
                         Button("减小字号 (A-)") { fontSize = max(12, fontSize - 1) }
                         Divider()
                         Button("删除收集条目", role: .destructive) {
+                            if store.isInspectorOpen(in: .inbox) {
+                                store.closeTaskInspector()
+                            }
                             Task { await store.deleteInboxItem(item) }
                         }
                     } label: {
@@ -475,7 +500,7 @@ struct InboxView: View {
                                     Label(byline, systemImage: "person")
                                 }
                                 if let dt = VitalDate.parseISO(item.capturedAt) {
-                                    Label(VitalDate.shortDateTime(dt), systemImage: "clock")
+                                    Label(VitalDate.shortDateTime(dt, timeZone: store.userTimeZone), systemImage: "clock")
                                 }
                             }
                             .font(.system(size: 12))
@@ -498,9 +523,17 @@ struct InboxView: View {
                                 MarkdownDocumentView(
                                     markdown: body,
                                     fontSize: fontSize,
+                                    embeds: store.localReportEmbeds(),
                                     assets: item.assets,
                                     resolveUploadURL: { attId in
                                         await store.resolveUploadURL(attachmentId: attId)
+                                    },
+                                    onOpenEntity: { kind, id in
+                                        if kind == "task" {
+                                            Task { await store.openTaskInspector(taskId: id, in: .inbox) }
+                                        } else if kind == "inbox" {
+                                            Task { await store.openInboxItemDeepLink(itemId: id) }
+                                        }
                                     }
                                 )
                             }
