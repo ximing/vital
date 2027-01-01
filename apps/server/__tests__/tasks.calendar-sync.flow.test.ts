@@ -40,7 +40,7 @@ function event(overrides: Record<string, unknown> = {}) {
 
 async function sync(
   token: string,
-  source: 'mac' | 'ios' | 'android' | 'harmony',
+  source: 'mac' | 'mac-native' | 'ios' | 'android' | 'harmony',
   items: ReturnType<typeof event>[],
   installationId?: string,
   span = SPAN,
@@ -58,6 +58,50 @@ async function owned(userId: string) {
 }
 
 describe('device calendar tasks', () => {
+  it('keeps one shared Mac event until its last native installation withdraws it', async () => {
+    const user = await registerUser(app);
+    const a = randomUUID();
+    const b = randomUUID();
+    const send = async (id: string, items: ReturnType<typeof event>[]) => {
+      const response = await sync(user.token, 'mac-native', items, id);
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    expect((await sync(user.token, 'mac-native', [])).statusCode).toBe(400);
+    expect((await sync(user.token, 'mac', [event()])).json().created).toBe(1);
+    const [legacy] = await owned(user.id);
+    expect((await send(b, [])).removed).toBe(0);
+    await Promise.all([send(a, [event()]), send(b, [event()])]);
+    const [shared] = await owned(user.id);
+    expect(shared?.calendarInstallationIds?.sort()).toEqual([a, b].sort());
+    expect((await sync(user.token, 'mac', [])).json().removed).toBe(0);
+    expect((await send(a, [])).removed).toBe(0);
+    expect(await owned(user.id)).toMatchObject([
+      { id: legacy?.id, deletedAt: null, calendarInstallationIds: [b] },
+    ]);
+    expect((await send(b, [])).removed).toBe(1);
+    expect(await owned(user.id)).toMatchObject([
+      { id: legacy?.id, deletedAt: expect.any(Date), calendarKey: null, calendarInstallationIds: null },
+    ]);
+    expect((await send(a, [event()])).created).toBe(1);
+    expect((await send(b, [event({ key: 'mac:other', title: '私人' })])).removed).toBe(0);
+    expect((await owned(user.id)).filter((row) => !row.deletedAt)).toHaveLength(2);
+  });
+
+  it('protects an unclaimed legacy mirror during a mixed-client upgrade', async () => {
+    const user = await registerUser(app);
+    const installation = randomUUID();
+    await sync(user.token, 'mac', [event()]);
+    await sync(user.token, 'mac-native', [], installation);
+    expect(await owned(user.id)).toMatchObject([{ calendarInstallationIds: [], deletedAt: null }]);
+    const other = event({ key: 'mac:private', title: '私人' });
+    expect((await sync(user.token, 'mac', [other])).json().removed).toBe(0);
+    expect((await sync(user.token, 'mac-native', [event()], installation)).json().created).toBe(0);
+    const original = (await owned(user.id)).find((row) => row.calendarKey === event().key);
+    expect(original?.calendarInstallationIds).toEqual([installation]);
+    expect(original?.deletedAt).toBeNull();
+  });
+
   it('serializes repeated HarmonyOS snapshots with one effective create, update and removal', async () => {
     const user = await registerUser(app);
     const installationId = randomUUID();

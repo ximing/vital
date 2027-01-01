@@ -34,6 +34,58 @@ function shanghaiDate(isoDate: string): string {
 }
 
 describe('tasks', () => {
+  it('deduplicates retries and concurrent creation by user and operation key', async () => {
+    const alice = await registerUser(app);
+    const bob = await registerUser(app, 'bob');
+    const listId = await inboxId(app, alice.token);
+    const headers = { 'idempotency-key': 'a'.repeat(64) };
+    const create = (token: string, listId: string) =>
+      injectJson(app, {
+        method: 'POST',
+        url: '/api/v1/tasks',
+        headers,
+        token,
+        payload: { title: '一次新建', listId },
+      });
+    const [a, b] = await Promise.all([create(alice.token, listId), create(alice.token, listId)]);
+    expect(a.statusCode).toBe(201);
+    expect(b.statusCode).toBe(201);
+    expect(b.json().id).toBe(a.json().id);
+    expect((await create(alice.token, listId)).json().id).toBe(a.json().id);
+    expect((await create(bob.token, listId)).statusCode).toBe(404);
+    const other = await create(bob.token, await inboxId(app, bob.token));
+    expect(other.statusCode).toBe(201);
+    expect(other.json().id).not.toBe(a.json().id);
+    const rows = await getDb().select().from(tasks).where(and(eq(tasks.userId, alice.id), eq(tasks.title, '一次新建')));
+    expect(rows).toHaveLength(1);
+
+    const url = '/api/v1/tasks/' + String(a.json().id);
+    const complete = () => injectJson(app, {
+      method: 'POST', url: url + '/complete', token: alice.token, headers, payload: {},
+    });
+    const completed = await complete();
+    expect(completed.statusCode).toBe(200);
+    expect((await complete()).json().undo).toEqual(completed.json().undo);
+    const undo = (completionId: string) => injectJson(app, {
+      method: 'POST', url: url + '/uncomplete', token: alice.token, payload: { completionId },
+    });
+    const first = String(completed.json().undo.completionId);
+    const undos = await Promise.all([undo(first), undo(first)]);
+    expect(undos.map((r) => r.statusCode)).toEqual([200, 200]);
+    const later = await injectJson(app, {
+      method: 'POST', url: url + '/complete', token: alice.token,
+      headers: { 'idempotency-key': 'b'.repeat(64) }, payload: {},
+    });
+    const second = String(later.json().undo.completionId);
+    expect(second).not.toBe(first);
+    expect((await undo(second)).statusCode).toBe(200);
+    expect((await complete()).json().task.status).toBe('todo');
+    const [after] = await getDb().select().from(tasks).where(eq(tasks.id, String(a.json().id)));
+    expect(after?.undoneOperationIds).toEqual([first, second]);
+    await injectJson(app, { method: 'DELETE', url, token: alice.token });
+    expect((await create(alice.token, listId)).statusCode).toBe(404);
+  });
+
   it('accepts one concurrent autosave per version and preserves the winning task', async () => {
     const alice = await registerUser(app);
     const bob = await registerUser(app);

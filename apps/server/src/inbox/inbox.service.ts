@@ -641,9 +641,12 @@ export async function patchInbox(
         input.contentJson !== undefined ||
         input.extractedHtml !== undefined ||
         input.markdown !== undefined;
+      // An explicitly replaced (possibly empty) document owns its plain text
+      // too. A stale extract must never recreate a body the user just cleared.
+      const fallbackText = replaceDoc ? null : (current?.extractedText ?? null);
       const nextDoc = docOnWrite(
         replaceDoc ? input.contentJson : (current?.contentJson ?? null),
-        givenText ?? current?.extractedText ?? null,
+        givenText === undefined ? fallbackText : givenText,
         assetRefs,
         input.extractedHtml,
         input.markdown,
@@ -651,7 +654,7 @@ export async function patchInbox(
       const extractedText = textForBody(
         givenText,
         replaceDoc ? nextDoc : null,
-        current?.extractedText ?? null,
+        fallbackText,
       );
       await writeInboxBody(row.id, extractedText, nextDoc, tx);
     }

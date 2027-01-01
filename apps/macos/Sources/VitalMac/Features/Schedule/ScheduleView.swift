@@ -5,6 +5,7 @@ struct ScheduleView: View {
     @ObservedObject var store: VitalStore
     @State private var draftSheetContext: NewEventContext?
     @State private var expandedAllDayKey: String?
+    @State private var layoutCache = ScheduleLayout.Cache()
     @State private var draggingBlockId: String?
     @State private var dragDeltaMinutes: Int = 0
 
@@ -35,11 +36,12 @@ struct ScheduleView: View {
     }
 
     var body: some View {
+        let columns = layoutCache.layout(store.calendarInstances, days: visibleDays, calendar: tzCalendar)
         VStack(spacing: 0) {
             toolbarHeader
-            allDayStrip
+            allDayStrip(columns)
             VitalDivider(style: .pane, axis: .horizontal)
-            timelineGrid
+            timelineGrid(columns)
         }
         .background(Theme.canvas)
         .taskInspectorDrawer(store: store, section: .schedule)
@@ -126,9 +128,9 @@ struct ScheduleView: View {
                         store.refreshCalendarAuthState()
                     }
                 } else if !store.calendarSyncEnabled {
-                    store.calendarSyncEnabled = true
+                    store.setCalendarSyncEnabled(true)
                 } else {
-                    Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
+                    store.requestCalendarSync()
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -168,8 +170,7 @@ struct ScheduleView: View {
         .background(Theme.surface)
     }
 
-    private var allDayStrip: some View {
-        let cal = tzCalendar
+    private func allDayStrip(_ columns: [ScheduleLayout.Day]) -> some View {
         let todayKey = VitalDate.ymd(Date(), timeZone: store.userTimeZone)
         return HStack(spacing: 0) {
             Text("全天")
@@ -178,18 +179,11 @@ struct ScheduleView: View {
                 .frame(width: 56, alignment: .trailing)
                 .padding(.trailing, 8)
 
-            ForEach(visibleDays, id: \.self) { day in
-                let dayStart = cal.startOfDay(for: day)
-                let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+            ForEach(columns) { column in
+                let day = column.start
                 let dayKey = VitalDate.ymd(day, timeZone: store.userTimeZone)
                 let isToday = dayKey == todayKey
-                let allDayItems = store.calendarInstances.filter { inst in
-                    guard inst.isAllDay, let start = VitalDate.parseISO(inst.occurrenceAt) else { return false }
-                    if let end = VitalDate.parseISO(inst.endsAt), end > start {
-                        return start < dayEnd && end > dayStart
-                    }
-                    return VitalDate.ymd(start, timeZone: store.userTimeZone) == dayKey
-                }
+                let allDayItems = column.allDay
                 VStack(alignment: .leading, spacing: 4) {
                     Text(VitalDate.dayHeader(day, timeZone: store.userTimeZone))
                         .font(.system(size: 12, weight: isToday ? .bold : .medium))
@@ -292,7 +286,7 @@ struct ScheduleView: View {
         .background(Theme.surface)
     }
 
-    private var timelineGrid: some View {
+    private func timelineGrid(_ columns: [ScheduleLayout.Day]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 ZStack(alignment: .topLeading) {
@@ -330,8 +324,8 @@ struct ScheduleView: View {
                         // Day columns with click-to-create slots and non-overlapping column blocks
                         HStack(spacing: 0) {
                             Color.clear.frame(width: 64)
-                            ForEach(visibleDays, id: \.self) { day in
-                                dayTimelineColumn(day)
+                            ForEach(columns) { column in
+                                dayTimelineColumn(column)
                             }
                         }
                     }
@@ -350,12 +344,12 @@ struct ScheduleView: View {
         }
     }
 
-    private func dayTimelineColumn(_ day: Date) -> some View {
+    private func dayTimelineColumn(_ column: ScheduleLayout.Day) -> some View {
         let cal = tzCalendar
-        let dayStart = cal.startOfDay(for: day)
-        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
-        let isToday = VitalDate.ymd(day, timeZone: store.userTimeZone) == VitalDate.ymd(Date(), timeZone: store.userTimeZone)
-        let placements = ScheduleLayout.layoutDayEvents(store.calendarInstances, dayStart: dayStart, dayEnd: dayEnd)
+        let dayStart = column.start
+        let dayEnd = column.end
+        let isToday = cal.isDateInToday(dayStart)
+        let placements = column.placements
 
         return GeometryReader { geo in
             ZStack(alignment: .topLeading) {
@@ -372,7 +366,7 @@ struct ScheduleView: View {
                                     store.closeTaskInspector()
                                     return
                                 }
-                                if let slot = cal.date(byAdding: .hour, value: hour, to: dayStart) {
+                                if let slot = cal.date(bySettingHour: hour, minute: 0, second: 0, of: dayStart), slot < dayEnd {
                                     draftSheetContext = NewEventContext(start: slot, allDay: false)
                                 }
                             }
@@ -389,8 +383,8 @@ struct ScheduleView: View {
                     let colWidth = usableWidth / CGFloat(block.columnCount)
                     let xOffset = 4 + CGFloat(block.column) * colWidth
                     let blockWidth = max(28, colWidth - (block.columnCount > 1 ? 3 : 0))
-                    let topMinutes = block.start.timeIntervalSince(dayStart) / 60.0
-                    let durationMinutes = max(25.0, block.end.timeIntervalSince(block.start) / 60.0)
+                    let topMinutes = block.topMinutes
+                    let durationMinutes = max(25.0, block.endMinutes - topMinutes)
                     let isDraggingThis = (draggingBlockId == block.id)
                     let h = CGFloat(durationMinutes / 60.0) * hourHeight
                     let dragOffsetY = isDraggingThis ? CGFloat(dragDeltaMinutes) / 60.0 * hourHeight : 0
@@ -402,8 +396,10 @@ struct ScheduleView: View {
                     let isCanceled = (block.instance.status == .canceled)
                     let isClosed = isDone || isCanceled
                     let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == block.instance.taskId
-                    let displayStart = isDraggingThis ? block.start.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.start
-                    let displayEnd = isDraggingThis ? block.end.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.end
+                    let dragInterval = isDraggingThis
+                        ? ScheduleLayout.dragInterval(from: block.start, minutes: dragDeltaMinutes, calendar: cal) : 0
+                    let displayStart = block.start.addingTimeInterval(dragInterval)
+                    let displayEnd = block.end.addingTimeInterval(dragInterval)
                     let useCompactTime = (block.columnCount > 1) || (blockWidth < 95)
                     let timeText = useCompactTime
                         ? VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)
@@ -482,7 +478,8 @@ struct ScheduleView: View {
                                 draggingBlockId = nil
                                 dragDeltaMinutes = 0
                                 if delta != 0 {
-                                    shiftInstance(block, bySeconds: TimeInterval(delta * 60))
+                                    let interval = ScheduleLayout.dragInterval(from: block.start, minutes: delta, calendar: cal)
+                                    shiftInstance(block, bySeconds: interval)
                                 }
                             }
                     )
@@ -532,7 +529,9 @@ struct ScheduleView: View {
                                 shiftInstance(block, bySeconds: 1800)
                             }
                             Button("推迟到明天此时") {
-                                shiftInstance(block, bySeconds: 86_400)
+                                if let next = cal.date(byAdding: .day, value: 1, to: block.start) {
+                                    shiftInstance(block, bySeconds: next.timeIntervalSince(block.start))
+                                }
                             }
                             Divider()
                             Button("删除日程", role: .destructive) {
@@ -547,7 +546,7 @@ struct ScheduleView: View {
                     // Only the lightweight red indicator subscribes to 60s ticks (grid layout stays static).
                     TimelineView(.periodic(from: .now, by: 60)) { context in
                         if context.date >= dayStart && context.date < dayEnd {
-                            let mins = context.date.timeIntervalSince(dayStart) / 60.0
+                            let mins = ScheduleLayout.wallMinutes(context.date, from: dayStart, in: cal.timeZone)
                             let nowY = CGFloat(mins / 60.0) * hourHeight
                             ZStack(alignment: .leading) {
                                 Rectangle()
@@ -688,12 +687,12 @@ struct ScheduleView: View {
             switch mode {
             case .tomorrow:
                 let tmr = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                fields = TodosView.rescheduleFields(for: task, targetDay: tmr, timeZone: tz)
+                fields = TaskSchedule.rescheduleFields(for: task, targetDay: tmr, timeZone: tz)
             case .nextWeek:
                 let mon = VitalDate.nextMonday(from: Date(), timeZone: tz)
-                fields = TodosView.rescheduleFields(for: task, targetDay: mon, timeZone: tz)
+                fields = TaskSchedule.rescheduleFields(for: task, targetDay: mon, timeZone: tz)
             case .clearDate:
-                fields = TodosView.clearDueFields(for: task)
+                fields = TaskSchedule.clearDueFields(for: task)
             }
             _ = await store.shiftCalendarTask(id: task.id, fields: fields, expectedUpdatedAt: task.updatedAt)
         }

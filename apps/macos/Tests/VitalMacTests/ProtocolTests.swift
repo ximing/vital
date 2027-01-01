@@ -163,7 +163,7 @@ final class ProtocolTests: XCTestCase {
     @MainActor
     func testPriorityScaleMatchesVitalServerAndClearDueFieldsExclusive() {
         // Vital server scale: 0 = 紧急, 1 = 高, 2 = 中, 3 = 普通 (default)
-        XCTAssertEqual(Theme.defaultTaskPriority, 3)
+        XCTAssertEqual(TaskSchedule.defaultTaskPriority, 3)
         XCTAssertEqual(Theme.priorityLabel(0), "紧急")
         XCTAssertEqual(Theme.priorityLabel(1), "高")
         XCTAssertEqual(Theme.priorityLabel(2), "中")
@@ -184,7 +184,7 @@ final class ProtocolTests: XCTestCase {
             completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
             createdAt: now, updatedAt: now
         )
-        let f1 = TodosView.clearDueFields(for: presetTask)
+        let f1 = TaskSchedule.clearDueFields(for: presetTask)
         XCTAssertFalse(f1["recurrence"] != nil && f1["recurrenceKind"] != nil)
         XCTAssertNotNil(f1["recurrenceKind"])
 
@@ -198,7 +198,7 @@ final class ProtocolTests: XCTestCase {
             completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
             createdAt: now, updatedAt: now
         )
-        let f2 = TodosView.clearDueFields(for: customTask)
+        let f2 = TaskSchedule.clearDueFields(for: customTask)
         XCTAssertFalse(f2["recurrence"] != nil && f2["recurrenceKind"] != nil)
         XCTAssertNotNil(f2["recurrence"])
 
@@ -232,7 +232,7 @@ final class ProtocolTests: XCTestCase {
             completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
             createdAt: "2026-12-31T08:00:00Z", updatedAt: "2026-12-31T08:00:00Z"
         )
-        let fields = TodosView.rescheduleFields(for: timedTask, targetDay: nextDay, timeZone: cal.timeZone)
+        let fields = TaskSchedule.rescheduleFields(for: timedTask, targetDay: nextDay, timeZone: cal.timeZone)
         XCTAssertEqual(fields["isAllDay"] as? Bool, false)
         let newDue = VitalDate.parseISO(fields["dueAt"] as? String)
         let newStart = VitalDate.parseISO(fields["startAt"] as? String)
@@ -387,7 +387,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(laOverdue.text, "今天 00:15")
         XCTAssertTrue(laOverdue.overdue)
 
-        // 2. `nextMonday(..., timeZone:)` -> `TodosView.rescheduleFields(..., timeZone:)` always yields Monday's YMD
+        // 2. `nextMonday(..., timeZone:)` -> `TaskSchedule.rescheduleFields(..., timeZone:)` always yields Monday's YMD
         // regardless of host `TimeZone.current` (Shanghai 00:00+08 is Sun in UTC/US; Auckland 00:00+13 is Sun in Shanghai).
         let refWed = try XCTUnwrap(VitalDate.parseISO("2026-12-30T10:00:00Z"))
         let monShanghai = VitalDate.nextMonday(from: refWed, timeZone: shanghai)
@@ -405,11 +405,11 @@ final class ProtocolTests: XCTestCase {
             createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z"
         )
 
-        let shanghaiReschedule = TodosView.rescheduleFields(for: allDayTask, targetDay: monShanghai, timeZone: shanghai)
+        let shanghaiReschedule = TaskSchedule.rescheduleFields(for: allDayTask, targetDay: monShanghai, timeZone: shanghai)
         XCTAssertEqual(shanghaiReschedule["dueYmd"] as? String, "2027-01-04")
         XCTAssertEqual(shanghaiReschedule["isAllDay"] as? Bool, true)
 
-        let aucklandReschedule = TodosView.rescheduleFields(for: allDayTask, targetDay: monAuckland, timeZone: auckland)
+        let aucklandReschedule = TaskSchedule.rescheduleFields(for: allDayTask, targetDay: monAuckland, timeZone: auckland)
         XCTAssertEqual(aucklandReschedule["dueYmd"] as? String, "2027-01-04")
         XCTAssertEqual(aucklandReschedule["isAllDay"] as? Bool, true)
 
@@ -430,7 +430,7 @@ final class ProtocolTests: XCTestCase {
             completedAt: nil, completionId: nil, sortOrder: 1, tagIds: [], deletedAt: nil,
             createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z"
         )
-        let timedFields = TodosView.rescheduleFields(for: timedTask, targetDay: monAuckland, timeZone: auckland)
+        let timedFields = TaskSchedule.rescheduleFields(for: timedTask, targetDay: monAuckland, timeZone: auckland)
         XCTAssertEqual(timedFields["isAllDay"] as? Bool, false)
         let shiftedDue = try XCTUnwrap(VitalDate.parseISO(timedFields["dueAt"] as? String))
         let shiftedStart = try XCTUnwrap(VitalDate.parseISO(timedFields["startAt"] as? String))
@@ -440,8 +440,8 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(aucklandCal.component(.hour, from: shiftedStart), 9)
         XCTAssertEqual(aucklandCal.component(.minute, from: shiftedStart), 15)
 
-        // 3. `TodosView.clearDueFields(for:)` clears both `dueAt` and `startAt`.
-        let cleared = TodosView.clearDueFields(for: timedTask)
+        // 3. `TaskSchedule.clearDueFields(for:)` clears both `dueAt` and `startAt`.
+        let cleared = TaskSchedule.clearDueFields(for: timedTask)
         XCTAssertTrue(cleared["dueAt"] is NSNull)
         XCTAssertTrue(cleared["startAt"] is NSNull)
         XCTAssertEqual(cleared["reminderMode"] as? String, "none")

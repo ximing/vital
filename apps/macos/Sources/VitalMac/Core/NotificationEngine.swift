@@ -258,14 +258,10 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
+        didReceive response: UNNotificationResponse
+    ) async {
         let url = (response.notification.request.content.userInfo["url"] as? String) ?? "/today"
-        Task { @MainActor in
-            self.onOpenURL?(url)
-            completionHandler()
-        }
+        await MainActor.run { self.onOpenURL?(url) }
     }
 
     nonisolated func userNotificationCenter(

@@ -420,7 +420,7 @@ struct InboxView: View {
 
     private func inboxRow(_ item: InboxItem) -> some View {
         let active = store.selectedInboxId == item.id
-        let hasDraft = store.inboxDrafts[item.id] != nil
+        let hasDraft = store.inboxDraftIds.contains(item.id)
         return Button {
             if store.selectedInboxId == item.id && editingMode {
                 return
@@ -785,7 +785,7 @@ struct InboxView: View {
                     }
                 }
 
-                if editingMode {
+                if editingMode && isBodyReady(for: item.id) {
                     InboxEditorPane(
                         item: item,
                         initialBody: store.selectedInboxMarkdown.isEmpty ? (item.extractedText ?? "") : store.selectedInboxMarkdown,
@@ -802,11 +802,12 @@ struct InboxView: View {
                             guardOrPerform(.openVitalURL(routePath))
                         },
                         onClose: {
+                            guard store.selectedInboxId == item.id else { return }
                             inboxEditorDirty = false
                             editingMode = false
                         }
                     )
-                    .id(item.id)
+                    .id("\(store.sessionGeneration):\(item.id)")
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 22) {
@@ -831,7 +832,7 @@ struct InboxView: View {
                                 .foregroundStyle(Theme.muted)
                             }
 
-                            if store.loadingInboxBody || (store.online && store.selectedInboxId == item.id && store.loadedInboxBodyId != item.id) {
+                            if store.loadingInboxBody {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
                                     Text("正在加载正文…")
@@ -840,8 +841,19 @@ struct InboxView: View {
                                 }
                                 .padding(.vertical, 16)
                             } else {
+                                if !isBodyReady(for: item.id) {
+                                    HStack {
+                                        Text("正文加载不完整，当前仅可预览。")
+                                            .foregroundStyle(Theme.warning)
+                                        Button("重新加载") {
+                                            Task { await store.selectInboxItem(item.id) }
+                                        }
+                                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                                    }
+                                    .font(.system(size: 13))
+                                }
                                 let body = store.selectedInboxMarkdown.isEmpty
-                                    ? (item.extractedText ?? item.excerpt ?? "暂无正文内容。")
+                                    ? (item.extractedText ?? (isBodyReady(for: item.id) ? nil : item.excerpt) ?? "暂无正文内容。")
                                     : store.selectedInboxMarkdown
                                 MarkdownDocumentView(
                                     markdown: body,
@@ -968,6 +980,8 @@ struct InboxView: View {
     }
 
     private func pickAndUploadAsset() {
+        let generation = store.sessionGeneration
+        guard let itemId = selectedItem?.id else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
@@ -977,8 +991,12 @@ struct InboxView: View {
         }
         panel.allowedContentTypes = types
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        let urls = panel.urls
-        Task { await store.uploadAssetFilesToSelectedInbox(urls: urls) }
+        guard generation == store.sessionGeneration else { return }
+        let media = panel.urls.compactMap { VitalStore.validatedLocalFile(at: $0) }
+        if media.count < panel.urls.count {
+            store.showToast("已跳过 \(panel.urls.count - media.count) 个超 25MB 或不可读文件", isError: true)
+        }
+        Task { await store.receiveInboxMedia(media, itemId: itemId, generation: generation) }
     }
 
     private func statusBadgeText(_ status: String) -> String {
@@ -991,104 +1009,82 @@ struct InboxView: View {
         }
     }
 
+    @MainActor
+    private final class FileDrop {
+        private var remaining: Int
+        private var urls: [URL] = []
+
+        init(count: Int) { remaining = count }
+
+        func receive(_ url: URL?) -> [URL]? {
+            if let url, url.isFileURL { urls.append(url) }
+            remaining -= 1
+            return remaining == 0 ? urls : nil
+        }
+    }
+
     private func handleDrop(_ providers: [NSItemProvider]) {
-        // Process EVERY dropped provider sequentially/cleanly, resolving symlinks & preserving multi-file drops.
+        // Bind account and destination before starting any asynchronous provider.
+        let generation = store.sessionGeneration
+        let itemId = selectedItem?.id
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        if !fileProviders.isEmpty {
-            let group = DispatchGroup()
-            let lock = NSLock()
-            var collectedURLs: [URL] = []
-            for p in fileProviders {
-                group.enter()
-                p.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    defer { group.leave() }
-                    let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                    if let url, url.isFileURL {
-                        lock.lock()
-                        collectedURLs.append(url)
-                        lock.unlock()
+        let batch = FileDrop(count: fileProviders.count)
+        for provider in fileProviders {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                Task { @MainActor in
+                    guard generation == store.sessionGeneration,
+                          let urls = batch.receive(url), !urls.isEmpty else { return }
+                    let media = urls.compactMap { VitalStore.validatedLocalFile(at: $0) }
+                    if let itemId, media.count == urls.count,
+                       media.allSatisfy({ VitalStore.supportedInboxAssetMimes.contains($0.mime.lowercased()) }) {
+                        await store.receiveInboxMedia(media, itemId: itemId, generation: generation)
+                    } else {
+                        store.handleSystemServiceCapture(text: nil, fileURLs: urls)
                     }
-                }
-            }
-            group.notify(queue: .main) {
-                guard !collectedURLs.isEmpty else { return }
-                let allMedia = collectedURLs.allSatisfy { url in
-                    if let valid = VitalStore.validatedLocalFile(at: url) {
-                        return VitalStore.supportedInboxAssetMimes.contains(valid.mime.lowercased())
-                    }
-                    return false
-                }
-                if selectedItem != nil && allMedia {
-                    Task { await store.uploadAssetFilesToSelectedInbox(urls: collectedURLs) }
-                } else {
-                    store.handleSystemServiceCapture(text: nil, fileURLs: collectedURLs)
                 }
             }
         }
 
         for provider in providers where !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            // Prioritize image representations over `.url` because browsers attach both when dragging web images.
-            if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
-                loadDroppedImage(provider, type: .png, mime: "image/png", ext: "png")
-                continue
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.jpeg.identifier) {
-                loadDroppedImage(provider, type: .jpeg, mime: "image/jpeg", ext: "jpg")
-                continue
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.tiff.identifier) { data, _ in
+            // Browsers can advertise both an image and its web URL.
+            if let type = [UTType.png, .jpeg, .tiff].first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) {
+                provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
                     guard let data, !data.isEmpty, data.count <= 40 * 1024 * 1024 else { return }
-                    Task.detached(priority: .userInitiated) {
-                        guard let rep = NSBitmapImageRep(data: data),
-                              let png = rep.representation(using: .png, properties: [:]),
-                              png.count <= 25 * 1024 * 1024 else { return }
-                        let filename = "drop-\(Int(Date().timeIntervalSince1970)).png"
-                        await MainActor.run {
-                            if selectedItem != nil {
-                                Task { await store.uploadAssetToSelectedInbox(data: png, mime: "image/png", filename: filename) }
-                            } else {
-                                store.quickCreatePendingMedia.append((png, "image/png", filename))
-                                store.showQuickCreateInbox = true
-                            }
+                    Task { @MainActor in
+                        guard generation == store.sessionGeneration else { return }
+                        let bytes: Data
+                        if type == .tiff {
+                            let png = await Task.detached(priority: .userInitiated) {
+                                NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+                            }.value
+                            guard let png else { return }
+                            bytes = png
+                        } else {
+                            bytes = data
                         }
+                        let filename = "drop-\(UUID().uuidString).\(type == .jpeg ? "jpg" : "png")"
+                        let media = InboxMedia(data: bytes, mime: type == .jpeg ? "image/jpeg" : "image/png", filename: filename)
+                        await store.receiveInboxMedia([media], itemId: itemId, generation: generation)
                     }
                 }
-                continue
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
                     let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
                     guard let url, !url.isFileURL else { return }
                     Task { @MainActor in
+                        guard generation == store.sessionGeneration else { return }
                         await store.captureInbox(title: "", url: url.absoluteString, markdown: nil)
                     }
                 }
-                continue
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier) {
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.utf8PlainText.identifier, options: nil) { item, _ in
                     let str = (item as? String) ?? (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
                     guard let str else { return }
                     Task { @MainActor in
+                        guard generation == store.sessionGeneration else { return }
                         store.handleSystemServiceCapture(text: str, fileURLs: [])
                     }
-                }
-                continue
-            }
-        }
-    }
-
-    private func loadDroppedImage(_ provider: NSItemProvider, type: UTType, mime: String, ext: String) {
-        provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-            guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return }
-            let filename = "drop-\(Int(Date().timeIntervalSince1970))-\(Int.random(in: 100...999)).\(ext)"
-            Task { @MainActor in
-                if selectedItem != nil {
-                    await store.uploadAssetToSelectedInbox(data: data, mime: mime, filename: filename)
-                } else {
-                    store.quickCreatePendingMedia.append((data, mime, filename))
-                    store.showQuickCreateInbox = true
                 }
             }
         }
@@ -1203,6 +1199,9 @@ private struct InboxEditorPane: View {
     @State private var draftBaseTitle: String
     @State private var draftBaseBody: String
     @State private var saving: Bool = false
+    @State private var isVisible = false
+    @State private var editVersion = 0
+    private let sessionGeneration: Int
 
     init(
         item: InboxItem,
@@ -1217,6 +1216,7 @@ private struct InboxEditorPane: View {
         self.item = item
         self.initialBody = initialBody
         self.store = store
+        self.sessionGeneration = store.sessionGeneration
         self._hasUnsavedChanges = hasUnsavedChanges
         self.onRequestCancel = onRequestCancel
         self.onOpenInboxEntity = onOpenInboxEntity
@@ -1236,8 +1236,11 @@ private struct InboxEditorPane: View {
     }
 
     private func syncDraftState(title nextTitle: String, body nextBody: String) {
-        let isDirty = (nextTitle != item.title || nextBody != initialBody)
-        hasUnsavedChanges = isDirty
+        guard store.sessionGeneration == sessionGeneration else { return }
+        editVersion += 1
+        // An undo back to the old baseline is still a new edit while saving.
+        let isDirty = saving || nextTitle != item.title || nextBody != initialBody
+        if hasUnsavedChanges != isDirty { hasUnsavedChanges = isDirty }
         if isDirty {
             store.saveLocalInboxDraft(
                 InboxDraft(
@@ -1259,6 +1262,7 @@ private struct InboxEditorPane: View {
         Binding(
             get: { editTitle },
             set: { next in
+                guard next != editTitle else { return }
                 editTitle = next
                 syncDraftState(title: next, body: editBody)
             }
@@ -1269,6 +1273,7 @@ private struct InboxEditorPane: View {
         Binding(
             get: { editBody },
             set: { next in
+                guard next != editBody else { return }
                 editBody = next
                 syncDraftState(title: editTitle, body: next)
             }
@@ -1346,7 +1351,8 @@ private struct InboxEditorPane: View {
                     await store.resolveUploadURL(attachmentId: attId)
                 },
                 onUploadAttachment: { data, mime, name in
-                    await store.uploadEditorAttachment(
+                    guard store.sessionGeneration == sessionGeneration else { return nil }
+                    return await store.uploadEditorAttachment(
                         data: data,
                         mime: mime,
                         filename: name,
@@ -1392,6 +1398,7 @@ private struct InboxEditorPane: View {
         }
         .padding(20)
         .onAppear {
+            isVisible = true
             let isDirty = (editTitle != item.title || editBody != initialBody)
             hasUnsavedChanges = isDirty
             if !isDirty && restoredFromDraft {
@@ -1400,11 +1407,13 @@ private struct InboxEditorPane: View {
             }
         }
         .onDisappear {
-            hasUnsavedChanges = false
+            isVisible = false
         }
     }
 
     private func commit() {
+        guard store.sessionGeneration == sessionGeneration, store.loadedInboxBodyId == item.id,
+              store.selectedInboxId == item.id else { return }
         VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1424,17 +1433,28 @@ private struct InboxEditorPane: View {
         if forceOverwriteRemote || editBody != initialBody {
             fields["markdown"] = editBody
         }
+        let sentVersion = editVersion
+        let snapshot = store.loadInboxDraft(itemId: item.id) ?? InboxDraft(
+            itemId: item.id, title: editTitle, body: editBody,
+            baseTitle: draftBaseTitle, baseBody: draftBaseBody, updatedAt: Date()
+        )
         saving = true
         Task {
             defer { saving = false }
-            let ok = await store.updateInboxItem(item, fields: fields)
-            if ok {
-                restoredFromDraft = false
-                hasUnsavedChanges = false
-                store.clearLocalInboxDraft(itemId: item.id)
-                store.inboxRemoteUpdatedIds.remove(item.id)
-                onClose()
+            guard store.sessionGeneration == sessionGeneration else { return }
+            let ok = await store.updateInboxItem(item, fields: fields, submittedDraft: snapshot)
+            guard ok, isVisible, store.sessionGeneration == sessionGeneration,
+                  store.selectedInboxId == item.id else { return }
+            restoredFromDraft = false
+            let composing = (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
+            guard !composing, sentVersion == editVersion, store.loadInboxDraft(itemId: item.id) == nil else {
+                draftBaseTitle = store.selectedInboxDetail?.title ?? cleanTitle
+                draftBaseBody = store.selectedInboxMarkdown
+                return
             }
+            hasUnsavedChanges = false
+            store.inboxRemoteUpdatedIds.remove(item.id)
+            onClose()
         }
     }
 }

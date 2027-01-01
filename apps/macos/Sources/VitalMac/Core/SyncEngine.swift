@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 private final class SyncSocketDelegateProxy: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let onClose: (URLSessionWebSocketTask, Int) -> Void
@@ -235,14 +236,13 @@ final class SyncSocketClient {
 
     private func sendPingWithTimeout(ws: URLSessionWebSocketTask, timeoutSeconds: Double) async -> Bool {
         await withCheckedContinuation { continuation in
-            let lock = NSLock()
-            var finished = false
-            let finish: (Bool) -> Void = { ok in
-                lock.lock()
-                defer { lock.unlock() }
-                guard !finished else { return }
-                finished = true
-                continuation.resume(returning: ok)
+            let pending = OSAllocatedUnfairLock(initialState: Optional(continuation))
+            let finish: @Sendable (Bool) -> Void = { ok in
+                let waiter = pending.withLock { slot in
+                    defer { slot = nil }
+                    return slot
+                }
+                waiter?.resume(returning: ok)
             }
             ws.sendPing { error in
                 finish(error == nil)

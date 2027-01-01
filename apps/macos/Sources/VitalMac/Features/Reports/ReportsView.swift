@@ -37,7 +37,7 @@ struct ReportsView: View {
                             reviewSidebar(review)
                         }
                     )
-                    .id(report.id)
+                    .id("\(store.sessionGeneration):\(report.id)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.surface)
                 } else {
@@ -506,7 +506,7 @@ struct ReportsView: View {
     }
 }
 
-/// Isolated report editor subview keyed by `.id(report.id)`:
+/// Each session and report uses a separate editor:
 /// - Typing never re-renders the 50-row report list or review sidebar
 /// - Each report gets a clean `NativeTextEditor` UndoManager so `⌘Z` can never overwrite another report
 private struct ReportEditorPane<ReviewContent: View>: View {
@@ -530,7 +530,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
     @State private var editVersion: Int = 0
-    @State private var autoSaveTask: Task<Void, Never>?
+    @State private var autoSave = EditorAutoSave()
+    @State private var editingSession: Int?
     @State private var pendingCitationInsert: String? = nil
     @State private var isDisappeared: Bool = false
     @State private var lastDraftSavedAt: Date? = nil
@@ -714,7 +715,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         Task {
-                            autoSaveTask?.cancel()
+                            autoSave.cancel()
                             saving = true
                             defer { saving = false }
                             await store.openReport(id: report.id)
@@ -793,7 +794,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                             await store.resolveUploadURL(attachmentId: attId)
                         },
                         onUploadAttachment: { data, mime, name in
-                            await store.uploadEditorAttachment(
+                            guard store.sessionGeneration == editingSession else { return nil }
+                            return await store.uploadEditorAttachment(
                                 data: data,
                                 mime: mime,
                                 filename: name,
@@ -813,6 +815,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
+            editingSession = store.sessionGeneration
             isDisappeared = false
             loadReport(report)
         }
@@ -849,8 +852,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         }
         .onDisappear {
             isDisappeared = true
-            autoSaveTask?.cancel()
-            guard store.isAuthenticated else { return }
+            autoSave.cancel()
+            guard store.isAuthenticated, store.sessionGeneration == editingSession else { return }
             let hasEdits = dirty || (baseRevision == report.revision && (editTitle != report.title || editBody != report.bodyMd))
             if hasEdits {
                 if !saving && store.reportConflict(for: report.id) == nil {
@@ -979,7 +982,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         Task {
-            autoSaveTask?.cancel()
+            guard store.sessionGeneration == editingSession else { return }
+            autoSave.cancel()
             let sentVersion = editVersion
             let hasDirtyEdits = dirty || editTitle != report.title || editBody != report.bodyMd
             saving = true
@@ -990,7 +994,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 dirtyBody: hasDirtyEdits ? editBody : nil,
                 baseRevision: baseRevision
             )
-            guard !isDisappeared else { return }
+            guard !isDisappeared, store.sessionGeneration == editingSession else { return }
             if didFill, let updated {
                 loadReport(updated)
             } else if let preSaved = updated {
@@ -1011,7 +1015,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         Task {
-            autoSaveTask?.cancel()
+            guard store.sessionGeneration == editingSession else { return }
+            autoSave.cancel()
             let sentVersion = editVersion
             let hasDirtyEdits = dirty || editTitle != report.title || editBody != report.bodyMd
             saving = true
@@ -1022,7 +1027,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 dirtyBody: hasDirtyEdits ? editBody : nil,
                 baseRevision: baseRevision
             ) {
-                guard !isDisappeared else { return }
+                guard !isDisappeared, store.sessionGeneration == editingSession else { return }
                 baseRevision = updated.revision
                 // Reset dirty/recoveredDraft after pre-save so the async AI worker's WS revision push
                 // loads cleanly instead of triggering a false 409 conflict banner!
@@ -1037,10 +1042,10 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func onBodyOrTitleEdited() {
-        guard !isHydrating else { return }
+        guard !isHydrating, store.sessionGeneration == editingSession else { return }
         editVersion += 1
-        if editTitle == report.title && editBody == report.bodyMd {
-            autoSaveTask?.cancel()
+        if !saving && editTitle == report.title && editBody == report.bodyMd {
+            autoSave.cancel()
             dirty = false
             recoveredDraft = false
             lastDraftSavedAt = nil
@@ -1053,16 +1058,15 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func scheduleAutoSave(delayNs: UInt64 = 2_000_000_000) {
-        autoSaveTask?.cancel()
-        autoSaveTask = Task {
-            try? await Task.sleep(nanoseconds: delayNs)
-            guard !Task.isCancelled, !isDisappeared, dirty, !saving, store.reportConflict(for: report.id) == nil,
+        autoSave.schedule(after: delayNs) {
+            guard store.sessionGeneration == editingSession, !isDisappeared, dirty, !saving, store.reportConflict(for: report.id) == nil,
                   !editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             await save(silent: true)
         }
     }
 
     private func save(silent: Bool) async {
+        guard store.sessionGeneration == editingSession else { return }
         if !silent {
             VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -1082,7 +1086,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             if !silent { store.showToast("已是最新，无需保存") }
             return
         }
-        autoSaveTask?.cancel()
+        autoSave.cancel()
         let sentVersion = editVersion
         let savedAtBefore = lastDraftSavedAt
         saving = true
@@ -1094,6 +1098,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             silentToast: silent,
             clearDraft: false
         )
+        guard store.sessionGeneration == editingSession else { return }
 
         if isDisappeared {
             if let saved {

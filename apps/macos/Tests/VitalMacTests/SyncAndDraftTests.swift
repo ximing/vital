@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import VitalMac
@@ -378,7 +379,7 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(store.activeSection, .inbox)
     }
 
-    private func makeTestTask(
+    func makeTestTask(
         id: String,
         listId: String = "list-work",
         parentId: String? = nil,
@@ -428,7 +429,7 @@ final class SyncAndDraftTests: XCTestCase {
         )
     }
 
-    private func makeStubbedStore(tempDir: URL) -> VitalStore {
+    func makeStubbedStore(tempDir: URL) -> VitalStore {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [MockVitalStoreAPIProtocol.self]
         let session = URLSession(configuration: cfg)
@@ -1720,7 +1721,8 @@ final class SyncAndDraftTests: XCTestCase {
         let habitTickOp = OfflineOperation(kind: .tickHabit, targetId: countHabit.id, label: countHabit.name)
         store.habits = [countHabit]
         store.habitCheckins = [countHabit.id: [todayKey: 2]]
-        store.offlineQueue = [unrelatedOp, habitTickOp]
+        XCTAssertTrue(store.offlineWrites.enqueue(unrelatedOp))
+        XCTAssertTrue(store.offlineWrites.enqueue(habitTickOp))
 
         await store.undoHabitTick(countHabit)
         XCTAssertEqual(counter.hits, 0)
@@ -2198,9 +2200,195 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(store.selectedTaskId, "t-cold", "bootstrapAll must preserve cold-launch deep-linked selectedTaskId")
         _ = reqsBeforeBootstrap
     }
+
+    func testAutoSaveCancelsOnlyTheTimer() async throws {
+        let timer = EditorAutoSave()
+        var results: [Bool] = []
+        timer.schedule(after: 1_000_000_000) { XCTFail("Superseded timer fired") }
+        timer.schedule(after: 1_000_000) {
+            // Both editors also call cancel() when entering save manually.
+            timer.cancel()
+            await Task.yield()
+            results.append(Task.isCancelled)
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while results.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(results, [false])
+    }
+
+    func testDetachedTaskWritesUseOnlyLocallyRebasedVersions() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let store = makeStubbedStore(tempDir: dir)
+        let t0 = "2027-01-01T01:00:00.000Z"
+        let t1 = "2027-01-01T01:00:01.000Z"
+        let t2 = "2027-01-01T01:00:02.000Z"
+        let base = makeTestTask(id: "chain", title: "original", updatedAt: t0)
+        let first = try JSONEncoder().encode(makeTestTask(id: base.id, title: "first", updatedAt: t1))
+        let second = try JSONEncoder().encode(makeTestTask(id: base.id, title: "second", updatedAt: t2))
+        store.tasks = [base]
+        MockVitalStoreAPIProtocol.setHandler { req in
+            guard req.httpMethod == "PATCH" else { return (404, Data()) }
+            let body = readRequestJSONBody(req)
+            let version = body["expectedUpdatedAt"] as? String
+            if body["title"] as? String == "first", version == t0 { return (200, first) }
+            if body["title"] as? String == "second", version == t1 { return (200, second) }
+            return (409, Data("{}".utf8))
+        }
+        // Queue both before yielding. The second edit still has the original base.
+        let now = Date()
+        for (index, title) in ["first", "second"].enumerated() {
+            let stamp = now.addingTimeInterval(TimeInterval(index))
+            store.saveTaskDraft(TaskDraft(taskId: base.id, title: title, notes: "", baseUpdatedAt: t0, savedAt: stamp))
+            store.flushDetachedTaskEdit(
+                taskId: base.id, baseline: base, fields: ["title": title],
+                expectedUpdatedAt: t0, snapshotSavedAt: stamp
+            )
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while store.latestTaskDraft(taskId: base.id) != nil, Date() < deadline, !store.hasTaskConflicts {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNil(store.latestTaskDraft(taskId: base.id))
+        XCTAssertEqual(store.cachedTask(id: base.id)?.updatedAt, t2)
+        XCTAssertFalse(store.hasTaskConflicts)
+    }
+
+    func testInboxSaveKeepsNewerDraftAndFailedMarkdownIsReadOnly() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let store = makeStubbedStore(tempDir: dir)
+        let stamp = "2027-01-01T01:00:00.000Z"
+        let item = InboxItem(
+            id: "article", title: "title", extractedText: "preview", status: "unread",
+            source: "manual", capturedAt: stamp, tagIds: [], createdAt: stamp, updatedAt: stamp
+        )
+        let response = try JSONEncoder().encode(item)
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        MockVitalStoreAPIProtocol.setHandler { req in
+            if req.httpMethod == "PATCH", readRequestJSONBody(req)["markdown"] as? String == "first" {
+                started.signal()
+                _ = release.wait(timeout: .now() + 4)
+            }
+            return req.url?.path.hasSuffix("/markdown") == true ? (503, Data("{}".utf8)) : (200, response)
+        }
+        store.inboxItems = [item.listSummary]
+        await store.selectInboxItem(item.id)
+        XCTAssertNil(store.loadedInboxBodyId)
+        XCTAssertEqual(store.selectedInboxMarkdown, "preview")
+        XCTAssertNil(store.inboxItems.first?.extractedText)
+
+        var changes = 0
+        let observer = store.objectWillChange.sink { changes += 1 }
+        let submitted = InboxDraft(
+            itemId: item.id, title: item.title, body: "first", baseTitle: item.title,
+            baseBody: "original", updatedAt: Date()
+        )
+        store.saveLocalInboxDraft(submitted)
+        let pending = Task {
+            await store.updateInboxItem(item, fields: ["markdown": submitted.body], submittedDraft: submitted)
+        }
+        let deadline = Date().addingTimeInterval(2)
+        func requestStarted() -> Bool { started.wait(timeout: .now()) == .success }
+        while !requestStarted() {
+            guard Date() < deadline else {
+                release.signal()
+                XCTFail("First PATCH did not start")
+                return
+            }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        var latest = submitted
+        for index in 1...100 {
+            latest.body = "edit \(index)"
+            latest.updatedAt = submitted.updatedAt.addingTimeInterval(TimeInterval(index))
+            store.saveLocalInboxDraft(latest)
+        }
+        observer.cancel()
+        XCTAssertEqual(changes, 1)
+        // Reopening the same item creates a fresh view while the old PATCH is pending.
+        let duplicate = await store.updateInboxItem(item, fields: ["markdown": latest.body], submittedDraft: latest)
+        XCTAssertFalse(duplicate)
+        XCTAssertTrue(store.toast?.message.contains("上一版") == true)
+        release.signal()
+        let success = await pending.value
+        XCTAssertTrue(success)
+        XCTAssertEqual(store.loadInboxDraft(itemId: item.id)?.body, "edit 100")
+        XCTAssertEqual(store.loadInboxDraft(itemId: item.id)?.baseBody, "first")
+        let retry = await store.updateInboxItem(item, fields: ["markdown": latest.body])
+        XCTAssertTrue(retry)
+        XCTAssertNil(store.loadInboxDraft(itemId: item.id))
+        XCTAssertNil(store.inboxItems.first?.extractedText)
+        store.accountStore.flushAllSync()
+    }
+
+    func testWidgetSubmissionPreservesSubsequentEdits() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let store = makeStubbedStore(tempDir: dir)
+        store.widget.composeMode = true
+        store.widget.captureTarget = .inbox
+        store.widget.quickInputText = "first"
+        let stamp = "2027-01-01T01:00:00.000Z"
+        let item = InboxItem(
+            id: "widget", title: "first", status: "unread", source: "manual", capturedAt: stamp,
+            tagIds: [], createdAt: stamp, updatedAt: stamp
+        )
+        let response = try JSONEncoder().encode(item)
+        let release = DispatchSemaphore(value: 0)
+        MockVitalStoreAPIProtocol.setHandler { req in
+            if req.httpMethod == "POST" { _ = release.wait(timeout: .now() + 3) }
+            if req.url?.path.hasSuffix("/markdown") == true {
+                return (200, Data(#"{"markdown":"first"}"#.utf8))
+            }
+            return (200, response)
+        }
+        let pending = Task { await store.submitWidgetQuickCapture() }
+        let deadline = Date().addingTimeInterval(2)
+        while !store.widget.saving, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        store.widget.quickInputText = "second"
+        release.signal()
+        await pending.value
+        XCTAssertEqual(store.inboxItems.first?.title, "first")
+        XCTAssertTrue(store.widget.composeMode)
+        XCTAssertEqual(store.widget.quickInputText, "second")
+    }
+
+    func testInboxMediaRejectsChangedFileAndPreviousSessionDrop() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([1, 2, 3]).write(to: url)
+        let media = try XCTUnwrap(VitalStore.validatedLocalFile(at: url))
+        let unchanged = try await media.loadData()
+        XCTAssertEqual(unchanged, Data([1, 2, 3]))
+        try Data([4, 5]).write(to: url)
+        do {
+            _ = try await media.loadData()
+            XCTFail("Media must be validated again before upload")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains(url.lastPathComponent))
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStubbedStore(tempDir: dir)
+        await store.receiveInboxMedia([media], itemId: nil, generation: store.sessionGeneration - 1)
+        XCTAssertTrue(store.quickCreatePendingMedia.isEmpty)
+        XCTAssertFalse(store.showQuickCreateInbox)
+    }
+
 }
 
-private func readRequestJSONBody(_ request: URLRequest) -> [String: Any] {
+func readRequestJSONBody(_ request: URLRequest) -> [String: Any] {
     let data: Data
     if let body = request.httpBody {
         data = body
@@ -2220,7 +2408,7 @@ private func readRequestJSONBody(_ request: URLRequest) -> [String: Any] {
     return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
 }
 
-private final class MockVitalStoreAPIProtocol: URLProtocol {
+final class MockVitalStoreAPIProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var handler: ((URLRequest) throws -> (Int, Data))?
 

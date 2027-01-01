@@ -32,6 +32,51 @@ function task(overrides: Partial<CalendarSyncTask> = {}): CalendarSyncTask {
 }
 
 describe('device calendar sync plan', () => {
+  it('scopes native Mac removals and adopts exact legacy keys without duplicating shared events', () => {
+    const a = '5a4e6203-67fb-49b1-a4e4-13e11d672634';
+    const b = '1120e0c6-14d3-4283-acd1-3e1decd945e7';
+    const event = { key: 'mac:week', title: '周会', start: START, allDay: false };
+    const native = { ...input([event], 'mac-native'), installationId: a };
+    expect(deviceCalendarSyncSchema.parse(native)).toEqual(native);
+    expect(deviceCalendarSyncSchema.safeParse(input([], 'mac-native')).success).toBe(false);
+    expect(deviceCalendarSyncSchema.safeParse({ ...native, events: [event, event] }).success).toBe(false);
+    expect(calendarSyncPayloadReady([event], 'mac-native', true)).toBe(true);
+    const snapshot = { ...native, events: [] };
+    const owned = task({ calendarInstallationIds: [a] });
+    const shared = task({ calendarInstallationIds: [a, b] });
+    expect(planDeviceCalendarSync(native, [task()])).toEqual({
+      create: [], update: [], remove: [], bindings: [{ id: owned.id, installationIds: [a] }],
+    });
+    expect(planDeviceCalendarSync(native, [task({ deletedAt: START })]).create).toEqual([]);
+    expect(planDeviceCalendarSync({ ...native, installationId: b }, [owned])).toEqual({
+      create: [], update: [], remove: [], bindings: [{ id: owned.id, installationIds: [a, b] }],
+    });
+    expect(planDeviceCalendarSync(snapshot, [shared])).toEqual({
+      create: [], update: [], remove: [], bindings: [{ id: owned.id, installationIds: [b] }],
+    });
+    expect(planDeviceCalendarSync(snapshot, [owned]).remove).toEqual([owned.id]);
+    expect(planDeviceCalendarSync(snapshot, [task()]).remove).toEqual([]);
+    expect(planDeviceCalendarSync(input([]), [owned]).remove).toEqual([]);
+    expect(planDeviceCalendarSync({ ...snapshot, installationId: b }, [owned]).remove).toEqual([]);
+    const other = { ...event, key: 'mac:other' };
+    const plan = planDeviceCalendarSync({ ...native, installationId: b, events: [other] }, [owned]);
+    expect(plan.create).toEqual([other]);
+    expect(plan.remove).toEqual([]);
+  });
+
+  it('protects unclaimed migrated keys from an older Mac sending only unrelated events', () => {
+    const a = '5a4e6203-67fb-49b1-a4e4-13e11d672634';
+    const snapshot = { ...input([], 'mac-native'), installationId: a };
+    expect(planDeviceCalendarSync(snapshot, [task()]).bindings).toEqual([
+      { id: 'task-1', installationIds: [] },
+    ]);
+    const protectedRow = task({ calendarInstallationIds: [] });
+    const legacy = input([{ key: 'mac:home', title: '周末', start: START, allDay: false }]);
+    expect(planDeviceCalendarSync(legacy, [protectedRow]).remove).toEqual([]);
+    expect(planDeviceCalendarSync(snapshot, [protectedRow]).bindings).toBeUndefined();
+    expect(planDeviceCalendarSync(input([]), [task()]).remove).toEqual(['task-1']);
+  });
+
   it('isolates HarmonyOS snapshots by installation and leaves Android tasks alone', () => {
     const installationId = '5a4e6203-67fb-49b1-a4e4-13e11d672634';
     const key = `harmony:${installationId}:work:12`;

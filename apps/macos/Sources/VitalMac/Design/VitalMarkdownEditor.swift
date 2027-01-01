@@ -781,6 +781,7 @@ final class VitalMarkdownBusScope: ObservableObject {
         NotificationCenter.default.post(name: name, object: nil, userInfo: userInfo)
     }
 
+    @MainActor
     func startUploadTask(_ operation: @escaping @MainActor () async -> Void) {
         let taskId = UUID()
         uploadLock.lock()
@@ -850,7 +851,7 @@ struct VitalMarkdownEditor: View {
     var onOpenEntity: ((String, String) -> Void)? = nil
     var onOpenVitalURL: ((String) -> Void)? = nil
     var resolveUploadURL: ((String) async -> URL?)? = nil
-    var onUploadAttachment: ((Data, String, String) async -> (url: String, name: String, isImage: Bool)?)? = nil
+    var onUploadAttachment: (@MainActor (Data, String, String) async -> (url: String, name: String, isImage: Bool)?)? = nil
     var onUploadError: ((String) -> Void)? = nil
     var surfaceStyle: VitalMarkdownSurfaceStyle = .subtle
 
@@ -1095,12 +1096,13 @@ struct VitalMarkdownEditor: View {
         }
     }
 
-    private nonisolated static func convertTiffAndUpload(
+    @MainActor
+    private static func convertTiffAndUpload(
         tiff: Data,
         filename: String,
         expectedDocId: String,
         scope: VitalMarkdownBusScope,
-        uploader: @escaping (Data, String, String) async -> (url: String, name: String, isImage: Bool)?,
+        uploader: @escaping @MainActor (Data, String, String) async -> (url: String, name: String, isImage: Bool)?,
         onError: ((String) -> Void)?
     ) {
         scope.startUploadTask {
@@ -1244,7 +1246,7 @@ struct VitalMarkdownEditor: View {
         filename: String,
         expectedDocId: String,
         scope: VitalMarkdownBusScope,
-        uploader: (Data, String, String) async -> (url: String, name: String, isImage: Bool)?
+        uploader: @MainActor (Data, String, String) async -> (url: String, name: String, isImage: Bool)?
     ) async {
         guard !Task.isCancelled, !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { return }
         scope.activeUploads += 1

@@ -168,79 +168,6 @@ struct TodosView: View {
         }
     }
 
-    /// Server forbids PATCH containing both `recurrence` and `recurrenceKind` in the same payload.
-    static func clearDueFields(for task: VitalTask) -> [String: Any] {
-        var fields: [String: Any] = [
-            "dueAt": NSNull(),
-            "startAt": NSNull(),
-            "reminderMode": "none",
-            "reminderOffsetMinutes": NSNull(),
-        ]
-        if task.recurrenceKind != nil {
-            fields["recurrenceKind"] = NSNull()
-        } else if task.recurrence != nil {
-            fields["recurrence"] = NSNull()
-        }
-        return fields
-    }
-
-    /// Preserves time-of-day (and proportional `startAt` offset) when rescheduling tasks to a target calendar day in `timeZone`.
-    static func rescheduleFields(for task: VitalTask, targetDay: Date, timeZone: TimeZone = .current) -> [String: Any] {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
-        let targetYmd = VitalDate.ymd(targetDay, timeZone: timeZone)
-
-        if task.isAllDay || task.dueAt == nil {
-            var fields: [String: Any] = [
-                "dueYmd": targetYmd,
-                "isAllDay": true,
-            ]
-            if task.isAllDay,
-               let origDue = VitalDate.parseISO(task.dueAt),
-               let origStart = VitalDate.parseISO(task.startAt) {
-                let origDueDay = cal.startOfDay(for: origDue)
-                let targetDayStart = cal.startOfDay(for: targetDay)
-                let dayDelta = cal.dateComponents([.day], from: origDueDay, to: targetDayStart).day ?? 0
-                if let shiftedStart = cal.date(byAdding: .day, value: dayDelta, to: origStart) {
-                    fields["startAt"] = VitalDate.formatISO(shiftedStart, timeZone: timeZone)
-                } else {
-                    fields["startAt"] = NSNull()
-                }
-            } else if task.startAt != nil {
-                fields["startAt"] = NSNull()
-            }
-            return fields
-        }
-        guard let origDue = VitalDate.parseISO(task.dueAt) else {
-            var fields: [String: Any] = ["dueYmd": targetYmd, "isAllDay": true]
-            if task.startAt != nil { fields["startAt"] = NSNull() }
-            return fields
-        }
-        var dayComps = cal.dateComponents([.year, .month, .day], from: targetDay)
-        let timeComps = cal.dateComponents([.hour, .minute, .second], from: origDue)
-        dayComps.hour = timeComps.hour
-        dayComps.minute = timeComps.minute
-        dayComps.second = timeComps.second
-        guard let newDue = cal.date(from: dayComps) else {
-            var fields: [String: Any] = ["dueYmd": targetYmd, "isAllDay": true]
-            if task.startAt != nil { fields["startAt"] = NSNull() }
-            return fields
-        }
-        var fields: [String: Any] = [
-            "dueAt": VitalDate.formatISO(newDue, timeZone: timeZone),
-            "isAllDay": false,
-        ]
-        if let origStart = VitalDate.parseISO(task.startAt) {
-            let delta = newDue.timeIntervalSince(origDue)
-            fields["startAt"] = VitalDate.formatISO(origStart.addingTimeInterval(delta), timeZone: timeZone)
-        }
-        return fields
-    }
-
-    static func rescheduleFields(for task: VitalTask, targetDay: Date, calendar: Calendar) -> [String: Any] {
-        rescheduleFields(for: task, targetDay: targetDay, timeZone: calendar.timeZone)
-    }
-
     private func commitNewList() {
         let name = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -721,7 +648,7 @@ struct TodosView: View {
     private var taskDetailColumn: some View {
         if let task = selectedTask {
             TaskDetailEditor(task: task, store: store)
-                .id(task.id)
+                .id("\(store.sessionGeneration):\(task.id)")
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "square.and.pencil")
@@ -749,7 +676,7 @@ struct TaskDetailEditor: View {
     @State private var title: String = ""
     @State private var notes: String = ""
     @State private var status: TaskStatus = .todo
-    @State private var priority: Int = Theme.defaultTaskPriority
+    @State private var priority: Int = TaskSchedule.defaultTaskPriority
     @State private var pinned: Bool = false
     @State private var delegable: Bool = false
     @State private var isMilestone: Bool = false
@@ -776,7 +703,8 @@ struct TaskDetailEditor: View {
     @State private var isHydrating: Bool = true
     @State private var hydrationToken: Int = 0
     @State private var editVersion: Int = 0
-    @State private var autoSaveTask: Task<Void, Never>?
+    @State private var autoSave = EditorAutoSave()
+    @State private var editingSession: Int?
     @State private var newSubtaskTitle: String = ""
     @State private var showTagPopover: Bool = false
     @State private var showMoreProperties: Bool = false
@@ -1199,7 +1127,7 @@ struct TaskDetailEditor: View {
                         VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         Task {
-                            autoSaveTask?.cancel()
+                            autoSave.cancel()
                             saving = true
                             defer { saving = false }
                             if let fresh = await store.reloadSingleTask(id: task.id) {
@@ -1467,7 +1395,8 @@ struct TaskDetailEditor: View {
                                 await store.resolveUploadURL(attachmentId: attId)
                             },
                             onUploadAttachment: { data, mime, name in
-                                await store.uploadEditorAttachment(
+                                guard store.sessionGeneration == editingSession else { return nil }
+                                return await store.uploadEditorAttachment(
                                     data: data,
                                     mime: mime,
                                     filename: name,
@@ -1764,6 +1693,7 @@ struct TaskDetailEditor: View {
             }
         }
         .onAppear {
+            editingSession = store.sessionGeneration
             isDisappeared = false
             loadFrom(task)
         }
@@ -1898,10 +1828,10 @@ struct TaskDetailEditor: View {
         }
         .onDisappear {
             isDisappeared = true
-            autoSaveTask?.cancel()
+            autoSave.cancel()
             draftPollTask?.cancel()
             draftPollTask = nil
-            guard store.isAuthenticated else { return }
+            guard store.isAuthenticated, store.sessionGeneration == editingSession else { return }
             let baseline = currentServerTask
             let fields = buildDiffFields()
             let hasManagedDirty = dirty && store.taskDrafts[task.id] != nil
@@ -2243,7 +2173,7 @@ struct TaskDetailEditor: View {
         aiActionBusy = true
         defer { if !isDisappeared { aiActionBusy = false } }
         draftPollTimedOut = false
-        autoSaveTask?.cancel()
+        autoSave.cancel()
         if dirty {
             await saveChanges(enforceVersion: true, silent: true)
             guard !isDisappeared, !dirty, store.taskConflict(for: task.id) == nil else { return }
@@ -2273,7 +2203,7 @@ struct TaskDetailEditor: View {
         if feedback == "accepted" {
             VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
-            autoSaveTask?.cancel()
+            autoSave.cancel()
             if dirty {
                 await saveChanges(enforceVersion: true, silent: true)
                 guard !isDisappeared, !dirty, store.taskConflict(for: task.id) == nil else { return }
@@ -2556,7 +2486,7 @@ struct TaskDetailEditor: View {
     }
 
     private func onFieldEdited() {
-        guard !isHydrating else { return }
+        guard !isHydrating, store.sessionGeneration == editingSession else { return }
         editVersion += 1
         dirty = true
         let snap = currentDraftSnapshot()
@@ -2566,10 +2496,8 @@ struct TaskDetailEditor: View {
     }
 
     private func scheduleAutoSave(delayNs: UInt64 = 1_500_000_000) {
-        autoSaveTask?.cancel()
-        autoSaveTask = Task {
-            try? await Task.sleep(nanoseconds: delayNs)
-            guard !Task.isCancelled, !isDisappeared, dirty, !saving, store.taskConflict(for: task.id) == nil,
+        autoSave.schedule(after: delayNs) {
+            guard store.sessionGeneration == editingSession, !isDisappeared, dirty, !saving, store.taskConflict(for: task.id) == nil,
                   !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             await saveChanges(enforceVersion: true, silent: true)
         }
@@ -2669,7 +2597,7 @@ struct TaskDetailEditor: View {
                     fields["dueAt"] = VitalDate.formatISO(dueDate)
                 }
             } else {
-                for (k, v) in TodosView.clearDueFields(for: baseline) {
+                for (k, v) in TaskSchedule.clearDueFields(for: baseline) {
                     if k == "startAt" && hasStartDate { continue }
                     fields[k] = v
                 }
@@ -2732,7 +2660,7 @@ struct TaskDetailEditor: View {
         guard !isDisappeared else { return }
         VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
-        autoSaveTask?.cancel()
+        autoSave.cancel()
         if dirty {
             await saveChanges(enforceVersion: true, silent: true)
             guard !isDisappeared, !dirty, store.taskConflict(for: task.id) == nil else { return }
@@ -2749,6 +2677,7 @@ struct TaskDetailEditor: View {
     }
 
     private func saveChanges(enforceVersion: Bool, silent: Bool) async {
+        guard store.sessionGeneration == editingSession else { return }
         if !silent {
             VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -2769,7 +2698,7 @@ struct TaskDetailEditor: View {
             if !silent { store.showToast("任务标题不能为空", isError: true) }
             return
         }
-        autoSaveTask?.cancel()
+        autoSave.cancel()
         let baseline = currentServerTask
         let fields = buildDiffFields()
         guard !fields.isEmpty else {
@@ -2798,6 +2727,7 @@ struct TaskDetailEditor: View {
             draftMode: .preserveEditorManaged,
             keepSelectedInPlace: !isDrawer
         )
+        guard store.sessionGeneration == editingSession else { return }
 
         if isDisappeared {
             if let updated {

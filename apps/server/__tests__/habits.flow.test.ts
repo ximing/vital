@@ -35,6 +35,43 @@ afterAll(async () => {
 });
 
 describe('habits', () => {
+  it('keeps count-habit retries idempotent and rejects cross-day replays', async () => {
+    const alice = await registerUser(app);
+    const created = await injectJson(app, {
+      method: 'POST',
+      url: '/api/v1/habits',
+      token: alice.token,
+      payload: { name: '喝水', kind: 'count', targetCount: 5 },
+    });
+    const now = DateTime.now().setZone((await getUserEntity(alice.id)).timezone);
+    const tick = (key: string, day: string | null) =>
+      injectJson(app, {
+        method: 'POST',
+        url: '/api/v1/habits/' + String(created.json().id) + '/tick',
+        token: alice.token,
+        headers: { 'idempotency-key': key.repeat(64) },
+        payload: { day },
+      });
+    const stale = await tick('a', now.minus({ days: 1 }).toISODate());
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe('HABIT_DAY_CHANGED');
+    expect((await tick('b', now.toISODate())).json().todayDone).toBe(1);
+    expect((await tick('b', now.toISODate())).json().todayDone).toBe(1);
+    const [instance] = await getDb()
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(and(eq(tasks.habitId, String(created.json().id)), eq(tasks.status, 'done')));
+    const url = '/api/v1/tasks/' + String(instance?.id);
+    const completed = await injectJson(app, { method: 'GET', url, token: alice.token });
+    const undone = await injectJson(app, {
+      method: 'POST', url: url + '/uncomplete', token: alice.token,
+      payload: { completionId: completed.json().completionId },
+    });
+    expect(undone.statusCode).toBe(200);
+    expect((await tick('b', now.toISODate())).json().todayDone).toBe(0);
+    expect((await tick('c', now.toISODate())).json().todayDone).toBe(1);
+  });
+
   it('creates a count habit and spawns daily instances idempotently', async () => {
     const alice = await registerUser(app);
     const created = await injectJson(app, {

@@ -257,6 +257,32 @@ describe('inbox', () => {
     expect(patched.json().extractedText).toContain('新标题');
   });
 
+  it.each([{ markdown: '' }, { markdown: '', extractedText: null, contentJson: null }])(
+    'clears explicitly emptied markdown without resurrecting prior text (%j)',
+    async (payload) => {
+      const { token } = await registerUser(app);
+      const created = await injectJson(app, {
+        method: 'POST',
+        url: '/api/v1/inbox',
+        token,
+        payload: { title: '草稿', markdown: '# 旧正文' },
+      });
+      const url = `/api/v1/inbox/${created.json().id}`;
+      const renamed = await injectJson(app, {
+        method: 'PATCH',
+        url,
+        token,
+        payload: { title: '新标题' },
+      });
+      expect(renamed.json().extractedText).toContain('旧正文');
+      const cleared = await injectJson(app, { method: 'PATCH', url, token, payload });
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json()).toMatchObject({ contentJson: null, extractedText: null });
+      const markdown = await injectJson(app, { method: 'GET', url: `${url}/markdown`, token });
+      expect(markdown.json().markdown).toBe('');
+    },
+  );
+
   it('forever canonical URL idempotency returns stored response', async () => {
     const alice = await registerUser(app);
     const url = 'https://News.Example.com/path/?utm_source=x#frag';

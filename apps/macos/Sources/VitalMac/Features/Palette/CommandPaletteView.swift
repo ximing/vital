@@ -33,7 +33,7 @@ struct CommandPaletteView: View {
             },
             PaletteRow(id: "act:sync-cal", section: "快捷动作", icon: "calendar.badge.checkmark", title: "立即同步 macOS 系统日历", hint: "", keywords: "calendar sync rili tongbu") {
                 dismiss()
-                Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
+                store.requestCalendarSync()
             },
         ]
         for sec in AppSection.allCases {
@@ -381,7 +381,7 @@ struct QuickCreateTaskSheet: View {
     @State private var notes: String = ""
     @State private var showNotes: Bool = false
     @State private var useAI: Bool = false
-    @State private var priority: Int = Theme.defaultTaskPriority
+    @State private var priority: Int = TaskSchedule.defaultTaskPriority
     @State private var schedule: TaskScheduleState = TaskScheduleState.todayDefault()
     @State private var targetListId: String = ""
     @State private var saving: Bool = false
@@ -554,34 +554,17 @@ struct QuickCreateTaskSheet: View {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !saving else { return }
         saving = true
-        let chosenList = targetListId.isEmpty ? nil : targetListId
-        let dueYmd: String? = (!useAI && schedule.hasDueDate && schedule.isAllDay)
-            ? VitalDate.ymd(schedule.dueDate, timeZone: store.userTimeZone)
-            : nil
-        let dueAt: Date? = (!useAI && schedule.hasDueDate && !schedule.isAllDay) ? schedule.dueDate : nil
-        let startAt: Date? = (!useAI && schedule.hasStartDate) ? schedule.startDate : nil
-        let remMode: String? = (!useAI && schedule.hasDueDate && schedule.reminderMode != "none") ? schedule.reminderMode : nil
-        let remOffset: Int? = (remMode == "offset") ? schedule.reminderOffsetMinutes : nil
-        let remAt: Date? = (remMode == "custom") ? schedule.customReminderDate : nil
-        let recKind: String? = (!useAI && schedule.hasDueDate && !schedule.recurrenceKind.isEmpty) ? schedule.recurrenceKind : nil
-
+        let gen = store.sessionGeneration
+        let input = QuickTaskInput(
+            title: text, useAI: useAI,
+            listId: targetListId.isEmpty ? nil : targetListId,
+            priority: priority, schedule: schedule, notes: notes
+        )
         Task {
             defer { saving = false }
-            let res = await store.createTaskQuickWithResult(
-                title: text,
-                useAI: useAI,
-                listId: chosenList,
-                dueYmd: dueYmd,
-                dueAt: dueAt,
-                startAt: startAt,
-                isAllDay: schedule.isAllDay,
-                priority: priority,
-                notes: useAI ? "" : notes,
-                reminderMode: remMode,
-                reminderOffsetMinutes: remOffset,
-                reminderAt: remAt,
-                recurrenceKind: recKind
-            )
+            guard store.sessionGeneration == gen else { return }
+            let res = await input.submit(to: store)
+            guard store.sessionGeneration == gen else { return }
             switch res {
             case .created, .queuedOffline:
                 dismiss()
@@ -600,7 +583,7 @@ struct QuickCreateInboxSheet: View {
     @State private var title: String = ""
     @State private var url: String = ""
     @State private var bodyText: String = ""
-    @State private var pendingAttachments: [(data: Data, mime: String, filename: String)] = []
+    @State private var pendingAttachments: [InboxMedia] = []
     @State private var saving: Bool = false
     @State private var submitTask: Task<Void, Never>?
     @FocusState private var urlFocused: Bool
@@ -609,8 +592,16 @@ struct QuickCreateInboxSheet: View {
         if !store.quickCreatePendingMedia.isEmpty {
             let incoming = store.quickCreatePendingMedia
             store.quickCreatePendingMedia = []
-            pendingAttachments.append(contentsOf: incoming)
-            if title.isEmpty, let first = incoming.first {
+            var rejected = 0
+            for media in incoming {
+                if InboxMedia.canAppend(media, to: pendingAttachments) {
+                    pendingAttachments.append(media)
+                } else {
+                    rejected += 1
+                }
+            }
+            if rejected > 0 { store.showToast("已跳过 \(rejected) 个超限附件", isError: true) }
+            if title.isEmpty, let first = pendingAttachments.first {
                 title = first.filename
             }
         }
@@ -658,7 +649,7 @@ struct QuickCreateInboxSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: att.mime.hasPrefix("image/") ? "photo" : "paperclip")
                                 .foregroundStyle(Theme.accent)
-                            Text("\(att.filename)（\(ByteCountFormatter.string(fromByteCount: Int64(att.data.count), countStyle: .file))）")
+                            Text("\(att.filename)（\(ByteCountFormatter.string(fromByteCount: Int64(att.byteCount), countStyle: .file))）")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(Theme.ink)
                                 .lineLimit(1)

@@ -53,6 +53,8 @@ function makeTaskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 1024,
     deletedAt: null,
     calendarKey: null,
+    calendarInstallationIds: null,
+    undoneOperationIds: null,
     searchTsv: '',
     createdAt: now,
     updatedAt: now,

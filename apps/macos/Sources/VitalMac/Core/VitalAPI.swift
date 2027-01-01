@@ -26,6 +26,19 @@ actor TokenRefresher {
     }
 }
 
+/// Snapshot dynamic PATCH fields in the caller's isolation domain. Only
+/// immutable bytes cross to URLSession, preserving explicit JSON nulls.
+struct JSONPatch: Sendable {
+    let data: Data
+
+    init(_ fields: [String: Any]) throws {
+        guard JSONSerialization.isValidJSONObject(fields) else {
+            throw VitalError.decoding("请求参数包含无效的 JSON 数据")
+        }
+        data = try JSONSerialization.data(withJSONObject: fields)
+    }
+}
+
 final class VitalAPI: @unchecked Sendable {
     static let defaultSession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -208,10 +221,7 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     private func encodeJSONObject(_ dict: [String: Any]) throws -> Data {
-        guard JSONSerialization.isValidJSONObject(dict) else {
-            throw VitalError.decoding("请求参数包含无效的 JSON 数据")
-        }
-        return try JSONSerialization.data(withJSONObject: dict)
+        try JSONPatch(dict).data
     }
 
     private func performWithRefresh(
@@ -378,8 +388,8 @@ final class VitalAPI: @unchecked Sendable {
         try await request(path: "/api/v1/auth/me")
     }
 
-    func updateMe(body: [String: Any]) async throws -> UserProfile {
-        try await request(method: "PATCH", path: "/api/v1/auth/me", bodyDict: body)
+    func updateMe(body: JSONPatch) async throws -> UserProfile {
+        try await requestRawBody(method: "PATCH", path: "/api/v1/auth/me", bodyData: body.data)
     }
 
     func logout(refreshToken: String) async throws {
@@ -491,8 +501,8 @@ final class VitalAPI: @unchecked Sendable {
         try await request(path: "/api/v1/tasks/\(id)")
     }
 
-    func createTask(body: [String: Any]) async throws -> VitalTask {
-        try await request(method: "POST", path: "/api/v1/tasks", bodyDict: body)
+    func createTask(_ body: TaskCreateRequest, idempotencyKey: String) async throws -> VitalTask {
+        try await requestEncodable(path: "/api/v1/tasks", body: body, extraHeaders: ["Idempotency-Key": idempotencyKey])
     }
 
     func createTaskFromText(
@@ -507,8 +517,8 @@ final class VitalAPI: @unchecked Sendable {
         return try await request(method: "POST", path: "/api/v1/tasks/from-text", bodyDict: body)
     }
 
-    func patchTask(id: String, body: [String: Any]) async throws -> VitalTask {
-        try await request(method: "PATCH", path: "/api/v1/tasks/\(id)", bodyDict: body)
+    func patchTask(id: String, body: JSONPatch) async throws -> VitalTask {
+        try await requestRawBody(method: "PATCH", path: "/api/v1/tasks/\(id)", bodyData: body.data)
     }
 
     func deleteTask(id: String) async throws {
@@ -519,8 +529,11 @@ final class VitalAPI: @unchecked Sendable {
         try await request(method: "POST", path: "/api/v1/tasks/\(id)/restore", bodyDict: [:])
     }
 
-    func completeTask(id: String) async throws -> CompleteTaskResponse {
-        try await request(method: "POST", path: "/api/v1/tasks/\(id)/complete", bodyDict: [:])
+    func completeTask(id: String, idempotencyKey: String) async throws -> CompleteTaskResponse {
+        try await request(
+            method: "POST", path: "/api/v1/tasks/\(id)/complete", bodyDict: [:],
+            extraHeaders: ["Idempotency-Key": idempotencyKey]
+        )
     }
 
     func uncompleteTask(id: String, completionId: String) async throws -> VitalTask {
@@ -573,7 +586,7 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     /// Uses async `/api/v1/inbox/extract-jobs` so slow articles don't hit 20s timeout and preserves raw `contentJson`.
-    func extractInboxPreviewRaw(url: String) async throws -> [String: Any]? {
+    func extractInboxPreviewRaw(url: String) async throws -> sending [String: Any]? {
         let bodyData = try encodeJSONObject(["url": url])
         let (startData, startHttp) = try await performWithRefresh(
             method: "POST",
@@ -614,12 +627,12 @@ final class VitalAPI: @unchecked Sendable {
         return try await request(method: "POST", path: "/api/v1/inbox", bodyDict: body, extraHeaders: headers)
     }
 
-    func patchInbox(id: String, body: [String: Any]) async throws -> InboxItem {
-        try await request(method: "PATCH", path: "/api/v1/inbox/\(id)", bodyDict: body)
+    func patchInbox(id: String, body: JSONPatch) async throws -> InboxItem {
+        try await requestRawBody(method: "PATCH", path: "/api/v1/inbox/\(id)", bodyData: body.data)
     }
 
-    func patchInboxAssets(id: String, assets: [[String: Any]]) async throws -> InboxItem {
-        try await request(method: "PATCH", path: "/api/v1/inbox/\(id)/assets", bodyDict: ["assets": assets])
+    func patchInboxAssets(id: String, assets: InboxAssetPatch) async throws -> InboxItem {
+        try await requestEncodable(method: "PATCH", path: "/api/v1/inbox/\(id)/assets", body: assets)
     }
 
     // MARK: - Uploads (Multipart Presign)
@@ -775,12 +788,15 @@ final class VitalAPI: @unchecked Sendable {
         return try await request(method: "POST", path: "/api/v1/habits", bodyDict: body)
     }
 
-    func patchHabit(id: String, body: [String: Any]) async throws -> VitalHabit {
-        try await request(method: "PATCH", path: "/api/v1/habits/\(id)", bodyDict: body)
+    func patchHabit(id: String, body: JSONPatch) async throws -> VitalHabit {
+        try await requestRawBody(method: "PATCH", path: "/api/v1/habits/\(id)", bodyData: body.data)
     }
 
-    func tickHabit(id: String) async throws -> VitalHabit {
-        try await request(method: "POST", path: "/api/v1/habits/\(id)/tick", bodyDict: [:])
+    func tickHabit(id: String, day: String, idempotencyKey: String) async throws -> VitalHabit {
+        try await requestEncodable(
+            path: "/api/v1/habits/\(id)/tick", body: ["day": day],
+            extraHeaders: ["Idempotency-Key": idempotencyKey]
+        )
     }
 
     func deleteHabit(id: String) async throws {

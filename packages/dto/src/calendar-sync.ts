@@ -7,10 +7,13 @@ export const DEVICE_CALENDAR_SYNC_DAYS = 8;
 /** How often an open Today page re-reads the device calendar. */
 export const DEVICE_CALENDAR_SYNC_POLL_MS = 30_000;
 
-export const DEVICE_CALENDAR_SOURCES = ['mac', 'ios', 'android', 'harmony'] as const;
+export const DEVICE_CALENDAR_SOURCES = ['mac', 'mac-native', 'ios', 'android', 'harmony'] as const;
 export type DeviceCalendarSource = (typeof DEVICE_CALENDAR_SOURCES)[number];
 
 function calendarKeyPrefix(source: DeviceCalendarSource, installationId?: string): string | null {
+  // Swift and Tauri use the same EventKit identity. A distinct wire source
+  // prevents older servers from treating a Swift snapshot as the entire Mac account.
+  if (source === 'mac-native') return installationId ? 'mac:' : null;
   if (source !== 'harmony') return `${source}:`;
   return installationId ? `harmony:${installationId}:` : null;
 }
@@ -29,7 +32,7 @@ export type DeviceCalendarEvent = z.infer<typeof deviceCalendarEventSchema>;
 export const deviceCalendarSyncSchema = z
   .object({
     source: z.enum(DEVICE_CALENDAR_SOURCES),
-    // A tablet and a foldable must not prune each other's calendar tasks.
+    // An installation can only retract the events it has previously sent.
     installationId: z.string().uuid().optional(),
     windowStart: isoInstant,
     windowEnd: isoInstant,
@@ -46,10 +49,15 @@ export const deviceCalendarSyncSchema = z
       ctx.addIssue({ code: 'custom', message: 'installation', path: ['installationId'] });
       return;
     }
+    const seen = new Set<string>();
     for (const [index, event] of value.events.entries()) {
-      if (!event.key.startsWith(prefix)) {
+      if (
+        !event.key.startsWith(prefix) ||
+        (value.source === 'mac-native' && (event.key.length === prefix.length || seen.has(event.key)))
+      ) {
         ctx.addIssue({ code: 'custom', message: 'key', path: ['events', index, 'key'] });
       }
+      seen.add(event.key);
     }
   });
 export type DeviceCalendarSyncInput = z.infer<typeof deviceCalendarSyncSchema>;
@@ -63,6 +71,7 @@ export type DeviceCalendarSyncResult = {
 export type CalendarSyncTask = {
   id: string;
   calendarKey: string;
+  calendarInstallationIds?: readonly string[] | null;
   title: string;
   startAt: string | null;
   dueAt: string | null;
@@ -78,6 +87,8 @@ export type CalendarSyncPlan = {
   update: { id: string; event: DeviceCalendarEvent }[];
   /** Open tasks whose event left the window. The caller clears the key. */
   remove: string[];
+  /** Private mirror ownership changes do not change task content or notify clients. */
+  bindings?: { id: string; installationIds: string[] }[];
 };
 
 function zonedMidnight(ymd: string, timeZone: string): Date {
@@ -133,7 +144,7 @@ export function calendarSyncPayloadReady(
   keyedHost: boolean,
 ): boolean {
   if (events.length === 0) return keyedHost;
-  const prefix = `${source}:`;
+  const prefix = source === 'mac-native' ? 'mac:' : `${source}:`;
   return events.every(
     (event) =>
       typeof event.key === 'string' &&
@@ -212,12 +223,20 @@ export function planDeviceCalendarSync(
   const create: DeviceCalendarEvent[] = [];
   const update: { id: string; event: DeviceCalendarEvent }[] = [];
   const claimed = new Set<string>();
+  const installation = input.source === 'mac-native' ? input.installationId?.toLowerCase() : undefined;
+  const bindings: NonNullable<CalendarSyncPlan['bindings']> = [];
 
   for (const event of events) {
     const rows = tasks.filter((task) => task.calendarKey === event.key);
     const live = rows.find((task) => task.deletedAt === null);
     if (live) {
       claimed.add(live.id);
+      const owners = live.calendarInstallationIds ?? [];
+      if (installation && !owners.includes(installation)) {
+        // Adopt existing Tauri/Swift rows only on exact key match. A shared iCloud
+        // event keeps one task (including notes, completion and dismissal state).
+        bindings.push({ id: live.id, installationIds: [...owners, installation] });
+      }
       const title = event.title.trim();
       const nextEnd = normalizedEnd(event);
       const storedEnd = live.calendarEndAt ?? null;
@@ -239,6 +258,8 @@ export function planDeviceCalendarSync(
       (task) =>
         task.deletedAt === null &&
         !claimed.has(task.id) &&
+        // Distinct EventKit IDs can be concurrent events with identical titles.
+        !(installation && task.calendarKey.startsWith('mac:')) &&
         task.isAllDay === event.allDay &&
         task.title.trim() === title &&
         sameInstant(task.startAt, event.start),
@@ -257,8 +278,25 @@ export function planDeviceCalendarSync(
     if (task.status === 'done' || task.status === 'canceled') continue;
     if (task.startAt === null || !inWindow(task.startAt, windowStart, windowEnd)) continue;
     if (seen.has(task.calendarKey)) continue;
+    const owners = task.calendarInstallationIds ?? [];
+    if (installation) {
+      if (task.calendarInstallationIds == null) {
+        // Once Swift covers this window, old mac: rows with unknown provenance
+        // must survive unrelated legacy reads until an exact key adopts them.
+        bindings.push({ id: task.id, installationIds: [] });
+        continue;
+      }
+      if (!owners.includes(installation)) continue;
+      if (owners.length > 1) {
+        bindings.push({ id: task.id, installationIds: owners.filter((id) => id !== installation) });
+        continue;
+      }
+    } else if (task.calendarInstallationIds != null) {
+      // Legacy-only installations still mirror their original rows normally.
+      continue;
+    }
     remove.push(task.id);
   }
 
-  return { create, update, remove };
+  return bindings.length ? { create, update, remove, bindings } : { create, update, remove };
 }

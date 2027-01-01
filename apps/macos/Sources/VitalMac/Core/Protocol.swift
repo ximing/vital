@@ -204,30 +204,80 @@ enum VitalProtocol {
 enum VitalDate {
     private static let lock = NSLock()
 
-    private static let isoWithFrac: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
+    // ISO8601DateFormatter is mutable and not Sendable. All access stays
+    // behind a private lock, separate from the day/header formatters.
+    private final class ISOFormatters: @unchecked Sendable {
+        private let lock = NSLock()
+        private let isoWithFrac: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
 
-    private static let isoPlain: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
+        private let isoPlain: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime]
+            return f
+        }()
 
-    private static let isoLocalWriter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
+        private let isoLocalWriter: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime]
+            return f
+        }()
 
-    private static let isoUTCWriter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        return f
-    }()
+        private let isoUTCWriter: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            f.timeZone = TimeZone(secondsFromGMT: 0)
+            return f
+        }()
+
+        func parseISO(_ raw: String?) -> Date? {
+            guard let raw, !raw.isEmpty else { return nil }
+            lock.lock()
+            defer { lock.unlock() }
+            if raw.contains(".") {
+                return isoWithFrac.date(from: raw) ?? isoPlain.date(from: raw)
+            }
+            return isoPlain.date(from: raw) ?? isoWithFrac.date(from: raw)
+        }
+
+        func formatISO(_ date: Date, timeZone: TimeZone = .current) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            if isoLocalWriter.timeZone != timeZone {
+                isoLocalWriter.timeZone = timeZone
+            }
+            return isoLocalWriter.string(from: date)
+        }
+
+        func formatISOUTC(_ date: Date) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            return isoUTCWriter.string(from: date)
+        }
+    }
+
+    private static let iso = ISOFormatters()
+
+    private static let utcSeconds = Date.ISO8601FormatStyle()
+    private static let utcMilliseconds = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+
+    static func parseISO(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        // The API normally sends canonical UTC instants. Parse these without
+        // contending for a mutable formatter. Retain offset and legacy parsing.
+        if raw.hasSuffix("Z") {
+            let style = raw.contains(".") ? utcMilliseconds : utcSeconds
+            if let date = try? style.parse(raw) { return date }
+        }
+        return iso.parseISO(raw)
+    }
+    static func formatISO(_ date: Date, timeZone: TimeZone = .current) -> String {
+        iso.formatISO(date, timeZone: timeZone)
+    }
+    static func formatISOUTC(_ date: Date) -> String { iso.formatISOUTC(date) }
 
     private static let ymdFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -270,31 +320,6 @@ enum VitalDate {
         f.dateFormat = "E M/d"
         return f
     }()
-
-    static func parseISO(_ raw: String?) -> Date? {
-        guard let raw, !raw.isEmpty else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        if raw.contains(".") {
-            return isoWithFrac.date(from: raw) ?? isoPlain.date(from: raw)
-        }
-        return isoPlain.date(from: raw) ?? isoWithFrac.date(from: raw)
-    }
-
-    static func formatISO(_ date: Date, timeZone: TimeZone = .current) -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        if isoLocalWriter.timeZone != timeZone {
-            isoLocalWriter.timeZone = timeZone
-        }
-        return isoLocalWriter.string(from: date)
-    }
-
-    static func formatISOUTC(_ date: Date) -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return isoUTCWriter.string(from: date)
-    }
 
     static func ymd(_ date: Date = Date(), timeZone: TimeZone = .current) -> String {
         lock.lock()

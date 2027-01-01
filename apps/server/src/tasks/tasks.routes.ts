@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { AppError } from '../errors.js';
 import { requireAuth } from '../plugins/auth.js';
 import { limitLlm } from '../plugins/rate-limit.js';
+import { operationId } from './operation-id.js';
 import { upgradeTaskErrand } from '../agent/errand.js';
 import { withSimilarOpenTasks } from '../retrieval/duplicates.js';
 import {
@@ -78,7 +79,8 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   app.post('/api/v1/tasks', { preHandler: [requireAuth] }, async (req, reply) => {
     const user = req.user;
     if (!user) throw AppError.of(401, 'INVALID_TOKEN');
-    const created = await createTask(user.id, createTaskInputSchema.parse(req.body));
+    const id = operationId(user.id, 'task', req.headers['idempotency-key']);
+    const created = await createTask(user.id, createTaskInputSchema.parse(req.body), id);
     return reply.code(201).send(await withSimilarOpenTasks(user.id, created));
   });
 
@@ -134,7 +136,8 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const user = req.user;
     if (!user) throw AppError.of(401, 'INVALID_TOKEN');
     const { id } = idParams.parse(req.params);
-    return completeTask(user.id, id);
+    const completionId = operationId(user.id, `complete:${id}`, req.headers['idempotency-key']);
+    return completeTask(user.id, id, completionId ? { completionId } : {});
   });
 
   app.post('/api/v1/tasks/:id/uncomplete', { preHandler: [requireAuth] }, async (req) => {

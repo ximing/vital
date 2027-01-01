@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, isNotNull, isNull, like, max, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, like, max, or, sql } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import type {
   CreateHabitInput,
@@ -11,7 +11,7 @@ import type {
   Task,
 } from '@vital/dto';
 import { getDb } from '../db/index.js';
-import { habits, tasks, type HabitRow } from '../db/schema.js';
+import { habits, tasks, taskCompletions, type HabitRow } from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { enqueueOutcomeRefresh } from '../agent/jobs.js';
 import { getUserEntity } from '../auth/auth.service.js';
@@ -61,7 +61,7 @@ export async function getOwnedHabitOr404(userId: string, id: string): Promise<Ha
   return row;
 }
 
-function habitDay(now: Date, timezone: string): string {
+export function habitDay(now: Date, timezone: string): string {
   const day = DateTime.fromJSDate(now).setZone(timezone).toISODate();
   if (!day) throw new Error('invalid local date');
   return day;
@@ -360,6 +360,21 @@ async function spawnInstance(
     if (!row) return;
     await syncTaskNotifications(row, user, now, tx);
   });
+}
+
+/** Resolve retries before spawning the next count-habit instance. */
+export async function hasHabitTick(userId: string, habitId: string, completionId: string): Promise<boolean> {
+  const [tick] = await getDb()
+    .select({ id: tasks.id })
+    .from(tasks)
+    .leftJoin(taskCompletions, and(eq(tasks.id, taskCompletions.taskId), eq(taskCompletions.id, completionId)))
+    .where(and(
+      eq(tasks.userId, userId),
+      eq(tasks.habitId, habitId),
+      or(isNotNull(taskCompletions.id), sql`${completionId}::uuid = ANY(${tasks.undoneOperationIds})`),
+    ))
+    .limit(1);
+  return tick !== undefined;
 }
 
 /**

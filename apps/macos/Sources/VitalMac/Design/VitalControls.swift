@@ -737,34 +737,6 @@ struct VitalFlowLayout: Layout {
 
 // MARK: - Unified Task Schedule Popover & Compact Toolbar Pickers
 
-/// Value-type snapshot of a task's scheduling fields shared by both `TaskDetailEditor` and `QuickCreateTaskSheet`.
-struct TaskScheduleState: Equatable {
-    static let customRecurrenceSentinel = "__custom__"
-
-    var hasDueDate: Bool = false
-    var dueDate: Date = Date()
-    var hasStartDate: Bool = false
-    var startDate: Date = Date()
-    var isAllDay: Bool = true
-    var reminderMode: String = "none" // "none" | "due" | "offset" | "custom"
-    var reminderOffsetMinutes: Int = 15
-    var customReminderDate: Date = Date()
-    var recurrenceKind: String = "" // "" | daily | weekly | monthly | yearly | weekdays | weekends | legal_workdays | holidays | __custom__
-    var hasCustomRecurrence: Bool = false
-
-    var hasAnyDate: Bool { hasDueDate || hasStartDate }
-
-    static func todayDefault(timeZone: TimeZone = .current) -> TaskScheduleState {
-        var cal = Calendar.current
-        cal.timeZone = timeZone
-        var comps = cal.dateComponents([.year, .month, .day], from: Date())
-        comps.hour = 9
-        comps.minute = 0
-        let d = cal.date(from: comps) ?? Date()
-        return TaskScheduleState(hasDueDate: true, dueDate: d, isAllDay: true)
-    }
-}
-
 /// Pure formatter for compact schedule summary chips (shared by UI and unit tests).
 enum VitalScheduleSummary {
     static func dayLabel(for date: Date, now: Date = Date(), timeZone: TimeZone = .current) -> String {
@@ -1528,7 +1500,7 @@ struct VitalTaskQuickAddBar: View {
 
     @State private var title: String = ""
     @State private var useAI: Bool = false
-    @State private var priority: Int = Theme.defaultTaskPriority
+    @State private var priority: Int = TaskSchedule.defaultTaskPriority
     @State private var schedule: TaskScheduleState = TaskScheduleState()
     @State private var initializedSchedule: Bool = false
     @State private var submitting: Bool = false
@@ -1658,44 +1630,26 @@ struct VitalTaskQuickAddBar: View {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !submitting else { return }
         submitting = true
-        let activeSchedule = schedule
-        let chosenPriority = priority
-        let chosenAI = useAI
-        let resolvedList: String? = chosenAI ? (targetListId ?? SmartListId.today.rawValue) : targetListId
-        let dueYmd: String? = (!chosenAI && activeSchedule.hasDueDate && activeSchedule.isAllDay)
-            ? VitalDate.ymd(activeSchedule.dueDate, timeZone: store.userTimeZone)
-            : nil
-        let dueAt: Date? = (!chosenAI && activeSchedule.hasDueDate && !activeSchedule.isAllDay) ? activeSchedule.dueDate : nil
-        let startAt: Date? = (!chosenAI && activeSchedule.hasStartDate) ? activeSchedule.startDate : nil
-        let remMode: String? = (!chosenAI && activeSchedule.hasDueDate && activeSchedule.reminderMode != "none") ? activeSchedule.reminderMode : nil
-        let remOffset: Int? = (remMode == "offset") ? activeSchedule.reminderOffsetMinutes : nil
-        let remAt: Date? = (remMode == "custom") ? activeSchedule.customReminderDate : nil
-        let recKind: String? = (!chosenAI && activeSchedule.hasDueDate && !activeSchedule.recurrenceKind.isEmpty) ? activeSchedule.recurrenceKind : nil
+        let gen = store.sessionGeneration
+        let input = QuickTaskInput(
+            title: text, useAI: useAI,
+            listId: useAI ? (targetListId ?? SmartListId.today.rawValue) : targetListId,
+            priority: priority, schedule: schedule
+        )
 
         title = ""
-        priority = Theme.defaultTaskPriority
+        priority = TaskSchedule.defaultTaskPriority
         resetSchedule()
 
         Task {
             defer { submitting = false }
-            let res = await store.createTaskQuickWithResult(
-                title: text,
-                useAI: chosenAI,
-                listId: resolvedList,
-                dueYmd: dueYmd,
-                dueAt: dueAt,
-                startAt: startAt,
-                isAllDay: activeSchedule.isAllDay,
-                priority: chosenPriority,
-                reminderMode: remMode,
-                reminderOffsetMinutes: remOffset,
-                reminderAt: remAt,
-                recurrenceKind: recKind
-            )
+            guard store.sessionGeneration == gen else { return }
+            let res = await input.submit(to: store)
+            guard store.sessionGeneration == gen else { return }
             if case .failed = res, title.isEmpty {
                 title = text
-                priority = chosenPriority
-                schedule = activeSchedule
+                priority = input.priority
+                schedule = input.schedule
             }
         }
     }
@@ -1711,7 +1665,7 @@ struct VitalTaskRescheduleMenu: View {
             Menu("改期") {
                 Button("今天") {
                     let tz = store.userTimeZone
-                    let fields = TodosView.rescheduleFields(for: task, targetDay: Date(), timeZone: tz)
+                    let fields = TaskSchedule.rescheduleFields(for: task, targetDay: Date(), timeZone: tz)
                     Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
                 }
                 Button("明天") {
@@ -1719,19 +1673,19 @@ struct VitalTaskRescheduleMenu: View {
                     var cal = Calendar(identifier: .gregorian)
                     cal.timeZone = tz
                     let tmr = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                    let fields = TodosView.rescheduleFields(for: task, targetDay: tmr, timeZone: tz)
+                    let fields = TaskSchedule.rescheduleFields(for: task, targetDay: tmr, timeZone: tz)
                     Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
                 }
                 Button("下周一") {
                     let tz = store.userTimeZone
                     let mon = VitalDate.nextMonday(from: Date(), timeZone: tz)
-                    let fields = TodosView.rescheduleFields(for: task, targetDay: mon, timeZone: tz)
+                    let fields = TaskSchedule.rescheduleFields(for: task, targetDay: mon, timeZone: tz)
                     Task { _ = await store.updateTask(task, fields: fields, draftMode: .mergeExternalPatch) }
                 }
                 if task.dueAt != nil || task.startAt != nil {
                     Divider()
                     Button("清除日期") {
-                        let clearFields = TodosView.clearDueFields(for: task)
+                        let clearFields = TaskSchedule.clearDueFields(for: task)
                         Task { _ = await store.updateTask(task, fields: clearFields, draftMode: .mergeExternalPatch) }
                     }
                 }

@@ -122,8 +122,9 @@ struct TaskInspectorDrawerModifier: ViewModifier {
             }
         )
         .onPreferenceChange(TaskInspectorDockedKey.self) { nextDocked in
-            if let nextDocked, nextDocked != isDocked {
-                isDocked = nextDocked
+            guard let nextDocked else { return }
+            Task { @MainActor in
+                if isDocked != nextDocked { isDocked = nextDocked }
             }
         }
     }
@@ -190,7 +191,7 @@ struct TaskInspectorDrawerModifier: ViewModifier {
                     }
                 }
             )
-            .id(inspected.id)
+            .id("\(store.sessionGeneration):\(inspected.id)")
         } else {
             VStack(spacing: 10) {
                 HStack {

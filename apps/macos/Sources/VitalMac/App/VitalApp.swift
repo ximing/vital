@@ -337,6 +337,19 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         false
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        VitalMarkdownEditorRegistry.commitActiveIME()
+        sender.keyWindow?.makeFirstResponder(nil)
+        guard !store.flushDraftsSync() else { return .terminateNow }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "部分草稿未能写入本机"
+        alert.informativeText = "退出会丢失尚未写入的编辑。请检查磁盘空间和权限，或先复制未保存的内容。"
+        alert.addButton(withTitle: "取消退出")
+        alert.addButton(withTitle: "仍然退出")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if let monitor = keyDownMonitor {
             NSEvent.removeMonitor(monitor)
@@ -698,7 +711,10 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             VitalMarkdownEditorRegistry.commitActiveIME()
         }
         sender.makeFirstResponder(nil)
-        store.flushDraftsSync()
+        if sender === mainWindow && !store.flushDraftsSync() {
+            store.showToast("草稿未能写入本机，请检查磁盘空间和权限后重试。", isError: true)
+            return false
+        }
         if sender === mainWindow
             && store.online
             && store.hasFlushableUnsavedWork {

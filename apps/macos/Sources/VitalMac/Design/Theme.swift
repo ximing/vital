@@ -86,10 +86,6 @@ enum Theme {
     static let warning = dynamic(light: 0xB4690E, dark: 0xF2B968)
     static let warningSoft = dynamic(light: 0xB4690E, dark: 0xF2B968, alphaLight: 0.13, alphaDark: 0.16)
 
-    /// Vital server priority scale (`apps/server/src/db/schema/tasks.ts`):
-    /// `0` = P0 紧急 (highest), `1` = P1 高, `2` = P2 中, `3` = P3 普通 (default).
-    static let defaultTaskPriority = 3
-
     static func isElevatedPriority(_ priority: Int) -> Bool {
         (0...2).contains(priority)
     }

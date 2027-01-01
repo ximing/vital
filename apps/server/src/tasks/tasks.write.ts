@@ -70,6 +70,7 @@ export async function createTaskInTx(
   tx: TaskTx,
   userId: string,
   input: CreateTaskInput,
+  taskId: string = randomUUID(),
 ): Promise<TaskRow> {
   const user = await getUserEntity(userId);
   let listId = input.listId;
@@ -102,7 +103,7 @@ export async function createTaskInTx(
 
   const now = new Date();
   const row: NewTask = {
-    id: randomUUID(),
+    id: taskId,
     userId,
     listId,
     parentId,
@@ -158,8 +159,20 @@ export async function createTaskInTx(
   return created;
 }
 
-export async function createTask(userId: string, input: CreateTaskInput): Promise<Task> {
-  const created = await getDb().transaction(async (tx) => createTaskInTx(tx, userId, input));
+export async function createTask(
+  userId: string,
+  input: CreateTaskInput,
+  taskId?: string,
+): Promise<Task> {
+  // A retry can arrive while the first write is still in flight. Losing the
+  // PK race rolls back the whole transaction, including notifications and tags.
+  let created: TaskRow;
+  try {
+    created = await getDb().transaction((tx) => createTaskInTx(tx, userId, input, taskId));
+  } catch (error) {
+    if (!taskId || !isUniqueViolation(error)) throw error;
+    return dtoOf(await getOwnedTaskOr404(userId, taskId));
+  }
   fireIndexTask(created);
   return dtoOf(created);
 }
@@ -515,9 +528,22 @@ export async function restoreTask(userId: string, id: string): Promise<Task> {
 export async function completeTask(
   userId: string,
   id: string,
-  opts: { skipHabitRelay?: boolean } = {},
+  opts: { skipHabitRelay?: boolean; completionId?: string } = {},
 ): Promise<CompleteTaskResponse> {
   const task = await getOwnedTaskOr404(userId, id);
+  const completionId = opts.completionId ?? randomUUID();
+  async function alreadyCompleted(): Promise<boolean> {
+    if (!opts.completionId) return false;
+    const [existing] = await getDb()
+      .select({ id: taskCompletions.id })
+      .from(taskCompletions)
+      .where(and(eq(taskCompletions.id, completionId), eq(taskCompletions.taskId, task.id)))
+      .limit(1);
+    return existing !== undefined;
+  }
+  if (task.undoneOperationIds?.includes(completionId) || (await alreadyCompleted())) {
+    return { task: await dtoOf(await getOwnedTaskOr404(userId, id)), undo: { completionId } };
+  }
   if (task.status === 'canceled') throw AppError.of(400, 'VALIDATION_ERROR');
   if (task.status === 'done' && !isRecurring(task)) throw AppError.of(409, 'VALIDATION_ERROR');
   const user = await getUserEntity(userId);
@@ -525,13 +551,23 @@ export async function completeTask(
   const now = new Date();
   const dueWasNull = task.dueAt === null;
   const occurrenceAt = task.dueAt ?? now;
-  const completionId = randomUUID();
   const { nextDue, nextStart, nextReminderAt, nextStatus, completedAt, pinRecurrenceDtstart } =
     await rollCompletionSchedule(task, now);
 
   try {
     await getDb().transaction(async (tx) => {
       await markAgentSchedule(tx, userId, 'outcome.cluster', { now });
+      if (opts.completionId) {
+        // The paired undo takes the same row lock before removing the completion.
+        // Recheck after locking so an intervening undo cannot become a new tick.
+        const [current] = await tx
+          .select({ undone: tasks.undoneOperationIds })
+          .from(tasks)
+          .where(and(eq(tasks.id, task.id), eq(tasks.userId, userId), isNull(tasks.deletedAt)))
+          .for('update');
+        if (!current) throw AppError.of(404, 'TASK_NOT_FOUND');
+        if (current.undone?.includes(completionId)) throw AppError.of(409, 'COMPLETION_NOT_LATEST');
+      }
       await tx.insert(taskCompletions).values({
         id: completionId,
         taskId: task.id,
@@ -587,7 +623,12 @@ export async function completeTask(
       await syncContinuityOnTaskComplete(tx, userId, task, now);
     });
   } catch (err) {
-    if (isUniqueViolation(err)) throw AppError.of(409, 'VALIDATION_ERROR');
+    if (isUniqueViolation(err)) {
+      if (await alreadyCompleted()) {
+        return { task: await dtoOf(await getOwnedTaskOr404(userId, id)), undo: { completionId } };
+      }
+      throw AppError.of(409, 'VALIDATION_ERROR');
+    }
     throw err;
   }
 
@@ -614,15 +655,11 @@ export async function uncompleteTask(
     .from(taskCompletions)
     .where(and(eq(taskCompletions.id, input.completionId), eq(taskCompletions.taskId, task.id)))
     .limit(1);
-  if (!completion) throw AppError.of(404, 'NOT_FOUND');
-
-  const [latest] = await getDb()
-    .select()
-    .from(taskCompletions)
-    .where(eq(taskCompletions.taskId, task.id))
-    .orderBy(desc(taskCompletions.completedAt), desc(taskCompletions.id))
-    .limit(1);
-  if (latest && latest.id !== completion.id) throw AppError.of(409, 'COMPLETION_NOT_LATEST');
+  if (!completion) {
+    const current = await getOwnedTaskOr404(userId, id);
+    if (current.undoneOperationIds?.includes(input.completionId)) return dtoOf(current);
+    throw AppError.of(404, 'NOT_FOUND');
+  }
 
   const now = new Date();
   const restoreNull = completion.dueWasNull && !isRecurring(task);
@@ -638,10 +675,28 @@ export async function uncompleteTask(
   const user = await getUserEntity(userId);
   await getDb().transaction(async (tx) => {
     await markAgentSchedule(tx, userId, 'outcome.cluster', { now });
+    const [current] = await tx
+      .select({ undone: tasks.undoneOperationIds })
+      .from(tasks)
+      .where(and(eq(tasks.id, task.id), eq(tasks.userId, userId), isNull(tasks.deletedAt)))
+      .for('update');
+    if (!current) throw AppError.of(404, 'TASK_NOT_FOUND');
+    if (current.undone?.includes(completion.id)) return;
+    const [latest] = await tx
+      .select({ id: taskCompletions.id })
+      .from(taskCompletions)
+      .where(eq(taskCompletions.taskId, task.id))
+      .orderBy(desc(taskCompletions.completedAt), desc(taskCompletions.id))
+      .limit(1);
+    if (!latest || latest.id !== completion.id) throw AppError.of(409, 'COMPLETION_NOT_LATEST');
     await tx.delete(taskCompletions).where(eq(taskCompletions.id, completion.id));
     await tx
       .update(tasks)
       .set({
+        // Only keyed writes use UUIDv8. Legacy random IDs have no replay key.
+        ...(completion.id[14] === '8'
+          ? { undoneOperationIds: sql`array_append(${tasks.undoneOperationIds}, ${completion.id}::uuid)` }
+          : {}),
         status: 'todo',
         completedAt: null,
         dueAt,

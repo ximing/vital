@@ -13,6 +13,7 @@ import {
   timestamp,
   unique,
   uniqueIndex,
+  uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
 
@@ -50,6 +51,10 @@ export const tasks = pgTable(
      * Cleared when the calendar event itself disappears.
      */
     calendarKey: varchar('calendar_key', { length: 200 }),
+    /** Native Mac owners. Null for legacy/non-Mac, [] for an unclaimed migrated key. */
+    calendarInstallationIds: uuid('calendar_installation_ids').array(),
+    /** Retries of an explicitly undone client intent must never complete it again. */
+    undoneOperationIds: uuid('undone_operation_ids').array(),
     /**
      * End of a device-calendar block. startAt and dueAt stay the start.
      * Null when the mirror only has a point in time.

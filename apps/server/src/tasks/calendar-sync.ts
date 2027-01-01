@@ -94,6 +94,7 @@ export async function syncDeviceCalendar(
               {
                 id: row.id,
                 calendarKey: row.calendarKey,
+                calendarInstallationIds: row.calendarInstallationIds,
                 title: row.title,
                 startAt: row.startAt?.toISOString() ?? null,
                 dueAt: row.dueAt?.toISOString() ?? null,
@@ -144,6 +145,7 @@ export async function syncDeviceCalendar(
           sortOrder,
           deletedAt: null,
           calendarKey: event.key,
+          calendarInstallationIds: input.source === 'mac-native' && input.installationId ? [input.installationId] : null,
           createdAt: now,
           updatedAt: now,
         };
@@ -153,6 +155,14 @@ export async function syncDeviceCalendar(
         await syncTaskNotifications(notifyOf(created, null), user, now, tx);
         touched.push(created);
       }
+    }
+    for (const binding of plan.bindings ?? []) {
+      // The planner can only bind rows selected and locked for this user above.
+      if (!byId.has(binding.id)) throw AppError.of(404, 'TASK_NOT_FOUND');
+      await tx
+        .update(tasks)
+        .set({ calendarInstallationIds: binding.installationIds })
+        .where(and(eq(tasks.id, binding.id), eq(tasks.userId, userId)));
     }
     for (const change of plan.update) {
       const current = byId.get(change.id);
@@ -183,6 +193,7 @@ export async function syncDeviceCalendar(
         .set({
           deletedAt: now,
           calendarKey: null,
+          calendarInstallationIds: null,
           updatedAt: new Date(Math.max(now.getTime(), current.updatedAt.getTime() + 1)),
         })
         .where(and(eq(tasks.id, id), eq(tasks.userId, userId)))

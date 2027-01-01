@@ -270,6 +270,7 @@ struct DeviceCalendarEventPayload: Codable, Equatable {
 
 struct DeviceCalendarSyncPayload: Codable, Equatable {
     let source: String
+    let installationId: String
     let windowStart: String
     let windowEnd: String
     let events: [DeviceCalendarEventPayload]
@@ -419,6 +420,13 @@ struct InboxItem: Codable, Equatable, Identifiable {
     var deletedAt: String?
     var createdAt: String
     var updatedAt: String
+
+    /// Never retain a full article in the sidebar after visiting a row.
+    var listSummary: InboxItem {
+        var summary = self
+        summary.extractedText = nil
+        return summary
+    }
 }
 
 struct InboxCollection: Codable, Equatable {
@@ -715,11 +723,14 @@ struct OfflineOperation: Codable, Equatable, Identifiable {
     let id: String
     let kind: Kind
     let targetId: String?
-    let payload: [String: String]
+    var payload: [String: String]
     let createdAt: Date
     var attempts: Int
     var lastError: String?
     var label: String?
+
+    // Optional for queues persisted before permanent failures were retained.
+    var requiresReview: Bool?
 
     var displayKindLabel: String {
         switch kind {

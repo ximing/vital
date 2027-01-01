@@ -218,32 +218,17 @@ struct SettingsView: View {
                                 Task { await store.flushOfflineQueue(force: true) }
                             }
                             .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                            .disabled(store.flushingOfflineQueue)
+                            .disabled(store.flushingOfflineQueue || !store.offlineQueue.contains { $0.requiresReview != true })
+                        }
+                        if store.offlineQueue.contains(where: { $0.requiresReview == true }) {
+                            Text("有操作已暂停补传，请展开明细查看原因。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.danger)
                         }
                         if showOfflineQueueList {
                             VStack(spacing: 6) {
                                 ForEach(store.offlineQueue) { op in
-                                    HStack(spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(op.displaySummary)
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundStyle(Theme.ink)
-                                                .lineLimit(1)
-                                            if let err = op.lastError, !err.isEmpty {
-                                                Text("重试 \(op.attempts) 次 · \(err)")
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(Theme.danger)
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        Spacer()
-                                        Button("丢弃") {
-                                            store.discardOfflineOperation(id: op.id)
-                                        }
-                                        .buttonStyle(VitalDangerButtonStyle(compact: true))
-                                    }
-                                    .padding(10)
-                                    .vitalSubtleSurface(cornerRadius: 10)
+                                    OfflineOperationRow(store: store, operation: op)
                                 }
                             }
                         }
@@ -537,8 +522,8 @@ struct SettingsView: View {
         settingsCard(title: "macOS 系统日历同步（EventKit）") {
             VitalSwitchRow(
                 title: "自动镜像本机未来 8 天日历日程",
-                subtitle: "只读同步到 Vital，绝不修改系统日历",
-                isOn: $store.calendarSyncEnabled
+                subtitle: "仅当前账号生效。只读同步到 Vital，绝不修改系统日历",
+                isOn: Binding(get: { store.calendarSyncEnabled }, set: { store.setCalendarSyncEnabled($0) })
             )
 
             HStack {
@@ -552,7 +537,7 @@ struct SettingsView: View {
                 }
                 Spacer()
                 Button("立即同步") {
-                    Task { await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true) }
+                    store.requestCalendarSync()
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 .disabled(!store.isAuthenticated)
@@ -567,6 +552,14 @@ struct SettingsView: View {
             }
 
             if !store.availableCalendars.isEmpty {
+                if let selected = store.selectedCalendarIds, !selected.isSubset(of: store.availableCalendars.map(\.id)) {
+                    Text("部分已选日历源不可用，已暂停同步。移除失效来源后，本机独有的对应镜像待办将在同步时移除。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.warning)
+                    Button("移除失效来源", role: .destructive) {
+                        store.setCalendarSelection(selected.intersection(store.availableCalendars.map(\.id)))
+                    }
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("选择需要同步的日历源（默认排除节假日与订阅日历，避免超 200 条上限）")
                         .font(.system(size: 11.5))

@@ -6,7 +6,7 @@ struct RootView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             if store.isAuthenticated {
-                workspaceLayout
+                workspaceLayout.id(store.sessionGeneration)
             } else {
                 AuthView(store: store)
             }
@@ -94,7 +94,7 @@ struct RootView: View {
                     title: section.title,
                     active: store.activeSection == section,
                     badge: badgeFor(section),
-                    hasDraftDot: section == .inbox && !store.inboxDrafts.isEmpty,
+                    hasDraftDot: section == .inbox && !store.inboxDraftIds.isEmpty,
                     collapsed: collapsed
                 ) {
                     VitalMarkdownEditorRegistry.commitActiveIME()
