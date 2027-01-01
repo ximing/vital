@@ -486,6 +486,7 @@ struct TodayView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(completed)
+                            .help(completed ? "今日已达标（右键或菜单可撤销打卡）" : "今日打卡 +1")
 
                             Text(habit.name)
                                 .font(.system(size: 13.5))

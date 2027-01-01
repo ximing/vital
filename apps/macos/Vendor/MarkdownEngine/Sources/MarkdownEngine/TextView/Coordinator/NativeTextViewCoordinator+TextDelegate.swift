@@ -22,6 +22,23 @@ extension NativeTextViewCoordinator {
         pattern: #"^[ \t]*(?:(?:\d+[.)])|[-•*+])(?:[ \t]+\[[ xX]\])?[ \t]+"#
     )
 
+    /// Bounding range covering both `a` and `b` even when either range has zero
+    /// length (unlike Foundation's `NSUnionRange`, which discards a zero-length range).
+    private static func boundingRange(_ a: NSRange, _ b: NSRange) -> NSRange {
+        guard a.location != NSNotFound else { return b }
+        guard b.location != NSNotFound else { return a }
+        let start = min(a.location, b.location)
+        let end = max(NSMaxRange(a), NSMaxRange(b))
+        return NSRange(location: start, length: end - start)
+    }
+
+    private static func clampedRange(_ range: NSRange, to length: Int) -> NSRange {
+        guard range.location != NSNotFound else { return NSRange(location: NSNotFound, length: 0) }
+        let loc = min(max(range.location, 0), length)
+        let maxEnd = min(max(NSMaxRange(range), loc), length)
+        return NSRange(location: loc, length: maxEnd - loc)
+    }
+
     /// Supplies a per-document `UndoManager` to the text view.
     ///
     /// AppKit reuses one `NSTextView` across every open document, so the built-in
@@ -140,15 +157,44 @@ extension NativeTextViewCoordinator {
         previousSelectedRange = safeSelRange
         PerfTrace.begin(docLength: fullLength)
 
-        // Edit descriptor, hoisted above the wiki sync so both it and the
-        // paragraph scoping below share it.
-        let editedRange = pendingEditedRange ?? tv.textStorage?.editedRange ?? safeSelRange
-        pendingEditedRange = nil
         // Exactly one proposed edit since the last completed cycle means the
         // descriptor describes THIS transition; anything else (interceptor
-        // substitutions, IME commits, WT batches) distrusts the fast paths.
+        // substitutions, IME commits, WT batches, multi-range edits) distrusts
+        // the single-edit fast paths.
         let singleTrackedEdit = pendingEditCount == 1
         pendingEditCount = 0
+
+        // Edit descriptor, hoisted above the wiki sync so both it and the
+        // paragraph scoping below share it. For multi-range edits, combine
+        // AppKit's accumulated storage editedRange (if still populated) with
+        // our unioned pendingEditedRange and clamp to `fullLength` so every
+        // edited line is covered.
+        let rawPendingRange = pendingEditedRange
+        pendingEditedRange = nil
+        let storageEditedRange: NSRange? = {
+            guard let r = tv.textStorage?.editedRange,
+                  r.location != NSNotFound,
+                  r.length > 0 else { return nil }
+            return r
+        }()
+        let editedRange: NSRange = {
+            if singleTrackedEdit, let pending = rawPendingRange {
+                return pending
+            }
+            if !singleTrackedEdit {
+                switch (storageEditedRange, rawPendingRange) {
+                case let (storage?, pending?) where pending.location != NSNotFound:
+                    return Self.clampedRange(Self.boundingRange(storage, pending), to: fullLength)
+                case let (storage?, _):
+                    return Self.clampedRange(storage, to: fullLength)
+                case let (_, pending?) where pending.location != NSNotFound:
+                    return Self.clampedRange(pending, to: fullLength)
+                default:
+                    return safeSelRange
+                }
+            }
+            return storageEditedRange ?? safeSelRange
+        }()
 #if DEBUG
         debugLastEditWasTrusted = singleTrackedEdit
 #endif
@@ -168,13 +214,15 @@ extension NativeTextViewCoordinator {
 
         if !wtSession {
             let storageState = PerfTrace.measure("wiki") {
-                WikiLinkService.updatedStorageState(
-                    displayText: docString,
-                    editedRange: editedRange,
-                    changeInLength: lengthDelta,
-                    previousStorage: lastComputedStorage,
-                    previousMetadata: wikiLinkMetadata
-                ) ?? WikiLinkService.makeStorageState(
+                (singleTrackedEdit
+                    ? WikiLinkService.updatedStorageState(
+                        displayText: docString,
+                        editedRange: editedRange,
+                        changeInLength: lengthDelta,
+                        previousStorage: lastComputedStorage,
+                        previousMetadata: wikiLinkMetadata
+                    )
+                    : nil) ?? WikiLinkService.makeStorageState(
                     from: docString,
                     existingMetadata: wikiLinkMetadata,
                     textStorage: tv.textStorage
@@ -236,9 +284,23 @@ extension NativeTextViewCoordinator {
         }()
         let safeEditedRange: NSRange = {
             if let wtRange = wtEditedFallback { return wtRange }
-            return editedRange.location == NSNotFound ? safeSelRange : editedRange
+            return editedRange.location == NSNotFound
+                ? safeSelRange
+                : Self.clampedRange(editedRange, to: fullLength)
         }()
-        let editedParagraphs = paragraphRanges(in: fullText, intersecting: safeEditedRange)
+        var editedParagraphs = paragraphRanges(in: fullText, intersecting: safeEditedRange)
+        // When a multi-range edit ends with a pure deletion at the start of the
+        // final edited line, `NSMaxRange(safeEditedRange)` lands right on that
+        // line's first character and `paragraphRanges` stops just before it.
+        // Include the boundary paragraph so every edited line is restyled.
+        if !singleTrackedEdit,
+           safeEditedRange.location != NSNotFound,
+           fullLength > 0,
+           NSMaxRange(safeEditedRange) < fullLength {
+            editedParagraphs.append(
+                fullText.paragraphRange(for: NSRange(location: NSMaxRange(safeEditedRange), length: 0))
+            )
+        }
         let paragraphCandidates: [NSRange] = [
             previousParagraph,
             paragraphRange,
@@ -427,7 +489,6 @@ extension NativeTextViewCoordinator {
             onInlineSelectionChange?(nil)
             return
         }
-        PerfTrace.measure("selStates") { updateSelectionStates(tv, nsText: nsText) }
         let selLoc = selRange.location
 
         // Selection change fires BEFORE textDidChange mid-edit: hand the
@@ -442,7 +503,10 @@ extension NativeTextViewCoordinator {
         // The keystroke's FIRST post-edit parse happens here, not in
         // textDidChange (whose "parse" span then O(1)-hits) — measure it so
         // the printed frame stops understating the real parse cost.
+        // Must run BEFORE `updateSelectionStates` so formatting queries reuse
+        // this O(edit) parse instead of forcing an `edit: nil` full scan.
         let parsed = PerfTrace.measure("selParse") { parsedDocument(for: docText, edit: selectionEdit) }
+        PerfTrace.measure("selStates") { updateSelectionStates(tv, nsText: nsText, parsed: parsed) }
         let tokens = parsed.tokens
         let codeTokens = parsed.codeTokens
         let latexTokens = parsed.latexTokens
@@ -876,12 +940,35 @@ extension NativeTextViewCoordinator {
             : nil
 
         parseGeneration &+= 1
-        // Refresh the descriptor for EVERY proposed edit — including programmatic
-        // ones. A smart-input interceptor that suppresses a keystroke and performs
-        // a different edit (auto-pair, "->"→"→", "<-"→"←", Tab indent, list-exit, $$-wrap)
-        // would otherwise leave the suppressed edit's descriptor behind, and the
-        // wiki splice in textDidChange would corrupt the storage form from it.
-        pendingEditedRange = NSRange(location: affectedCharRange.location, length: replacementString?.utf16.count ?? 0)
+        // Track the descriptor for EVERY proposed edit — including programmatic
+        // and multi-range ones. On the first edit in a cycle, record it verbatim
+        // (preserving exact single-edit coordinates for O(edit) fast paths); on
+        // subsequent edits in the same cycle (e.g. `shouldChangeText(inRanges:)`
+        // for multi-line list/blockquote toggles or Replace All), shift any
+        // already-recorded later range by this edit's delta and take the bounding
+        // span so `textDidChange` restyles ALL edited lines instead of only the
+        // last callback's range.
+        if affectedCharRange.location != NSNotFound {
+            let proposedRange = NSRange(
+                location: affectedCharRange.location,
+                length: replacementString?.utf16.count ?? 0
+            )
+            if pendingEditCount == 0 {
+                pendingEditedRange = proposedRange
+            } else if let existing = pendingEditedRange, existing.location != NSNotFound {
+                let shiftedExisting: NSRange
+                if affectedCharRange.location <= existing.location {
+                    let delta = proposedRange.length - affectedCharRange.length
+                    let newLoc = max(affectedCharRange.location, existing.location + delta)
+                    shiftedExisting = NSRange(location: newLoc, length: existing.length)
+                } else {
+                    shiftedExisting = existing
+                }
+                pendingEditedRange = Self.boundingRange(shiftedExisting, proposedRange)
+            } else {
+                pendingEditedRange = proposedRange
+            }
+        }
         // A nil replacement means AppKit is changing ATTRIBUTES over that range,
         // not text (data detection linkifying a phone number, Format > Font).
         // Coercing it to "" would publish "this range was deleted" to a listener
@@ -894,10 +981,10 @@ extension NativeTextViewCoordinator {
         if affectedCharRange.location >= 0, NSMaxRange(affectedCharRange) <= preNS.length {
             pendingBacktickWindow = (affectedCharRange.location, affectedCharRange.length,
                 MarkdownDetection.backtickWindowCount(in: preNS, around: affectedCharRange))
-            pendingExtFenceTouched = editWindowTouchesExtensionFence(in: preNS, around: affectedCharRange)
-            // A programmatic sub-edit (e.g. list continuation) only OR-adds to
-            // this signal, so it cannot clear the user keystroke's structural
-            // marker, indentation, or line-break change.
+            let touchedFence = editWindowTouchesExtensionFence(in: preNS, around: affectedCharRange)
+            pendingExtFenceTouched = pendingEditCount > 1 ? (pendingExtFenceTouched || touchedFence) : touchedFence
+            // A programmatic or multi-range sub-edit only OR-adds to this signal,
+            // so it cannot clear a structural marker, indentation, or line-break change.
             let addsBreak = replacementString?.utf16.contains { $0 == 0x0A || $0 == 0x0D } ?? false
             let removesBreak = affectedCharRange.length > 0
                 && preNS.rangeOfCharacter(from: .newlines, options: [], range: affectedCharRange).location != NSNotFound
@@ -913,10 +1000,14 @@ extension NativeTextViewCoordinator {
             )
             let structural = addsBreak || removesBreak || addsTab || removesTab
                 || changesListPrefix
-            pendingListStructureEdit = isProgrammaticEdit ? (pendingListStructureEdit || structural) : structural
+            pendingListStructureEdit = (isProgrammaticEdit || pendingEditCount > 1)
+                ? (pendingListStructureEdit || structural)
+                : structural
         } else {
             pendingBacktickWindow = nil
-            pendingExtFenceTouched = false
+            if pendingEditCount <= 1 {
+                pendingExtFenceTouched = false
+            }
             pendingListStructureEdit = true
         }
         if isProgrammaticEdit { return true }
@@ -1103,7 +1194,11 @@ extension NativeTextViewCoordinator {
         return (containerX - f.minX) / f.width
     }
 
-    func updateSelectionStates(_ tv: NSTextView, nsText: NSString? = nil) {
+    func updateSelectionStates(
+        _ tv: NSTextView,
+        nsText: NSString? = nil,
+        parsed: ParsedDocument? = nil
+    ) {
         let bus = configuration.services.bus
         let needsAny = bus.selectionBoldDidChange != nil
             || bus.selectionItalicDidChange != nil
@@ -1111,78 +1206,56 @@ extension NativeTextViewCoordinator {
             || bus.selectionFormattingDidChange != nil
         guard needsAny else { return }
 
-        let isBold: Bool
-        let isItalic: Bool
-        let isHighlight: Bool
-        let isStrikethrough: Bool
-        let isInlineCode: Bool
-        let headingLevel: Int
-        let isUnorderedList: Bool
-        let isOrderedList: Bool
-        let isTaskList: Bool
-        let isBlockquote: Bool
-
+        let state: SelectionFormattingState
         if configuration.rawSourceMode {
-            isBold = false
-            isItalic = false
-            isHighlight = false
-            isStrikethrough = false
-            isInlineCode = false
-            headingLevel = 0
-            isUnorderedList = false
-            isOrderedList = false
-            isTaskList = false
-            isBlockquote = false
+            state = SelectionFormattingState()
         } else {
-            let nsText = nsText ?? (tv.string as NSString)
-            let selRange = tv.selectedRange()
-            isBold = isSelectionBold(in: nsText, range: selRange)
-            isItalic = isSelectionItalic(in: nsText, range: selRange)
-            isHighlight = isSelectionHighlight(in: nsText, range: selRange)
-            if bus.selectionFormattingDidChange != nil {
-                isStrikethrough = isSelectionStrikethrough(in: nsText, range: selRange)
-                isInlineCode = isSelectionInlineCode(in: nsText, range: selRange)
-                headingLevel = currentSelectionHeadingLevel(in: nsText, range: selRange)
-                isTaskList = isSelectionTaskList(in: nsText, range: selRange)
-                isUnorderedList = isSelectionUnorderedList(in: nsText, range: selRange)
-                isOrderedList = isSelectionOrderedList(in: nsText, range: selRange)
-                isBlockquote = isSelectionBlockquote(in: nsText, range: selRange)
+            let resolvedNS: NSString
+            let resolvedParsed: ParsedDocument
+            if let parsed {
+                resolvedNS = nsText ?? (tv.string as NSString)
+                resolvedParsed = parsed
             } else {
-                isStrikethrough = false
-                isInlineCode = false
-                headingLevel = 0
-                isUnorderedList = false
-                isOrderedList = false
-                isTaskList = false
-                isBlockquote = false
+                let docText = nsText.map { $0 as String } ?? tv.string
+                resolvedNS = nsText ?? (docText as NSString)
+                resolvedParsed = parsedDocument(for: docText)
             }
+            state = computeSelectionFormattingState(
+                in: resolvedNS,
+                range: tv.selectedRange(),
+                parsed: resolvedParsed,
+                includeLineFormatting: bus.selectionFormattingDidChange != nil
+            )
         }
+
+        if state == lastBroadcastSelectionState { return }
+        lastBroadcastSelectionState = state
 
         let center = NotificationCenter.default
         if let name = bus.selectionBoldDidChange {
-            center.post(name: name, object: nil, userInfo: ["isBold": isBold])
+            center.post(name: name, object: nil, userInfo: ["isBold": state.isBold])
         }
         if let name = bus.selectionItalicDidChange {
-            center.post(name: name, object: nil, userInfo: ["isItalic": isItalic])
+            center.post(name: name, object: nil, userInfo: ["isItalic": state.isItalic])
         }
         if let name = bus.selectionHighlightDidChange {
-            center.post(name: name, object: nil, userInfo: ["isHighlight": isHighlight])
+            center.post(name: name, object: nil, userInfo: ["isHighlight": state.isHighlight])
         }
         if let name = bus.selectionFormattingDidChange {
             center.post(
                 name: name,
                 object: nil,
                 userInfo: [
-                    "isBold": isBold,
-                    "isItalic": isItalic,
-                    "isHighlight": isHighlight,
-                    "isStrikethrough": isStrikethrough,
-                    "isInlineCode": isInlineCode,
-                    "headingLevel": headingLevel,
-                    "isUnorderedList": isUnorderedList,
-                    "isOrderedList": isOrderedList,
-                    "isTaskList": isTaskList,
-                    "isBlockquote": isBlockquote,
+                    "isBold": state.isBold,
+                    "isItalic": state.isItalic,
+                    "isHighlight": state.isHighlight,
+                    "isStrikethrough": state.isStrikethrough,
+                    "isInlineCode": state.isInlineCode,
+                    "headingLevel": state.headingLevel,
+                    "isUnorderedList": state.isUnorderedList,
+                    "isOrderedList": state.isOrderedList,
+                    "isTaskList": state.isTaskList,
+                    "isBlockquote": state.isBlockquote,
                 ]
             )
         }

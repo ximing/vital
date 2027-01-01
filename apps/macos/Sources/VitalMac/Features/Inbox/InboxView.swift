@@ -10,6 +10,7 @@ struct InboxView: View {
         case openVitalURL(String)
         case changeFilter(InboxFilterStatus)
         case changeTagFilter(String?)
+        case updateTags(InboxItem, [String])
         case updateStatus(InboxItem, String)
         case convertToTask(InboxItem)
         case deleteItem(InboxItem)
@@ -97,6 +98,13 @@ struct InboxView: View {
         }
         .onAppear {
             restoreDraftIfNeeded(for: store.selectedInboxId)
+            syncActiveEditedInboxId()
+        }
+        .onDisappear {
+            store.activeEditedInboxId = nil
+        }
+        .onChange(of: editingMode) { _, _ in
+            syncActiveEditedInboxId()
         }
         .onChange(of: store.selectedInboxId) { _, nextId in
             pendingInboxAction = nil
@@ -104,18 +112,25 @@ struct InboxView: View {
             if store.isInspectorOpen(in: .inbox) {
                 store.closeTaskInspector()
             }
-            // Preserve any saved draft on the previous item (e.g. external deep-link / ⌘K switch).
-            if let nextId, !store.loadingInboxBody, selectedItem?.id == nextId, store.loadInboxDraft(itemId: nextId) != nil {
+            // Preserve any saved draft on the previous item (e.g. external deep-link / ⌘K switch),
+            // and only enter edit mode once the target item's server body has finished loading.
+            if let nextId, isBodyReady(for: nextId), selectedItem?.id == nextId, store.loadInboxDraft(itemId: nextId) != nil {
                 editingMode = true
                 inboxEditorDirty = true
             } else {
                 editingMode = false
                 inboxEditorDirty = false
             }
+            syncActiveEditedInboxId()
         }
         .onChange(of: store.loadingInboxBody) { _, isLoading in
             if !isLoading {
                 restoreDraftIfNeeded(for: store.selectedInboxId)
+            }
+        }
+        .onChange(of: store.loadedInboxBodyId) { _, loadedId in
+            if loadedId == store.selectedInboxId {
+                restoreDraftIfNeeded(for: loadedId)
             }
         }
         .onChange(of: store.selectedInboxDetail?.id) { _, detailId in
@@ -130,13 +145,23 @@ struct InboxView: View {
             Button("放弃修改", role: .destructive) {
                 let action = pendingInboxAction
                 pendingInboxAction = nil
-                if let currentId = store.selectedInboxId {
+                let currentId = store.selectedInboxId
+                let hadRemoteUpdate: Bool
+                if let currentId {
+                    hadRemoteUpdate = store.inboxRemoteUpdatedIds.remove(currentId) != nil
                     store.clearLocalInboxDraft(itemId: currentId)
+                } else {
+                    hadRemoteUpdate = false
                 }
                 inboxEditorDirty = false
                 editingMode = false
+                syncActiveEditedInboxId()
                 if let action {
-                    performPendingAction(action)
+                    if case .exitEditing = action, hadRemoteUpdate, let currentId {
+                        Task { await store.selectInboxItem(currentId) }
+                    } else {
+                        performPendingAction(action)
+                    }
                 }
             }
         } message: {
@@ -305,16 +330,28 @@ struct InboxView: View {
         .background(active ? Theme.selected : Theme.surfaceMuted.opacity(0.6), in: Capsule())
     }
 
+    private func isBodyReady(for itemId: String) -> Bool {
+        store.loadedInboxBodyId == itemId && !store.loadingInboxBody
+    }
+
+    private func syncActiveEditedInboxId() {
+        let next = editingMode ? (store.selectedInboxId ?? selectedItem?.id) : nil
+        if store.activeEditedInboxId != next {
+            store.activeEditedInboxId = next
+        }
+    }
+
     private func restoreDraftIfNeeded(for itemId: String?) {
         guard !editingMode,
-              !store.loadingInboxBody,
               let itemId,
+              isBodyReady(for: itemId),
               selectedItem?.id == itemId,
               store.loadInboxDraft(itemId: itemId) != nil else {
             return
         }
         editingMode = true
         inboxEditorDirty = true
+        syncActiveEditedInboxId()
     }
 
     private func guardOrPerform(_ action: PendingInboxAction) {
@@ -324,16 +361,25 @@ struct InboxView: View {
             pendingInboxAction = action
             showDiscardEditAlert = true
         } else {
+            var reloadCurrentAfterExit: String? = nil
             if editingMode, let currentId = store.selectedInboxId {
+                let hadRemoteUpdate = store.inboxRemoteUpdatedIds.remove(currentId) != nil
                 store.clearLocalInboxDraft(itemId: currentId)
+                if case .exitEditing = action, hadRemoteUpdate {
+                    reloadCurrentAfterExit = currentId
+                }
             }
             performPendingAction(action)
+            if let reloadId = reloadCurrentAfterExit {
+                Task { await store.selectInboxItem(reloadId) }
+            }
         }
     }
 
     private func performPendingAction(_ action: PendingInboxAction) {
         inboxEditorDirty = false
         editingMode = false
+        syncActiveEditedInboxId()
         switch action {
         case .exitEditing:
             break
@@ -355,6 +401,8 @@ struct InboxView: View {
             }
             store.inboxTagFilter = tagId
             Task { await store.loadInbox(reset: true) }
+        case .updateTags(let item, let nextTagIds):
+            Task { await store.updateInboxItem(item, fields: ["tagIds": nextTagIds]) }
         case .updateStatus(let item, let nextStatus):
             Task { await store.updateInboxStatus(item, status: nextStatus) }
         case .convertToTask(let item):
@@ -523,7 +571,7 @@ struct InboxView: View {
                     Button {
                         if editingMode {
                             guardOrPerform(.exitEditing)
-                        } else {
+                        } else if isBodyReady(for: item.id) {
                             VitalMarkdownEditorRegistry.commitActiveIME()
                             editingMode = true
                         }
@@ -533,7 +581,7 @@ struct InboxView: View {
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .disabled(!editingMode && store.loadingInboxBody)
+                    .disabled(!editingMode && !isBodyReady(for: item.id))
 
                     if !compactBar {
                         Button {
@@ -717,7 +765,12 @@ struct InboxView: View {
                                 Button {
                                     var next = Set(item.tagIds)
                                     if on { next.remove(tag.id) } else { next.insert(tag.id) }
-                                    Task { await store.updateInboxItem(item, fields: ["tagIds": Array(next)]) }
+                                    let nextTagIds = Array(next)
+                                    if editingMode && store.inboxTagFilter == tag.id && on {
+                                        guardOrPerform(.updateTags(item, nextTagIds))
+                                    } else {
+                                        Task { await store.updateInboxItem(item, fields: ["tagIds": nextTagIds]) }
+                                    }
                                 } label: {
                                     Text("\(on ? "✓ " : "")#\(tag.name)")
                                         .font(.system(size: 11.5))
@@ -782,7 +835,7 @@ struct InboxView: View {
 
                             Divider().overlay(Theme.hairline)
 
-                            if store.loadingInboxBody {
+                            if store.loadingInboxBody || (store.online && store.selectedInboxId == item.id && store.loadedInboxBodyId != item.id) {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
                                     Text("正在加载正文…")
@@ -1148,6 +1201,8 @@ private struct InboxEditorPane: View {
     @State private var editTitle: String
     @State private var editBody: String
     @State private var restoredFromDraft: Bool
+    @State private var draftBaseTitle: String
+    @State private var draftBaseBody: String
     @State private var saving: Bool = false
 
     init(
@@ -1172,6 +1227,13 @@ private struct InboxEditorPane: View {
         self._editTitle = State(initialValue: existingDraft?.title ?? item.title)
         self._editBody = State(initialValue: existingDraft?.body ?? initialBody)
         self._restoredFromDraft = State(initialValue: existingDraft != nil)
+        self._draftBaseTitle = State(initialValue: existingDraft?.baseTitle ?? item.title)
+        self._draftBaseBody = State(initialValue: existingDraft?.baseBody ?? initialBody)
+    }
+
+    private var hasRemoteConflict: Bool {
+        (restoredFromDraft && (draftBaseTitle != item.title || draftBaseBody != initialBody))
+            || store.inboxRemoteUpdatedIds.contains(item.id)
     }
 
     private func syncDraftState(title nextTitle: String, body nextBody: String) {
@@ -1183,8 +1245,8 @@ private struct InboxEditorPane: View {
                     itemId: item.id,
                     title: nextTitle,
                     body: nextBody,
-                    baseTitle: item.title,
-                    baseBody: initialBody,
+                    baseTitle: draftBaseTitle,
+                    baseBody: draftBaseBody,
                     updatedAt: Date()
                 )
             )
@@ -1234,6 +1296,26 @@ private struct InboxEditorPane: View {
 
                     Spacer()
                 }
+            }
+
+            if hasRemoteConflict {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.warning)
+                    Text("服务端内容已在其他设备更新，保存将覆盖服务端版本，或可放弃草稿加载新版")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1)
+                )
             }
 
             TextField("标题", text: titleBinding)
@@ -1289,10 +1371,14 @@ private struct InboxEditorPane: View {
                         hasUnsavedChanges = true
                         onRequestCancel()
                     } else {
+                        let hadRemoteUpdate = store.inboxRemoteUpdatedIds.remove(item.id) != nil
                         restoredFromDraft = false
                         hasUnsavedChanges = false
                         store.clearLocalInboxDraft(itemId: item.id)
                         onClose()
+                        if hadRemoteUpdate {
+                            Task { await store.selectInboxItem(item.id) }
+                        }
                     }
                 }
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
@@ -1327,16 +1413,19 @@ private struct InboxEditorPane: View {
         NSApp.keyWindow?.makeFirstResponder(nil)
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty, !saving else { return }
-        if cleanTitle == item.title && editBody == initialBody {
+        let forceOverwriteRemote = store.inboxRemoteUpdatedIds.contains(item.id)
+        if !forceOverwriteRemote && cleanTitle == item.title && editBody == initialBody {
             restoredFromDraft = false
             hasUnsavedChanges = false
             store.clearLocalInboxDraft(itemId: item.id)
+            store.inboxRemoteUpdatedIds.remove(item.id)
             onClose()
             return
         }
         var fields: [String: Any] = ["title": cleanTitle]
-        // Only send `markdown` when the user actually changed the body, preventing accidental body erasure.
-        if editBody != initialBody {
+        // Only send `markdown` when the user actually changed the body (or is explicitly overwriting a remote update),
+        // preventing accidental body erasure.
+        if forceOverwriteRemote || editBody != initialBody {
             fields["markdown"] = editBody
         }
         saving = true
@@ -1347,6 +1436,7 @@ private struct InboxEditorPane: View {
                 restoredFromDraft = false
                 hasUnsavedChanges = false
                 store.clearLocalInboxDraft(itemId: item.id)
+                store.inboxRemoteUpdatedIds.remove(item.id)
                 onClose()
             }
         }

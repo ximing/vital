@@ -676,4 +676,106 @@ final class MarkdownEditorTests: XCTestCase {
         XCTAssertTrue(pasteCalled)
         XCTAssertEqual(envPaste.textView.string, "keep", "Returning \"\" from onPasteImage must stop default paste")
     }
+
+    func testV11ListBlockquoteMultiLineTogglesAndRegistryScoping() async {
+        // 1. P2-14: VitalMarkdownImageBridge does not double-bump revision on switchDocument + resetForDocumentChange
+        let bridge = VitalMarkdownImageBridge()
+        _ = bridge.makeProvider(documentId: "doc-a", resolveUploadURL: nil)
+        _ = bridge.makeProvider(documentId: "doc-b", resolveUploadURL: nil)
+        let revBeforeReset = bridge.revision
+        bridge.resetForDocumentChange(to: "doc-b")
+        XCTAssertEqual(bridge.revision, revBeforeReset, "Switching in makeProvider followed by resetForDocumentChange(to: sameDoc) must not double-bump revision")
+
+        // 2. P1-4: VitalMarkdownEditorRegistry multi-editor scope isolation
+        let scopeA = UUID()
+        let scopeB = UUID()
+        defer {
+            VitalMarkdownEditorRegistry.unregister(scopeId: scopeA)
+            VitalMarkdownEditorRegistry.unregister(scopeId: scopeB)
+        }
+        VitalMarkdownEditorRegistry.setFindBarOpen(true, scopeId: scopeA)
+        VitalMarkdownEditorRegistry.setFindBarOpen(true, scopeId: scopeB)
+        XCTAssertEqual(VitalMarkdownEditorRegistry.activeFindScopeId, scopeB)
+
+        VitalMarkdownEditorRegistry.setFindFieldFocused(true, scopeId: scopeA)
+        XCTAssertEqual(VitalMarkdownEditorRegistry.activeFindScopeId, scopeA)
+        VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: scopeA)
+
+        guard hasWindowServer else { return }
+
+        // Drawer title field holding focus must NOT let background Find bar steal Esc
+        let probeWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        probeWindow.isReleasedWhenClosed = false
+        let titleField = NSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 24))
+        probeWindow.contentView?.addSubview(titleField)
+        probeWindow.makeFirstResponder(titleField)
+        XCTAssertNil(
+            VitalMarkdownEditorRegistry.shouldEscapeCloseFindBar(in: probeWindow),
+            "Background Find bar must not steal Esc when a non-Find text field holds focus"
+        )
+        VitalMarkdownEditorRegistry.setFindFieldFocused(true, scopeId: scopeB)
+        XCTAssertEqual(VitalMarkdownEditorRegistry.shouldEscapeCloseFindBar(in: probeWindow), scopeB)
+        VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: scopeB)
+        probeWindow.close()
+
+        // 3. P1-5 & P1-7: Regex-based, multi-line UL / OL / Task / Blockquote toggles
+        let prefix = "plus.aimo.vital.test.v11.\(UUID().uuidString)."
+        var bus = MarkdownEditorBus(
+            applyBlockquoteRequest: Notification.Name(prefix + "bq"),
+            applyUnorderedListRequest: Notification.Name(prefix + "ul"),
+            applyOrderedListRequest: Notification.Name(prefix + "ol"),
+            replaceAll: Notification.Name(prefix + "replaceAll")
+        )
+        bus.applyTaskListRequest = Notification.Name(prefix + "tl")
+
+        // 3a. Task list -> UL cleanly replaces `- [ ] ` with `- ` (never leaves `[ ] `)
+        guard let envUL = mountEditor(initialText: "- [ ] Buy milk", documentId: "v11-ul-from-task", bus: bus) else { return }
+        defer { envUL.window.close() }
+        envUL.textView.setSelectedRange(NSRange(location: 6, length: 0))
+        NotificationCenter.default.post(name: bus.applyUnorderedListRequest!, object: nil)
+        XCTAssertEqual(envUL.textView.string, "- Buy milk")
+
+        // 3b. `2. second` + OL toggles OFF (never produces `1. 2. second`)
+        guard let envOL = mountEditor(initialText: "2. second", documentId: "v11-ol-off", bus: bus) else { return }
+        defer { envOL.window.close() }
+        envOL.textView.setSelectedRange(NSRange(location: 4, length: 0))
+        NotificationCenter.default.post(name: bus.applyOrderedListRequest!, object: nil)
+        XCTAssertEqual(envOL.textView.string, "second")
+
+        // 3c. Multi-line OL skips blank line and numbers 1., 2. sequentially
+        guard let envMultiOL = mountEditor(initialText: "alpha\n\nbeta", documentId: "v11-multi-ol", bus: bus) else { return }
+        defer { envMultiOL.window.close() }
+        envMultiOL.textView.setSelectedRange(NSRange(location: 0, length: (envMultiOL.textView.string as NSString).length))
+        NotificationCenter.default.post(name: bus.applyOrderedListRequest!, object: nil)
+        XCTAssertEqual(envMultiOL.textView.string, "1. alpha\n\n2. beta")
+
+        // 3d. Indented blockquote toggles OFF cleanly preserving indent
+        guard let envBQ = mountEditor(initialText: "  > quote", documentId: "v11-bq-indent", bus: bus) else { return }
+        defer { envBQ.window.close() }
+        envBQ.textView.setSelectedRange(NSRange(location: 4, length: 0))
+        NotificationCenter.default.post(name: bus.applyBlockquoteRequest!, object: nil)
+        XCTAssertEqual(envBQ.textView.string, "  quote")
+
+        // 3e. Multi-line 4-line task list toggle OFF updates all 4 lines cleanly without AppKit range exception
+        guard let envMultiTL = mountEditor(initialText: "- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d", documentId: "v11-multi-tl", bus: bus) else { return }
+        defer { envMultiTL.window.close() }
+        envMultiTL.textView.setSelectedRange(NSRange(location: 0, length: (envMultiTL.textView.string as NSString).length))
+        NotificationCenter.default.post(name: bus.applyTaskListRequest!, object: nil)
+        XCTAssertEqual(envMultiTL.textView.string, "a\nb\nc\nd")
+
+        // 3f. Multi-match Replace All with shorter replacement must not throw NSInvalidArgumentException
+        guard let envReplaceAll = mountEditor(initialText: "TODO 1\nTODO 2\nTODO 3\nTODO 4", documentId: "v11-replace-all", bus: bus) else { return }
+        defer { envReplaceAll.window.close() }
+        NotificationCenter.default.post(
+            name: bus.replaceAll!,
+            object: nil,
+            userInfo: ["query": "TODO", "replacement": "OK"]
+        )
+        XCTAssertEqual(envReplaceAll.textView.string, "OK 1\nOK 2\nOK 3\nOK 4")
+    }
 }

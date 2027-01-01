@@ -198,6 +198,7 @@ struct TaskInspectorDrawerModifier: ViewModifier {
                 HStack {
                     Spacer()
                     Button {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         store.closeTaskInspector()
                     } label: {

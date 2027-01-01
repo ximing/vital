@@ -425,6 +425,11 @@ struct MarkdownDocumentView: View {
         options: []
     )
 
+    private static let checklistLineRegex = try? NSRegularExpression(
+        pattern: #"^[-*+]\s+\[([ xX])\]\s+(.*)$"#,
+        options: []
+    )
+
     private final class ParsedBlocksBox: NSObject {
         let blocks: [Block]
         init(_ blocks: [Block]) { self.blocks = blocks }
@@ -486,6 +491,16 @@ struct MarkdownDocumentView: View {
         guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
               m.numberOfRanges == 3 else { return nil }
         return (ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)))
+    }
+
+    static func parseChecklistLine(_ line: String) -> (checked: Bool, content: String)? {
+        guard let re = checklistLineRegex else { return nil }
+        let ns = line as NSString
+        guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 3 else { return nil }
+        let marker = ns.substring(with: m.range(at: 1))
+        let content = ns.substring(with: m.range(at: 2))
+        return (checked: marker == "x" || marker == "X", content: content)
     }
 
     private static func parseBlocks(from markdown: String) -> [Block] {
@@ -576,12 +591,11 @@ struct MarkdownDocumentView: View {
                 appendInlineEntities(in: raw)
                 idx += 1; continue
             }
-            if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ") {
-                let checked = trimmed.contains("[x]") || trimmed.contains("[X]")
-                let raw = String(trimmed.dropFirst(6))
+            if let item = parseChecklistLine(trimmed) {
+                let raw = item.content
                 let cleaned = stripInlineEntityTokens(raw)
                 if !cleaned.isEmpty {
-                    result.append(Block(id: blockId, kind: .checklist(checked, parseInline(cleaned))))
+                    result.append(Block(id: blockId, kind: .checklist(item.checked, parseInline(cleaned))))
                     blockId += 1
                 }
                 appendInlineEntities(in: raw)
@@ -613,6 +627,7 @@ struct MarkdownDocumentView: View {
                 let next = lines[idx].trimmingCharacters(in: .whitespaces)
                 if next.isEmpty || next.hasPrefix("#") || next.hasPrefix("```") || next.hasPrefix("> ")
                     || next.hasPrefix("- ") || next.hasPrefix("* ") || next == "---"
+                    || parseChecklistLine(next) != nil
                     || matchOrderedLine(next) != nil
                     || matchEntityLine(next) != nil || matchImageLine(next) != nil
                     || (next.contains("|") && idx + 1 < lines.count && isTableSeparator(lines[idx + 1])) {

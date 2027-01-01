@@ -6,6 +6,9 @@ struct ReportsView: View {
     @State private var showReviewSidebar: Bool = true
     @State private var showReviewPopover: Bool = false
     @State private var pendingInsertToken: (nonce: UUID, token: String)?
+    @State private var expandCompleted: Bool = false
+    @State private var expandCarried: Bool = false
+    @State private var expandCaptured: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -68,6 +71,9 @@ struct ReportsView: View {
         .taskInspectorDrawer(store: store, section: .reports)
         .onChange(of: store.selectedReport?.id) { _, _ in
             showReviewPopover = false
+            expandCompleted = false
+            expandCarried = false
+            expandCaptured = false
         }
     }
 
@@ -242,8 +248,9 @@ struct ReportsView: View {
                     .foregroundStyle(Theme.ink)
 
                 if !realCompletedTasks.isEmpty {
+                    let visibleCompleted = expandCompleted ? realCompletedTasks : Array(realCompletedTasks.prefix(15))
                     reviewGroupHeader("已完成任务（\(realCompletedTasks.count)）")
-                    ForEach(realCompletedTasks.prefix(15)) { t in
+                    ForEach(visibleCompleted) { t in
                         let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
                         reviewInsertRow(
                             icon: "checkmark.circle.fill",
@@ -262,18 +269,28 @@ struct ReportsView: View {
                             }
                         )
                     }
+                    if realCompletedTasks.count > 15 {
+                        reviewExpandToggle(
+                            expanded: expandCompleted,
+                            hiddenCount: realCompletedTasks.count - 15
+                        ) {
+                            expandCompleted.toggle()
+                        }
+                    }
                 }
 
                 if !review.carried.isEmpty {
+                    let visibleCarried = expandCarried ? review.carried : Array(review.carried.prefix(10))
                     reviewGroupHeader("顺延 / 待推进（\(review.carried.count)）")
-                    ForEach(review.carried.prefix(10)) { t in
+                    ForEach(visibleCarried) { t in
                         let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
                         reviewInsertRow(
                             icon: "arrow.uturn.right.circle",
                             color: Theme.warning,
                             title: t.title,
                             active: isInspecting,
-                            helpText: t.deleted ? nil : "查看任务详情",
+                            deleted: t.deleted,
+                            helpText: t.deleted ? "该任务已删除" : "查看任务详情",
                             onOpen: t.deleted ? nil : {
                                 VitalMarkdownEditorRegistry.commitActiveIME()
                                 NSApp.keyWindow?.makeFirstResponder(nil)
@@ -285,11 +302,20 @@ struct ReportsView: View {
                             }
                         )
                     }
+                    if review.carried.count > 10 {
+                        reviewExpandToggle(
+                            expanded: expandCarried,
+                            hiddenCount: review.carried.count - 10
+                        ) {
+                            expandCarried.toggle()
+                        }
+                    }
                 }
 
                 if !review.captured.isEmpty {
+                    let visibleCaptured = expandCaptured ? review.captured : Array(review.captured.prefix(10))
                     reviewGroupHeader("本期收集（\(review.captured.count)）")
-                    ForEach(review.captured.prefix(10)) { item in
+                    ForEach(visibleCaptured) { item in
                         reviewInsertRow(
                             icon: "doc.text",
                             color: Theme.muted,
@@ -305,6 +331,14 @@ struct ReportsView: View {
                                 pendingInsertToken = (UUID(), "[[inbox:\(item.inboxId)]]")
                             }
                         )
+                    }
+                    if review.captured.count > 10 {
+                        reviewExpandToggle(
+                            expanded: expandCaptured,
+                            hiddenCount: review.captured.count - 10
+                        ) {
+                            expandCaptured.toggle()
+                        }
                     }
                 }
 
@@ -345,11 +379,29 @@ struct ReportsView: View {
             .padding(.top, 2)
     }
 
+    private func reviewExpandToggle(expanded: Bool, hiddenCount: Int, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(expanded ? "收起" : "展开其余 \(hiddenCount) 项")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(Theme.muted)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .vitalHover(cornerRadius: 6)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func reviewInsertRow(
         icon: String,
         color: Color,
         title: String,
         active: Bool = false,
+        deleted: Bool = false,
         helpText: String? = nil,
         onOpen: (() -> Void)? = nil,
         onInsert: @escaping () -> Void
@@ -363,7 +415,8 @@ struct ReportsView: View {
                             .foregroundStyle(color)
                         Text(title)
                             .font(.system(size: 12))
-                            .foregroundStyle(Theme.ink)
+                            .strikethrough(deleted)
+                            .foregroundStyle(deleted ? Theme.muted : Theme.ink)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
@@ -379,17 +432,28 @@ struct ReportsView: View {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
                         .font(.system(size: 12))
-                        .foregroundStyle(color)
+                        .foregroundStyle(deleted ? Theme.tertiary : color)
                     Text(title)
                         .font(.system(size: 12))
+                        .strikethrough(deleted)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                    if deleted {
+                        Text("已删除")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Theme.tertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Theme.surfaceMuted, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 5)
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .help(helpText ?? "")
             }
 
             Button("+ 引用") { onInsert() }
@@ -436,6 +500,30 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     @State private var editVersion: Int = 0
     @State private var autoSaveTask: Task<Void, Never>?
     @State private var pendingCitationInsert: String? = nil
+    @State private var isDisappeared: Bool = false
+    @State private var lastDraftSavedAt: Date? = nil
+
+    private var titleBinding: Binding<String> {
+        Binding(
+            get: { editTitle },
+            set: { next in
+                guard next != editTitle else { return }
+                editTitle = next
+                onBodyOrTitleEdited()
+            }
+        )
+    }
+
+    private var bodyBinding: Binding<String> {
+        Binding(
+            get: { editBody },
+            set: { next in
+                guard next != editBody else { return }
+                editBody = next
+                onBodyOrTitleEdited()
+            }
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -578,7 +666,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
 
-            if let conflict = store.reportConflictMessage {
+            if let conflict = store.reportConflict(for: report.id) {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Theme.danger)
@@ -603,7 +691,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                             await store.openReport(id: report.id)
                             if let fresh = store.selectedReport, fresh.id == report.id {
                                 store.clearReportDraft(reportId: fresh.id)
-                                store.reportConflictMessage = nil
+                                store.setReportConflict(nil, for: fresh.id)
                                 loadReport(fresh)
                             }
                         }
@@ -618,12 +706,11 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             Divider().overlay(Theme.hairline)
 
             VStack(alignment: .leading, spacing: 12) {
-                TextField("复盘标题", text: $editTitle)
+                TextField("复盘标题", text: titleBinding)
                     .textFieldStyle(.plain)
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(Theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: editTitle) { _, _ in onBodyOrTitleEdited() }
 
                 if previewMode {
                     ScrollView {
@@ -649,7 +736,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     }
                 } else {
                     VitalMarkdownEditor(
-                        text: $editBody,
+                        text: bodyBinding,
                         documentId: "report:\(report.id)",
                         defaultLiveMarkdown: store.liveMarkdownEditorEnabled,
                         isOnline: store.online,
@@ -690,23 +777,33 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         onUploadError: { store.showToast($0, isError: true) }
                     )
                     .id(report.id)
-                    .onChange(of: editBody) { _, _ in onBodyOrTitleEdited() }
                 }
             }
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear { loadReport(report) }
+        .onAppear {
+            isDisappeared = false
+            loadReport(report)
+        }
         .onChange(of: report.revision) { _, newRev in
             guard !isHydrating, !saving, newRev != baseRevision else { return }
+            if let savedAt = lastDraftSavedAt,
+               store.reportLastFlushedSavedAt[report.id] == savedAt {
+                baseRevision = newRev
+                dirty = false
+                recoveredDraft = false
+                lastDraftSavedAt = nil
+                return
+            }
             if !dirty {
                 loadReport(report)
             } else {
-                store.reportConflictMessage = "复盘已在其他设备修改（最新 v\(newRev)），可复制本机内容或加载服务端版"
+                store.setReportConflict("复盘已在其他设备修改（最新 v\(newRev)），可复制本机内容或加载服务端版", for: report.id)
             }
         }
         .onChange(of: store.online) { _, isOnline in
-            if isOnline && dirty && !saving && store.reportConflictMessage == nil {
+            if isOnline && dirty && !saving && store.reportConflict(for: report.id) == nil {
                 scheduleAutoSave(delayNs: 600_000_000)
             }
         }
@@ -721,17 +818,40 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             insertToken(req.token)
         }
         .onDisappear {
+            isDisappeared = true
             autoSaveTask?.cancel()
-            if dirty {
-                store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: true)
-                if !saving && store.reportConflictMessage == nil && !editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    store.flushDetachedReportEdit(
+            guard store.isAuthenticated else { return }
+            let hasEdits = dirty || (baseRevision == report.revision && (editTitle != report.title || editBody != report.bodyMd))
+            if hasEdits {
+                if !saving && store.reportConflict(for: report.id) == nil {
+                    let savedAt = persistLocalDraft(immediate: true)
+                    let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanTitle.isEmpty {
+                        store.flushDetachedReportEdit(
+                            reportId: report.id,
+                            periodType: report.type.rawValue,
+                            periodKey: report.periodStart,
+                            content: editBody,
+                            baseUpdatedAt: report.updatedAt,
+                            title: cleanTitle,
+                            baseRevision: baseRevision,
+                            draftSavedAt: savedAt
+                        )
+                    }
+                } else if saving,
+                          let existing = store.latestReportDraft(reportId: report.id),
+                          existing.savedAt == lastDraftSavedAt {
+                    // Flush existing draft to disk without changing `savedAt` so in-flight `save` can match & clear cleanly.
+                    store.saveReportDraft(
                         reportId: report.id,
-                        periodType: report.type.rawValue,
-                        periodKey: report.periodStart,
-                        content: editBody,
-                        baseUpdatedAt: report.updatedAt
+                        title: existing.title,
+                        bodyMd: existing.bodyMd,
+                        baseRevision: existing.baseRevision,
+                        immediate: true,
+                        savedAt: existing.savedAt
                     )
+                } else {
+                    persistLocalDraft(immediate: true)
                 }
             }
         }
@@ -757,6 +877,13 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 }
             }
         }
+        let local = store.localReportEmbeds()
+        for (id, embed) in local.tasks where taskMap[id] == nil {
+            taskMap[id] = embed
+        }
+        for (id, embed) in local.inbox where inboxMap[id] == nil {
+            inboxMap[id] = embed
+        }
         return ReportEmbeds(tasks: taskMap, inbox: inboxMap)
     }
 
@@ -781,16 +908,33 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         store.showToast("已插入引用到复盘正文")
     }
 
+    @discardableResult
+    private func persistLocalDraft(immediate: Bool) -> Date {
+        let now = Date()
+        lastDraftSavedAt = now
+        store.saveReportDraft(
+            reportId: report.id,
+            title: editTitle,
+            bodyMd: editBody,
+            baseRevision: baseRevision,
+            immediate: immediate,
+            savedAt: now
+        )
+        return now
+    }
+
     private func loadReport(_ src: VitalReport) {
         isHydrating = true
         if let draft = store.latestReportDraft(reportId: src.id) {
             baseRevision = draft.baseRevision
+            lastDraftSavedAt = draft.savedAt
             editTitle = draft.title
             editBody = draft.bodyMd
             recoveredDraft = true
             dirty = true
         } else {
             baseRevision = src.revision
+            lastDraftSavedAt = nil
             editTitle = src.title
             editBody = src.bodyMd
             recoveredDraft = false
@@ -809,23 +953,25 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             let sentVersion = editVersion
             let hasDirtyEdits = dirty || editTitle != report.title || editBody != report.bodyMd
             saving = true
-            defer { saving = false }
+            defer { if !isDisappeared { saving = false } }
             let (updated, didFill) = await store.fillCurrentReport(
                 report,
                 dirtyTitle: hasDirtyEdits ? editTitle : nil,
                 dirtyBody: hasDirtyEdits ? editBody : nil,
                 baseRevision: baseRevision
             )
+            guard !isDisappeared else { return }
             if didFill, let updated {
                 loadReport(updated)
             } else if let preSaved = updated {
                 baseRevision = preSaved.revision
-                if editVersion == sentVersion && store.reportConflictMessage == nil {
+                if editVersion == sentVersion && store.reportConflict(for: report.id) == nil {
                     dirty = false
                     recoveredDraft = false
+                    lastDraftSavedAt = nil
                     store.clearReportDraft(reportId: report.id)
                 } else if dirty {
-                    store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
+                    persistLocalDraft(immediate: false)
                 }
             }
         }
@@ -839,19 +985,21 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             let sentVersion = editVersion
             let hasDirtyEdits = dirty || editTitle != report.title || editBody != report.bodyMd
             saving = true
-            defer { saving = false }
+            defer { if !isDisappeared { saving = false } }
             if let updated = await store.generateCurrentReportAI(
                 report,
                 dirtyTitle: hasDirtyEdits ? editTitle : nil,
                 dirtyBody: hasDirtyEdits ? editBody : nil,
                 baseRevision: baseRevision
             ) {
+                guard !isDisappeared else { return }
                 baseRevision = updated.revision
                 // Reset dirty/recoveredDraft after pre-save so the async AI worker's WS revision push
                 // loads cleanly instead of triggering a false 409 conflict banner!
-                if editVersion == sentVersion && store.reportConflictMessage == nil {
+                if editVersion == sentVersion && store.reportConflict(for: report.id) == nil {
                     dirty = false
                     recoveredDraft = false
+                    lastDraftSavedAt = nil
                     store.clearReportDraft(reportId: report.id)
                 }
             }
@@ -865,11 +1013,12 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             autoSaveTask?.cancel()
             dirty = false
             recoveredDraft = false
+            lastDraftSavedAt = nil
             store.clearReportDraft(reportId: report.id)
             return
         }
         dirty = true
-        store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
+        persistLocalDraft(immediate: false)
         scheduleAutoSave()
     }
 
@@ -877,7 +1026,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         autoSaveTask?.cancel()
         autoSaveTask = Task {
             try? await Task.sleep(nanoseconds: delayNs)
-            guard !Task.isCancelled, dirty, !saving, store.reportConflictMessage == nil,
+            guard !Task.isCancelled, !isDisappeared, dirty, !saving, store.reportConflict(for: report.id) == nil,
                   !editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             await save(silent: true)
         }
@@ -905,6 +1054,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         }
         autoSaveTask?.cancel()
         let sentVersion = editVersion
+        let savedAtBefore = lastDraftSavedAt
         saving = true
         let saved = await store.saveReport(
             report,
@@ -914,6 +1064,42 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             silentToast: silent,
             clearDraft: false
         )
+
+        if isDisappeared {
+            if let saved {
+                if editVersion == sentVersion && !pendingSaveAfterInFlight {
+                    if savedAtBefore == nil || store.latestReportDraft(reportId: report.id)?.savedAt == savedAtBefore {
+                        store.clearReportDraft(reportId: report.id)
+                    }
+                } else if (lastDraftSavedAt == nil || store.latestReportDraft(reportId: report.id)?.savedAt == lastDraftSavedAt),
+                          store.reportConflict(for: report.id) == nil {
+                    let latestTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !latestTitle.isEmpty {
+                        let now = Date()
+                        store.saveReportDraft(
+                            reportId: report.id,
+                            title: latestTitle,
+                            bodyMd: editBody,
+                            baseRevision: saved.revision,
+                            immediate: true,
+                            savedAt: now
+                        )
+                        store.flushDetachedReportEdit(
+                            reportId: report.id,
+                            periodType: report.type.rawValue,
+                            periodKey: report.periodStart,
+                            content: editBody,
+                            baseUpdatedAt: saved.updatedAt,
+                            title: latestTitle,
+                            baseRevision: saved.revision,
+                            draftSavedAt: now
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         saving = false
 
         if let saved {
@@ -922,14 +1108,17 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 // Do NOT call `loadReport` on self-save — avoids `isHydrating` swallowing fast subsequent keystrokes.
                 dirty = false
                 recoveredDraft = false
-                store.clearReportDraft(reportId: report.id)
+                lastDraftSavedAt = nil
+                if savedAtBefore == nil || store.latestReportDraft(reportId: report.id)?.savedAt == savedAtBefore {
+                    store.clearReportDraft(reportId: report.id)
+                }
             } else {
                 let runImmediately = pendingSaveAfterInFlight
                 let nextSilent = pendingSaveSilent
                 pendingSaveAfterInFlight = false
                 pendingSaveSilent = true
-                store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: false)
-                if runImmediately && store.reportConflictMessage == nil {
+                persistLocalDraft(immediate: false)
+                if runImmediately && store.reportConflict(for: report.id) == nil {
                     await save(silent: nextSilent)
                 } else {
                     scheduleAutoSave(delayNs: 1_000_000_000)

@@ -12,17 +12,27 @@ struct SettingsView: View {
     @State private var allDayNotifyTimeInput: String = "09:00"
     @State private var convertArchiveInput: Bool = false
     @State private var showOfflineQueueList: Bool = false
+    @State private var profileFormDirty: Bool = false
+    @State private var notificationFormDirty: Bool = false
 
-    private func syncFromUser(_ user: UserProfile?) {
+    private var formDirty: Bool {
+        profileFormDirty || notificationFormDirty
+    }
+
+    private func syncFromUser(_ user: UserProfile?, force: Bool = false) {
         guard let user else { return }
-        displayNameInput = user.displayName
-        weekStartsOnInput = user.weekStartsOn
-        notifyTaskRemind = user.notifications?.taskRemind ?? true
-        notifyTaskDue = user.notifications?.taskDue ?? true
-        quietStartInput = user.notifications?.quietHoursStart ?? ""
-        quietEndInput = user.notifications?.quietHoursEnd ?? ""
-        allDayNotifyTimeInput = user.notifications?.allDayNotifyTime ?? "09:00"
-        convertArchiveInput = user.convertArchiveOnComplete ?? false
+        if force || !profileFormDirty {
+            displayNameInput = user.displayName
+            weekStartsOnInput = user.weekStartsOn
+        }
+        if force || !notificationFormDirty {
+            notifyTaskRemind = user.notifications?.taskRemind ?? true
+            notifyTaskDue = user.notifications?.taskDue ?? true
+            quietStartInput = user.notifications?.quietHoursStart ?? ""
+            quietEndInput = user.notifications?.quietHoursEnd ?? ""
+            allDayNotifyTimeInput = user.notifications?.allDayNotifyTime ?? "09:00"
+            convertArchiveInput = user.convertArchiveOnComplete ?? false
+        }
     }
 
     var body: some View {
@@ -52,15 +62,26 @@ struct SettingsView: View {
         .background(Theme.canvas)
         .tint(Theme.accent)
         .onAppear {
-            syncFromUser(store.session?.user)
+            profileFormDirty = false
+            notificationFormDirty = false
+            syncFromUser(store.session?.user, force: true)
             store.refreshCalendarAuthState()
             Task {
                 await store.refreshUserProfile()
                 await store.refreshAvailableCalendars()
             }
         }
-        .onChange(of: store.session?.user) { _, next in
-            syncFromUser(next)
+        .onChange(of: store.session?.user) { oldUser, next in
+            if oldUser?.id != next?.id {
+                profileFormDirty = false
+                notificationFormDirty = false
+                syncFromUser(next, force: true)
+            } else if !formDirty {
+                syncFromUser(next)
+            } else {
+                // Only sync whichever form section is still clean so unsaved edits are never wiped.
+                syncFromUser(next, force: false)
+            }
         }
     }
 
@@ -104,13 +125,31 @@ struct SettingsView: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(Theme.muted)
                         .frame(width: 42, alignment: .leading)
-                    VitalTextField(placeholder: "显示名称", text: $displayNameInput, fontSize: 12.5)
+                    VitalTextField(
+                        placeholder: "显示名称",
+                        text: Binding(
+                            get: { displayNameInput },
+                            set: { next in
+                                guard next != displayNameInput else { return }
+                                displayNameInput = next
+                                profileFormDirty = true
+                            }
+                        ),
+                        fontSize: 12.5
+                    )
                     VitalSegmentedControl(
                         options: [
                             VitalSegmentedOption(value: 1, label: "周一"),
                             VitalSegmentedOption(value: 0, label: "周日"),
                         ],
-                        selection: $weekStartsOnInput,
+                        selection: Binding(
+                            get: { weekStartsOnInput },
+                            set: { next in
+                                guard next != weekStartsOnInput else { return }
+                                weekStartsOnInput = next
+                                profileFormDirty = true
+                            }
+                        ),
                         compact: true
                     )
                     .frame(width: 108)
@@ -126,9 +165,23 @@ struct SettingsView: View {
                                 displayName: cleanName.isEmpty ? nil : cleanName,
                                 weekStartsOn: weekStartsOnInput
                             )
+                            if store.toast?.isError != true {
+                                profileFormDirty = false
+                                syncFromUser(store.session?.user, force: false)
+                            }
                         }
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                }
+
+                HStack {
+                    Text("账号时区")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.muted)
+                    Spacer()
+                    Text("当前时区：\(store.userTimeZone.identifier)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.ink)
                 }
 
                 Divider().overlay(Theme.hairline)
@@ -281,28 +334,94 @@ struct SettingsView: View {
             if store.isAuthenticated {
                 Divider().overlay(Theme.hairline)
 
-                VitalSwitchRow(title: "任务提前 / 自定义时刻提醒", isOn: $notifyTaskRemind)
-                VitalSwitchRow(title: "任务到期时刻提醒", isOn: $notifyTaskDue)
-                VitalSwitchRow(title: "完成转办任务时自动归档对应收集", isOn: $convertArchiveInput)
+                VitalSwitchRow(
+                    title: "任务提前 / 自定义时刻提醒",
+                    isOn: Binding(
+                        get: { notifyTaskRemind },
+                        set: { next in
+                            guard next != notifyTaskRemind else { return }
+                            notifyTaskRemind = next
+                            notificationFormDirty = true
+                        }
+                    )
+                )
+                VitalSwitchRow(
+                    title: "任务到期时刻提醒",
+                    isOn: Binding(
+                        get: { notifyTaskDue },
+                        set: { next in
+                            guard next != notifyTaskDue else { return }
+                            notifyTaskDue = next
+                            notificationFormDirty = true
+                        }
+                    )
+                )
+                VitalSwitchRow(
+                    title: "完成转办任务时自动归档对应收集",
+                    isOn: Binding(
+                        get: { convertArchiveInput },
+                        set: { next in
+                            guard next != convertArchiveInput else { return }
+                            convertArchiveInput = next
+                            notificationFormDirty = true
+                        }
+                    )
+                )
 
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("免打扰开始 (HH:mm)")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.muted)
-                        VitalTextField(placeholder: "22:30", text: $quietStartInput, fontSize: 12, monospaced: true)
+                        VitalTextField(
+                            placeholder: "22:30",
+                            text: Binding(
+                                get: { quietStartInput },
+                                set: { next in
+                                    guard next != quietStartInput else { return }
+                                    quietStartInput = next
+                                    notificationFormDirty = true
+                                }
+                            ),
+                            fontSize: 12,
+                            monospaced: true
+                        )
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text("免打扰结束 (HH:mm)")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.muted)
-                        VitalTextField(placeholder: "07:30", text: $quietEndInput, fontSize: 12, monospaced: true)
+                        VitalTextField(
+                            placeholder: "07:30",
+                            text: Binding(
+                                get: { quietEndInput },
+                                set: { next in
+                                    guard next != quietEndInput else { return }
+                                    quietEndInput = next
+                                    notificationFormDirty = true
+                                }
+                            ),
+                            fontSize: 12,
+                            monospaced: true
+                        )
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text("全天提醒时间")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.muted)
-                        VitalTextField(placeholder: "09:00", text: $allDayNotifyTimeInput, fontSize: 12, monospaced: true)
+                        VitalTextField(
+                            placeholder: "09:00",
+                            text: Binding(
+                                get: { allDayNotifyTimeInput },
+                                set: { next in
+                                    guard next != allDayNotifyTimeInput else { return }
+                                    allDayNotifyTimeInput = next
+                                    notificationFormDirty = true
+                                }
+                            ),
+                            fontSize: 12,
+                            monospaced: true
+                        )
                     }
                     .frame(width: 92)
                 }
@@ -408,6 +527,10 @@ struct SettingsView: View {
                 convertArchiveOnComplete: convertArchiveInput,
                 notifications: notifDict
             )
+            if store.toast?.isError != true {
+                notificationFormDirty = false
+                syncFromUser(store.session?.user, force: false)
+            }
         }
     }
 

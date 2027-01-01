@@ -253,10 +253,37 @@ struct DraggedFiles {
         if let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver],
            !promises.isEmpty {
             self.promises = promises
-            urls = promises.flatMap(\.fileTypes).enumerated().map { index, type in
-                let ext = UTType(type)?.preferredFilenameExtension ?? "data"
-                return standIns.appendingPathComponent("File \(index + 1).\(ext)")
+            // `fileTypes` lists available UTI formats for a single promised file,
+            // NOT the file count. Emit one stand-in URL per promised file
+            // (`max(1, promise.fileNames.count)`).
+            var standInURLs: [URL] = []
+            var fileIndex = 1
+            for promise in promises {
+                let fallbackExt = promise.fileTypes.lazy
+                    .compactMap { UTType($0)?.preferredFilenameExtension }
+                    .first ?? "data"
+                if !promise.fileNames.isEmpty {
+                    for rawName in promise.fileNames {
+                        let sanitized = URL(fileURLWithPath: rawName).lastPathComponent
+                            .replacingOccurrences(of: "/", with: "-")
+                            .replacingOccurrences(of: ":", with: "-")
+                        let fileName: String
+                        if sanitized.isEmpty || sanitized == "." || sanitized == ".." {
+                            fileName = "File \(fileIndex).\(fallbackExt)"
+                        } else if (sanitized as NSString).pathExtension.isEmpty {
+                            fileName = "\(sanitized).\(fallbackExt)"
+                        } else {
+                            fileName = sanitized
+                        }
+                        standInURLs.append(standIns.appendingPathComponent(fileName))
+                        fileIndex += 1
+                    }
+                } else {
+                    standInURLs.append(standIns.appendingPathComponent("File \(fileIndex).\(fallbackExt)"))
+                    fileIndex += 1
+                }
             }
+            urls = standInURLs
             return
         }
         // Rich text with an image in it (a selection out of a document or a page) is text.
@@ -373,8 +400,10 @@ struct DraggedFiles {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch { return }
         // Receiving can take a while (Photos exports the original): off the main queue.
+        // `fileTypes` lists candidate UTIs for one promised file, NOT file count;
+        // AppKit invokes the callback once per promised file (`max(1, fileNames.count)`).
         let queue = OperationQueue()
-        let expected = promises.reduce(0) { $0 + max(1, $1.fileTypes.count) }
+        let expected = promises.reduce(0) { $0 + max(1, $1.fileNames.count) }
         var received: [URL] = []
         var answered = 0
         for promise in promises {

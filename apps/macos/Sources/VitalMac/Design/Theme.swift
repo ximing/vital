@@ -287,5 +287,6 @@ private struct VitalHoverButtonBody: View {
                     isHovering = false
                 }
             }
+            .opacity(isEnabled ? 1.0 : 0.42)
     }
 }

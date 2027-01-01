@@ -484,33 +484,45 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             let generation = context.coordinator.focusRequestGeneration
             let expectedDocId = documentId
             if let expectedFocus = desiredFocus {
-                let needsResponderChange: Bool = expectedFocus
-                    ? (textView.window?.firstResponder !== textView)
-                    : (textView.window?.firstResponder === textView)
-                if !needsResponderChange {
-                    if textView.window != nil {
-                        textView.requestedFocus = expectedFocus
-                        textView.reconcileRequestedFocus()
-                    }
-                } else {
-                    // Defer responder changes off the SwiftUI update pass so focusing this
-                    // editor cannot synchronously trigger another editor's resignFirstResponder
-                    // -> unmarkText() -> @Binding writeback inside updateNSView.
-                    let coordinator = context.coordinator
-                    DispatchQueue.main.async { [weak textView] in
-                        guard let textView,
-                              textView.window != nil,
-                              !coordinator.isDismantling,
-                              coordinator.focusRequestGeneration == generation,
-                              coordinator.documentId == expectedDocId,
-                              coordinator.isFocused?.wrappedValue == expectedFocus else {
-                            return
-                        }
-                        if textView.requestedFocus == expectedFocus {
+                if textView.window == nil {
+                    // Not yet attached to a window: record the pending request directly
+                    // so `NativeTextView.viewDidMoveToWindow()` honors (or cancels) it
+                    // whenever the view attaches (even across sheet/popover animation frames).
+                    if expectedFocus {
+                        if textView.requestedFocus == true {
                             textView.requestedFocus = nil
                         }
+                        textView.requestedFocus = true
+                    } else {
+                        textView.requestedFocus = nil
+                    }
+                } else {
+                    let needsResponderChange: Bool = expectedFocus
+                        ? (textView.window?.firstResponder !== textView)
+                        : (textView.window?.firstResponder === textView)
+                    if !needsResponderChange {
                         textView.requestedFocus = expectedFocus
                         textView.reconcileRequestedFocus()
+                    } else {
+                        // Defer responder changes off the SwiftUI update pass so focusing this
+                        // editor cannot synchronously trigger another editor's resignFirstResponder
+                        // -> unmarkText() -> @Binding writeback inside updateNSView.
+                        let coordinator = context.coordinator
+                        DispatchQueue.main.async { [weak textView] in
+                            guard let textView,
+                                  textView.window != nil,
+                                  !coordinator.isDismantling,
+                                  coordinator.focusRequestGeneration == generation,
+                                  coordinator.documentId == expectedDocId,
+                                  coordinator.isFocused?.wrappedValue == expectedFocus else {
+                                return
+                            }
+                            if textView.requestedFocus == expectedFocus {
+                                textView.requestedFocus = nil
+                            }
+                            textView.requestedFocus = expectedFocus
+                            textView.reconcileRequestedFocus()
+                        }
                     }
                 }
             } else {
@@ -778,6 +790,22 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // outgoing document's. Read before the rebuild moves `lastSyncedText`.
         let carriesOutgoingText = isNodeSwitch && text == context.coordinator.lastSyncedText
         if isNodeSwitch {
+            // Clear any active IME composition BEFORE swapping documents so an
+            // in-flight IMK session cannot commit into the incoming document.
+            // Guard against synchronous `@Binding` writeback or outgoing-doc
+            // restyling triggered by `unmarkText()` -> `didChangeText()`.
+            if textView.hasMarkedText() {
+                let prevDismantling = context.coordinator.isDismantling
+                let prevRebuilding = context.coordinator.isRebuildingDocument
+                context.coordinator.isDismantling = true
+                context.coordinator.isRebuildingDocument = true
+                defer {
+                    context.coordinator.isDismantling = prevDismantling
+                    context.coordinator.isRebuildingDocument = prevRebuilding
+                }
+                textView.unmarkText()
+                textView.inputContext?.discardMarkedText()
+            }
             // Save the outgoing document's scroll position — unless it just left
             // the retained set, in which case let it reset to top next time.
             if let outgoingId = context.coordinator.documentId {
@@ -920,6 +948,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             let coordinator = parked.coordinator
             coordinator.rebind(text: $text, isWikiLinkActive: $isWikiLinkActive)
             coordinator.lastRequestedFocus = nil
+            coordinator.lastBroadcastSelectionState = nil
             // Set at creation only; everything else refreshes on every update pass.
             coordinator.onLinkClick = onLinkClick
             coordinator.onSpellCheckingPolicyChanged = onSpellCheckingPolicyChanged

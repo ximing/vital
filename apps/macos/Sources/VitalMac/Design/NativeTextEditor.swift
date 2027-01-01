@@ -176,6 +176,14 @@ final class VitalNSTextView: NSTextView {
         }
     }
 
+    override func unmarkText() {
+        let hadMarkedBefore = hasMarkedText()
+        super.unmarkText()
+        guard hadMarkedBefore, !hasMarkedText() else { return }
+        didChangeText()
+        needsDisplay = true
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self,
               (event.keyCode == 36 || event.keyCode == 76),

@@ -86,6 +86,7 @@ struct HabitsView: View {
                 .buttonStyle(.plain)
                 .vitalHover(cornerRadius: 6)
                 .disabled(!habit.active || done)
+                .help(!habit.active ? "习惯已暂停" : (done ? "今日已达标（右键或菜单可撤销打卡）" : "今日打卡 +1"))
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {

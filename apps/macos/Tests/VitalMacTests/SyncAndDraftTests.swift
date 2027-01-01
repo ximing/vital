@@ -1961,6 +1961,243 @@ final class SyncAndDraftTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(todayHits, 1, "refreshIfStaleOnWindowReopen right after deep link must be suppressed to avoid race")
     }
+
+    func testV11InboxBodyGateConvertCleanupSyncProtectionAndTransientHydration() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-v11-inbox-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let nowISO = "2027-01-01T09:00:00Z"
+        var inboxDetailShouldFail = true
+        var flakyTaskAttempts = 0
+        MockVitalStoreAPIProtocol.setHandler { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if method == "GET", path == "/api/v1/inbox/inb-gate" {
+                if inboxDetailShouldFail {
+                    return (503, Data("{\"error\":\"unavailable\"}".utf8))
+                }
+                let json = """
+                {
+                  "id": "inb-gate", "title": "门禁测试", "source": "manual", "status": "unread",
+                  "capturedAt": "\(nowISO)", "extractedText": "服务端正文", "tagIds": [],
+                  "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            if method == "GET", path == "/api/v1/inbox/inb-gate/markdown" {
+                if inboxDetailShouldFail {
+                    return (503, Data("{\"error\":\"unavailable\"}".utf8))
+                }
+                return (200, Data("{\"markdown\":\"服务端正文\"}".utf8))
+            }
+            if method == "POST", path == "/api/v1/inbox/inb-gate/convert" {
+                let json = """
+                {
+                  "inbox": {
+                    "id": "inb-gate", "title": "门禁测试", "source": "manual", "status": "converted",
+                    "capturedAt": "\(nowISO)", "convertedTaskId": "t-conv", "tagIds": [],
+                    "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                  },
+                  "task": {
+                    "id": "t-conv", "listId": "l1", "title": "门禁测试", "notes": "",
+                    "status": "todo", "priority": 1, "pinned": false, "deferCount": 0,
+                    "delegable": false, "agentScheduled": false, "isMilestone": false,
+                    "reminderMode": "none", "isAllDay": false, "timezone": "Asia/Shanghai",
+                    "sortOrder": 0, "tagIds": [], "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                  }
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            if method == "GET", path == "/api/v1/tasks/t-flaky" {
+                flakyTaskAttempts += 1
+                if flakyTaskAttempts == 1 {
+                    return (503, Data("{\"error\":\"transient\"}".utf8))
+                }
+                let json = """
+                {
+                  "id": "t-flaky", "listId": "l1", "title": "重试恢复任务", "notes": "",
+                  "status": "todo", "priority": 1, "pinned": false, "deferCount": 0,
+                  "delegable": false, "agentScheduled": false, "isMilestone": false,
+                  "reminderMode": "none", "isAllDay": false, "timezone": "Asia/Shanghai",
+                  "sortOrder": 0, "tagIds": [], "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            if method == "GET", path == "/api/v1/tasks/counts" {
+                return (200, Data("{\"counts\":{}}".utf8))
+            }
+            return (200, Data("{}".utf8))
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let item = InboxItem(
+            id: "inb-gate", title: "门禁测试", outcomeId: nil, originalUrl: nil, canonicalUrl: nil,
+            extractedText: nil, excerpt: nil, byline: nil, siteName: nil, status: "unread",
+            source: "manual", capturedAt: nowISO, readAt: nil, convertedTaskId: nil,
+            tagIds: [], assets: nil, deletedAt: nil, createdAt: nowISO, updatedAt: nowISO
+        )
+        store.inboxItems = [item]
+
+        // 1. P1-3: Failed selectInboxItem must NOT mark loadedInboxBodyId
+        await store.selectInboxItem("inb-gate")
+        XCTAssertNil(store.loadedInboxBodyId, "Failed body load must leave loadedInboxBodyId nil")
+
+        // Succeeding sets loadedInboxBodyId; trimMemoryForClosedMainWindow resets it
+        inboxDetailShouldFail = false
+        await store.selectInboxItem("inb-gate")
+        XCTAssertEqual(store.loadedInboxBodyId, "inb-gate")
+        XCTAssertEqual(store.selectedInboxMarkdown, "服务端正文")
+
+        store.trimMemoryForClosedMainWindow()
+        XCTAssertNil(store.loadedInboxBodyId, "trimMemoryForClosedMainWindow must reset loadedInboxBodyId")
+
+        // 2. P1-10: convertInboxToTask clears preserved InboxDraft
+        store.saveLocalInboxDraft(InboxDraft(
+            itemId: "inb-gate", title: "改过标题", body: "改过正文",
+            baseTitle: "门禁测试", baseBody: "服务端正文", updatedAt: Date()
+        ))
+        XCTAssertNotNil(store.loadInboxDraft(itemId: "inb-gate"))
+        let converted = await store.convertInboxToTask(item)
+        XCTAssertTrue(converted)
+        XCTAssertNil(store.loadInboxDraft(itemId: "inb-gate"), "convertInboxToTask must clear stale InboxDraft")
+
+        // 3. P2-13: Transient 503 must NOT poison entityTitleMissing; subsequent retry succeeds + cachedEntityTitle works
+        store.hydrateEntityTitles(for: [(kind: "task", id: "t-flaky")])
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(store.resolvedEntityTitles["task:t-flaky"])
+        XCTAssertEqual(flakyTaskAttempts, 1)
+
+        store.hydrateEntityTitles(for: [(kind: "task", id: "t-flaky")])
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(flakyTaskAttempts, 2, "Transient 503 must stay retryable")
+        XCTAssertEqual(store.cachedEntityTitle(kind: "task", id: "t-flaky"), "重试恢复任务")
+    }
+
+    func testV11ChainedDetachedReportFlushConflictIsolationAndColdDeepLink() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-v11-report-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let nowISO = "2027-01-01T09:00:00Z"
+        var serverRev = 1
+        var patchRevisions: [Int] = []
+        var patchBodies: [String] = []
+        let force409ForRepConflict = true
+        var loadTasksRequests = 0
+        MockVitalStoreAPIProtocol.setHandler { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if method == "PATCH", path == "/api/v1/reports/rep-chain" {
+                let body = readRequestJSONBody(req)
+                let base = (body["revision"] as? Int) ?? -1
+                let md = (body["bodyMd"] as? String) ?? ""
+                patchRevisions.append(base)
+                patchBodies.append(md)
+                if base == 1 {
+                    // Simulate in-flight RTT on Flush #1 so Flush #2 arrives mid-flight and must chain (never cancel/self-409).
+                    Thread.sleep(forTimeInterval: 0.08)
+                }
+                if base != serverRev {
+                    return (409, Data("{\"error\":\"revision conflict\"}".utf8))
+                }
+                serverRev += 1
+                let json = """
+                {
+                  "id": "rep-chain", "type": "weekly", "periodStart": "2026-12-28", "periodEnd": "2027-01-04",
+                  "title": "周报", "revision": \(serverRev), "bodyMd": "\(md)",
+                  "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            if method == "PATCH", path == "/api/v1/reports/rep-409" {
+                if force409ForRepConflict {
+                    return (409, Data("{\"error\":\"revision conflict\"}".utf8))
+                }
+                return (200, Data("{}".utf8))
+            }
+            if method == "GET", path == "/api/v1/tasks" {
+                loadTasksRequests += 1
+                return (200, Data("{\"items\":[],\"nextCursor\":null}".utf8))
+            }
+            if method == "GET", path == "/api/v1/tasks/t-cold" {
+                let json = """
+                {
+                  "id": "t-cold", "listId": "l1", "title": "冷启动深链任务", "notes": "",
+                  "status": "todo", "priority": 1, "pinned": false, "deferCount": 0,
+                  "delegable": false, "agentScheduled": false, "isMilestone": false,
+                  "reminderMode": "none", "isAllDay": false, "timezone": "Asia/Shanghai",
+                  "sortOrder": 0, "tagIds": [], "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            return (200, Data("{}".utf8))
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let repOther = VitalReport(
+            id: "rep-other", type: .monthly, periodStart: "2027-01-01", periodEnd: "2027-02-01",
+            title: "月报", revision: 1, snapshotAt: nil, createdAt: nowISO, updatedAt: nowISO, bodyMd: "月报", embeds: nil
+        )
+        store.selectedReport = repOther
+
+        // 1. P1-8: Chained detached flushes serialize rev 1 -> 2 -> 3 with 0 self-409s when Flush #2 arrives mid-flight
+        let t1 = Date()
+        let t2 = t1.addingTimeInterval(0.1)
+        store.flushDetachedReportEdit(
+            reportId: "rep-chain", periodType: "weekly", periodKey: "2026-12-28",
+            content: "第一版", title: "周报", baseRevision: 1, draftSavedAt: t1
+        )
+        // Yield briefly so Flush #1 starts its HTTP PATCH before Flush #2 arrives
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        store.flushDetachedReportEdit(
+            reportId: "rep-chain", periodType: "weekly", periodKey: "2026-12-28",
+            content: "第二版", title: "周报", baseRevision: 1, draftSavedAt: t2
+        )
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        XCTAssertEqual(serverRev, 3, "Chained detached flushes must complete sequentially without self-409")
+        XCTAssertEqual(patchRevisions, [1, 2])
+        XCTAssertEqual(patchBodies, ["第一版", "第二版"])
+        XCTAssertNil(store.reportDrafts["rep-chain"])
+        XCTAssertEqual(store.reportLastFlushedSavedAt["rep-chain"], t2)
+
+        // 2. P1-8: Detached 409 on non-selected rep-409 isolates per-ID conflict & immediately unblocks hidden window close
+        store.windowVisible = false
+        var hiddenClearedCount = 0
+        store.onDraftsClearedWhileWindowHidden = { hiddenClearedCount += 1 }
+        store.flushDetachedReportEdit(
+            reportId: "rep-409", periodType: "daily", periodKey: "2027-01-01",
+            content: "冲突内容", title: "日报", baseRevision: 1, draftSavedAt: Date()
+        )
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        XCTAssertNotNil(store.reportConflict(for: "rep-409"), "Detached 409 must be recorded per report ID")
+        XCTAssertNil(store.reportConflictMessage, "Conflict on rep-409 must not leak onto selected rep-other")
+        XCTAssertFalse(store.hasFlushableUnsavedWork, "Only conflicted draft left => hasFlushableUnsavedWork must be false so ⌘W never stalls 5s")
+        XCTAssertGreaterThanOrEqual(hiddenClearedCount, 1)
+        _ = force409ForRepConflict
+
+        // 3. P1-9: Cold-launch deep link sets selectedTaskId synchronously so bootstrapAll() preserves it
+        store.openFromNotificationURL("vital://todos?task=t-cold")
+        XCTAssertEqual(store.activeSection, .todos)
+        XCTAssertEqual(store.selectedTaskId, "t-cold")
+        let reqsBeforeBootstrap = loadTasksRequests
+        await store.bootstrapAll()
+        XCTAssertEqual(store.selectedTaskId, "t-cold", "bootstrapAll must preserve cold-launch deep-linked selectedTaskId")
+        _ = reqsBeforeBootstrap
+    }
 }
 
 private func readRequestJSONBody(_ request: URLRequest) -> [String: Any] {

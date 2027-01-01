@@ -391,7 +391,7 @@ struct DesktopWidgetBodyView: View {
                                     .foregroundStyle(Theme.warning)
                                     .frame(width: 14)
                                 if let dt = VitalDate.parseISO(next.occurrenceAt) {
-                                    Text(VitalDate.shortTime(dt))
+                                    Text(VitalDate.shortTime(dt, timeZone: store.userTimeZone))
                                         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                                         .foregroundStyle(Theme.warning)
                                 }
@@ -440,10 +440,26 @@ struct DesktopWidgetBodyView: View {
                                                     .foregroundStyle(Theme.ink)
                                                     .lineLimit(1)
                                                 Spacer(minLength: 4)
+                                                if task.calendarKey != nil {
+                                                    HStack(spacing: 2.5) {
+                                                        Image(systemName: "calendar")
+                                                            .font(.system(size: 8.5, weight: .medium))
+                                                        Text("日历")
+                                                            .font(.system(size: 9.5, weight: .medium))
+                                                    }
+                                                    .foregroundStyle(Theme.warning)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(Theme.warningSoft, in: Capsule())
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                                    .help("系统日历镜像（只读）")
+                                                }
                                                 if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone), due.overdue {
                                                     Text(due.text)
                                                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                                         .foregroundStyle(Theme.danger)
+                                                        .lineLimit(1)
+                                                        .fixedSize(horizontal: true, vertical: false)
                                                 }
                                             }
                                             .frame(maxWidth: .infinity, alignment: .leading)

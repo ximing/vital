@@ -18,7 +18,13 @@ import SwiftUI
 /// in extensions (Autocorrect, CodeBlocks, Find, InlineSelection,
 /// Notifications, Restyling, TextDelegate, WritingTools).
 public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
-    var documentId: String?
+    var documentId: String? {
+        didSet {
+            if oldValue != documentId {
+                lastBroadcastSelectionState = nil
+            }
+        }
+    }
     /// Remembered scroll offset (`bounds.origin.y`) per `documentId` — saved on
     /// switch-away, restored on switch-back. Dies with the coordinator, so an
     /// embedder that unmounts the editor supplies the two closures below instead.
@@ -122,6 +128,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var configuration: MarkdownEditorConfiguration = .default {
         didSet {
             if oldValue.services.bus != configuration.services.bus {
+                lastBroadcastSelectionState = nil
                 subscribeToBusNotifications(replacing: oldValue.services.bus)
             }
             if oldValue.services.syntaxHighlighter.appearanceDidChangeNotification
@@ -195,7 +202,17 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// synchronously; the rebuild already produces the full styling + selection state,
     /// so that re-entrant pass is pure waste (measured 71ms on a 346k note). Mirrors
     /// the `didEnsureLayoutForCurrentDocument` suppression pattern.
-    var isRebuildingDocument = false
+    var isRebuildingDocument = false {
+        didSet {
+            if isRebuildingDocument {
+                lastBroadcastSelectionState = nil
+            }
+        }
+    }
+    /// Last selection formatting state broadcast over the bus. Cleared on
+    /// document switch, document rebuild, and bus changes so identical caret
+    /// moves don't spam notifications while formatting changes always emit.
+    var lastBroadcastSelectionState: SelectionFormattingState? = nil
     var lastSyncedText: String
     var isProgrammaticEdit: Bool = false
     var isWritingToolsActive: Bool = false

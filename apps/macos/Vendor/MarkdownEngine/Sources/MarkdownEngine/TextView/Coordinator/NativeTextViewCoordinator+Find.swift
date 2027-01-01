@@ -126,8 +126,9 @@ extension NativeTextViewCoordinator {
         let matches = findMatches(of: query, in: tv.string as NSString)
         guard !matches.isEmpty else { postFindResults(count: 0, currentIndex: 0); return }
 
-        // Group as one undo; edit back-to-front so earlier ranges stay valid.
-        let orderedRanges = matches.reversed().map { NSValue(range: $0) }
+        // AppKit's `shouldChangeText(inRanges:replacementStrings:)` requires ascending ranges for
+        // undo snapshot building; apply storage edits back-to-front so earlier ranges stay valid.
+        let orderedRanges = matches.map { NSValue(range: $0) }
         let replacements = Array(repeating: replacement, count: matches.count)
 
         tv.breakUndoCoalescing()

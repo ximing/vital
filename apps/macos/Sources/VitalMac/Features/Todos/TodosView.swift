@@ -618,13 +618,15 @@ struct TodosView: View {
                         Text("草稿")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.warning)
+                            .lineLimit(1)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Theme.warningSoft, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     if task.calendarKey != nil {
                         HStack(spacing: 3) {
                             Image(systemName: "calendar")
@@ -643,16 +645,22 @@ struct TodosView: View {
                         Text(due.text)
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(due.overdue && task.status != .done && task.status != .canceled ? Theme.danger : Theme.muted)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     if let mins = task.estimateMinutes, mins > 0 {
                         Text("\(mins)m")
                             .font(.system(size: 10.5).monospacedDigit())
                             .foregroundStyle(Theme.tertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     if Theme.isElevatedPriority(task.priority) {
                         Text(Theme.priorityLabel(task.priority))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Theme.priorityColor(task.priority))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
@@ -801,6 +809,37 @@ struct TaskDetailEditor: View {
     private var parentTaskTitle: String? {
         guard let pid = task.parentId else { return nil }
         return store.cachedTask(id: pid)?.title
+    }
+
+    private var titleBinding: Binding<String> {
+        Binding(
+            get: { title },
+            set: { next in
+                let cleaned: String
+                if next.contains("\n") {
+                    cleaned = next
+                        .trimmingCharacters(in: .newlines)
+                        .replacingOccurrences(of: "\r\n", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                } else {
+                    cleaned = next
+                }
+                guard cleaned != title else { return }
+                title = cleaned
+                onFieldEdited()
+            }
+        )
+    }
+
+    private var notesBinding: Binding<String> {
+        Binding(
+            get: { notes },
+            set: { next in
+                guard next != notes else { return }
+                notes = next
+                onFieldEdited()
+            }
+        )
     }
 
     private var listMenuOptions: [VitalMenuOption<String>] {
@@ -1147,6 +1186,7 @@ struct TaskDetailEditor: View {
                         .foregroundStyle(Theme.danger)
                     Spacer()
                     Button("拉取最新") {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         Task {
                             autoSaveTask?.cancel()
@@ -1223,22 +1263,11 @@ struct TaskDetailEditor: View {
                             .foregroundStyle(Theme.tertiary)
                         }
                     } else {
-                        TextField("任务标题", text: $title, axis: .vertical)
+                        TextField("任务标题", text: titleBinding, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(task.status == .done ? Theme.muted : Theme.ink)
                             .lineLimit(1...4)
-                            .onChange(of: title) { _, next in
-                                if next.contains("\n") {
-                                    let cleaned = next
-                                        .trimmingCharacters(in: .newlines)
-                                        .replacingOccurrences(of: "\r\n", with: " ")
-                                        .replacingOccurrences(of: "\n", with: " ")
-                                    title = cleaned
-                                    return
-                                }
-                                onFieldEdited()
-                            }
                     }
 
                     // Compact active metadata badges (only when set) + selected tags + "+ 标签" popover trigger
@@ -1295,6 +1324,7 @@ struct TaskDetailEditor: View {
                                 bg: Theme.selected
                             )
                             Button {
+                                VitalMarkdownEditorRegistry.commitActiveIME()
                                 NSApp.keyWindow?.makeFirstResponder(nil)
                                 store.closeTaskInspector()
                                 store.activeSection = .habits
@@ -1415,7 +1445,7 @@ struct TaskDetailEditor: View {
                         }
 
                         VitalMarkdownEditor(
-                            text: $notes,
+                            text: notesBinding,
                             documentId: "task:\(task.id)",
                             defaultLiveMarkdown: store.liveMarkdownEditorEnabled,
                             isOnline: store.online,
@@ -1452,17 +1482,16 @@ struct TaskDetailEditor: View {
                             },
                             onUploadError: { store.showToast($0, isError: true) }
                         )
-                        .onChange(of: notes) { _, _ in onFieldEdited() }
 
                         let linkedEntities = VitalWikiLinkResolver.extractEntities(from: notes)
                         let linkedEntityKeys = linkedEntities.map(\.key)
                         if !linkedEntities.isEmpty {
-                            let embeds = store.localReportEmbeds()
                             VitalFlowLayout(spacing: 6, lineSpacing: 6) {
                                 ForEach(linkedEntities, id: \.key) { ref in
                                     let resolvedTitle: String = {
-                                        if ref.kind == "task", let t = embeds.tasks[ref.id] { return t.title }
-                                        if ref.kind == "inbox", let i = embeds.inbox[ref.id] { return i.title }
+                                        if let cached = store.cachedEntityTitle(kind: ref.kind, id: ref.id), !cached.isEmpty {
+                                            return cached
+                                        }
                                         if let hydrated = store.resolvedEntityTitles[ref.key], !hydrated.isEmpty {
                                             return hydrated
                                         }
@@ -1470,7 +1499,7 @@ struct TaskDetailEditor: View {
                                     }()
                                     let icon: String = {
                                         if ref.kind == "task" {
-                                            return embeds.tasks[ref.id]?.status == .done ? "checkmark.circle.fill" : "circle"
+                                            return store.cachedTask(id: ref.id)?.status == .done ? "checkmark.circle.fill" : "circle"
                                         }
                                         return "doc.text"
                                     }()
@@ -1513,8 +1542,9 @@ struct TaskDetailEditor: View {
                         }
                     }
 
-                    // Subtasks checklist (top-level non-habit tasks only; server rejects 3rd-level nested subtasks with HTTP 400)
-                    if task.parentId == nil && !isHabitInstance {
+                    // Subtasks checklist (top-level non-habit tasks; calendar mirrors hide creation input but still show existing subtasks if any)
+                    let canCreateSubtasks = (task.parentId == nil && !isHabitInstance && !isCalendarMirror)
+                    if task.parentId == nil && !isHabitInstance && (canCreateSubtasks || !subtasks.isEmpty) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Text("子任务")
@@ -1533,7 +1563,7 @@ struct TaskDetailEditor: View {
                             }
 
                             VStack(spacing: 0) {
-                                ForEach(subtasks) { sub in
+                                ForEach(Array(subtasks.enumerated()), id: \.element.id) { index, sub in
                                     HStack(spacing: 8) {
                                         Button {
                                             Task { await store.toggleTaskCompletion(sub) }
@@ -1578,25 +1608,29 @@ struct TaskDetailEditor: View {
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 8)
-                                    Divider().overlay(Theme.hairline).padding(.leading, 32)
-                                }
-
-                                HStack(spacing: 8) {
-                                    Image(systemName: "plus.circle")
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(Theme.accent.opacity(0.85))
-                                    TextField("添加子任务…", text: $newSubtaskTitle)
-                                        .textFieldStyle(.plain)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Theme.ink)
-                                        .onSubmit { addSubtask() }
-                                    if !newSubtaskTitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                                        Button("添加") { addSubtask() }
-                                            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                                    if index < subtasks.count - 1 || canCreateSubtasks {
+                                        Divider().overlay(Theme.hairline).padding(.leading, 32)
                                     }
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
+
+                                if canCreateSubtasks {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "plus.circle")
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(Theme.accent.opacity(0.85))
+                                        TextField("添加子任务…", text: $newSubtaskTitle)
+                                            .textFieldStyle(.plain)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Theme.ink)
+                                            .onSubmit { addSubtask() }
+                                        if !newSubtaskTitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                                            Button("添加") { addSubtask() }
+                                                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                }
                             }
                             .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
@@ -1884,7 +1918,12 @@ struct TaskDetailEditor: View {
             autoSaveTask?.cancel()
             draftPollTask?.cancel()
             draftPollTask = nil
-            if dirty && store.taskDrafts[task.id] != nil {
+            guard store.isAuthenticated else { return }
+            let baseline = currentServerTask
+            let fields = buildDiffFields()
+            let hasManagedDirty = dirty && store.taskDrafts[task.id] != nil
+            let hasUnmarkedDiff = !dirty && !baseUpdatedAt.isEmpty && baseline.updatedAt == baseUpdatedAt && !fields.isEmpty
+            if hasManagedDirty || hasUnmarkedDiff {
                 if let notice = store.externalTaskPatches[task.id],
                    notice.updatedAt != baseUpdatedAt {
                     return
@@ -1894,8 +1933,6 @@ struct TaskDetailEditor: View {
                     lastDraftSavedAt = snapshot.savedAt
                     store.saveTaskDraft(snapshot, immediate: true)
                     let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let baseline = currentServerTask
-                    let fields = buildDiffFields()
                     let expectedAt = baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt
                     if !cleanTitle.isEmpty && !fields.isEmpty {
                         store.flushDetachedTaskEdit(
@@ -1968,6 +2005,7 @@ struct TaskDetailEditor: View {
 
             HStack(spacing: 8) {
                 Button {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     Task { await settleProposal(action, feedback: "accepted") }
                 } label: {
@@ -2039,6 +2077,7 @@ struct TaskDetailEditor: View {
 
                 HStack(spacing: 8) {
                     Button {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         Task { await settleProposal(draftAction, feedback: "accepted") }
                     } label: {
@@ -2236,6 +2275,7 @@ struct TaskDetailEditor: View {
 
     private func triggerDraftProposal() async {
         guard !aiActionBusy, !isDisappeared else { return }
+        VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         aiActionBusy = true
         defer { if !isDisappeared { aiActionBusy = false } }
@@ -2268,6 +2308,7 @@ struct TaskDetailEditor: View {
         aiActionBusy = true
         defer { if !isDisappeared { aiActionBusy = false } }
         if feedback == "accepted" {
+            VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
             autoSaveTask?.cancel()
             if dirty {
@@ -2707,6 +2748,7 @@ struct TaskDetailEditor: View {
     }
 
     private func addSubtask() {
+        guard task.parentId == nil && !isHabitInstance && !isCalendarMirror else { return }
         let text = newSubtaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         newSubtaskTitle = ""

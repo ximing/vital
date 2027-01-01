@@ -245,7 +245,6 @@ final class VitalMarkdownImageBridge: ObservableObject {
     private final class LockBox: @unchecked Sendable {
         private let lock = NSLock()
         private var activeDocumentId: String?
-        private var hadPreviousDocumentContent: Bool = false
         private var pinnedGeneration: UInt64 = 0
         private var pinnedImages: [String: NSImage] = [:]
         private var pinnedOrder: [String] = []
@@ -296,9 +295,6 @@ final class VitalMarkdownImageBridge: ObservableObject {
                 lock.unlock()
                 return
             }
-            if !pinnedImages.isEmpty || !tasks.isEmpty || !failed.isEmpty || !evictedKeys.isEmpty {
-                hadPreviousDocumentContent = true
-            }
             activeDocumentId = documentId
             tasksToCancel = Array(tasks.values.map(\.task))
             tasks.removeAll()
@@ -315,20 +311,17 @@ final class VitalMarkdownImageBridge: ObservableObject {
         }
 
         func consumeResetRevisionNeeded(for nextDocumentId: String?) -> Bool {
-            if let nextDocumentId {
-                switchDocumentIfNeeded(nextDocumentId)
-                lock.lock()
-                let needed = hadPreviousDocumentContent
-                hadPreviousDocumentContent = false
-                lock.unlock()
-                return needed
-            }
             let tasksToCancel: [Task<Void, Never>]
             let hadContent: Bool
             lock.lock()
-            hadContent = !pinnedImages.isEmpty || !tasks.isEmpty || !failed.isEmpty || !evictedKeys.isEmpty || hadPreviousDocumentContent
-            hadPreviousDocumentContent = false
-            activeDocumentId = nil
+            if let nextDocumentId, activeDocumentId == nextDocumentId {
+                // Already switched in `makeProvider(documentId:)` before `updateNSView`'s `isNodeSwitch` rebuild;
+                // do not bump `revision` a second time or MarkdownEngine will run a redundant full restyle + layout.
+                lock.unlock()
+                return false
+            }
+            hadContent = !pinnedImages.isEmpty || !tasks.isEmpty || !failed.isEmpty || !evictedKeys.isEmpty
+            activeDocumentId = nextDocumentId
             tasksToCancel = Array(tasks.values.map(\.task))
             tasks.removeAll()
             activeTokens.removeAll()
@@ -424,7 +417,6 @@ final class VitalMarkdownImageBridge: ObservableObject {
             pinnedImages.removeAll()
             pinnedOrder.removeAll()
             evictedKeys.removeAll()
-            hadPreviousDocumentContent = false
             lock.unlock()
             for task in active {
                 task.cancel()
@@ -611,31 +603,122 @@ struct VitalPlainCodeHighlighter: SyntaxHighlighter {
 /// keyboard shortcuts and cross-pane navigation.
 @MainActor
 enum VitalMarkdownEditorRegistry {
-    private static var openFindBarScopes = Set<UUID>()
-    private static var focusedFindFieldScopes = Set<UUID>()
+    private static var openFindBarOrder: [UUID] = []
+    private static var focusedEditorScopeId: UUID? = nil
+    private static var focusedFindFieldScopeId: UUID? = nil
+    private static var focusedReplaceFieldScopeId: UUID? = nil
 
-    static var hasOpenFindBar: Bool { !openFindBarScopes.isEmpty }
-    static var isFindFieldFocused: Bool { !focusedFindFieldScopes.isEmpty }
+    static var hasOpenFindBar: Bool { !openFindBarOrder.isEmpty }
+    static var isFindFieldFocused: Bool { focusedFindFieldScopeId != nil }
+
+    static var activeFindScopeId: UUID? {
+        if let id = focusedFindFieldScopeId ?? focusedReplaceFieldScopeId,
+           openFindBarOrder.contains(id) {
+            return id
+        }
+        if let id = focusedEditorScopeId,
+           openFindBarOrder.contains(id) {
+            return id
+        }
+        return openFindBarOrder.last
+    }
+
+    static func shouldEscapeCloseFindBar(in mainWindow: NSWindow) -> UUID? {
+        if let id = focusedFindFieldScopeId ?? focusedReplaceFieldScopeId,
+           openFindBarOrder.contains(id) {
+            return id
+        }
+        if let id = focusedEditorScopeId,
+           openFindBarOrder.contains(id) {
+            return id
+        }
+        if let responder = mainWindow.firstResponder,
+           (responder is NSTextView || responder is NSText || responder is NSControl) {
+            return nil
+        }
+        return openFindBarOrder.last
+    }
+
+    static func targetScopeForFocusFind(in mainWindow: NSWindow) -> UUID? {
+        if let id = focusedEditorScopeId {
+            return id
+        }
+        if let id = focusedFindFieldScopeId ?? focusedReplaceFieldScopeId,
+           openFindBarOrder.contains(id) {
+            return id
+        }
+        return openFindBarOrder.last
+    }
+
+    static func setEditorFocused(_ focused: Bool, scopeId: UUID) {
+        if focused {
+            focusedEditorScopeId = scopeId
+            if openFindBarOrder.contains(scopeId) {
+                openFindBarOrder.removeAll { $0 == scopeId }
+                openFindBarOrder.append(scopeId)
+            }
+        } else if focusedEditorScopeId == scopeId {
+            focusedEditorScopeId = nil
+        }
+    }
 
     static func setFindBarOpen(_ open: Bool, scopeId: UUID) {
+        openFindBarOrder.removeAll { $0 == scopeId }
         if open {
-            openFindBarScopes.insert(scopeId)
+            openFindBarOrder.append(scopeId)
         } else {
-            openFindBarScopes.remove(scopeId)
+            if focusedFindFieldScopeId == scopeId {
+                focusedFindFieldScopeId = nil
+            }
+            if focusedReplaceFieldScopeId == scopeId {
+                focusedReplaceFieldScopeId = nil
+            }
         }
     }
 
     static func setFindFieldFocused(_ focused: Bool, scopeId: UUID) {
         if focused {
-            focusedFindFieldScopes.insert(scopeId)
-        } else {
-            focusedFindFieldScopes.remove(scopeId)
+            focusedFindFieldScopeId = scopeId
+            if openFindBarOrder.contains(scopeId) {
+                openFindBarOrder.removeAll { $0 == scopeId }
+                openFindBarOrder.append(scopeId)
+            }
+        } else if focusedFindFieldScopeId == scopeId {
+            focusedFindFieldScopeId = nil
+        }
+    }
+
+    static func setReplaceFieldFocused(_ focused: Bool, scopeId: UUID) {
+        if focused {
+            focusedReplaceFieldScopeId = scopeId
+            if openFindBarOrder.contains(scopeId) {
+                openFindBarOrder.removeAll { $0 == scopeId }
+                openFindBarOrder.append(scopeId)
+            }
+        } else if focusedReplaceFieldScopeId == scopeId {
+            focusedReplaceFieldScopeId = nil
+        }
+    }
+
+    static func unregister(scopeId: UUID) {
+        openFindBarOrder.removeAll { $0 == scopeId }
+        if focusedEditorScopeId == scopeId {
+            focusedEditorScopeId = nil
+        }
+        if focusedFindFieldScopeId == scopeId {
+            focusedFindFieldScopeId = nil
+        }
+        if focusedReplaceFieldScopeId == scopeId {
+            focusedReplaceFieldScopeId = nil
         }
     }
 
     static func commitActiveIME() {
-        if let tv = NSApp?.keyWindow?.firstResponder as? NSTextView, tv.hasMarkedText() {
-            tv.unmarkText()
+        guard let tv = NSApp?.keyWindow?.firstResponder as? NSTextView, tv.hasMarkedText() else { return }
+        tv.unmarkText()
+        tv.inputContext?.discardMarkedText()
+        if tv.isFieldEditor {
+            tv.didChangeText()
         }
     }
 }
@@ -648,8 +731,6 @@ final class VitalMarkdownBusScope: ObservableObject {
     let id = UUID()
     let bus: MarkdownEditorBus
     let applyTaskListName: Notification.Name
-    let selectionBoldName: Notification.Name
-    let selectionItalicName: Notification.Name
     let selectionFormattingName: Notification.Name
     let findResultsName: Notification.Name
 
@@ -663,13 +744,9 @@ final class VitalMarkdownBusScope: ObservableObject {
     init() {
         let prefix = "plus.aimo.vital.md.\(id.uuidString)."
         let applyTaskList = Notification.Name(prefix + "taskList")
-        let selBold = Notification.Name(prefix + "selBold")
-        let selItalic = Notification.Name(prefix + "selItalic")
         let selFormatting = Notification.Name(prefix + "selFormatting")
         let findRes = Notification.Name(prefix + "findResults")
         self.applyTaskListName = applyTaskList
-        self.selectionBoldName = selBold
-        self.selectionItalicName = selItalic
         self.selectionFormattingName = selFormatting
         self.findResultsName = findRes
 
@@ -688,8 +765,8 @@ final class VitalMarkdownBusScope: ObservableObject {
         builtBus.applyCodeBlockRequest = Notification.Name(prefix + "codeBlock")
         builtBus.applyHorizontalRuleRequest = Notification.Name(prefix + "hr")
         builtBus.applyInsertTextRequest = Notification.Name(prefix + "insertText")
-        builtBus.selectionBoldDidChange = selBold
-        builtBus.selectionItalicDidChange = selItalic
+        builtBus.selectionBoldDidChange = nil
+        builtBus.selectionItalicDidChange = nil
         builtBus.selectionFormattingDidChange = selFormatting
         builtBus.findClearHighlights = Notification.Name(prefix + "findClear")
         builtBus.findQuery = Notification.Name(prefix + "findQuery")
@@ -741,8 +818,7 @@ final class VitalMarkdownBusScope: ObservableObject {
         cancelAllUploads()
         let scopeId = id
         Task { @MainActor in
-            VitalMarkdownEditorRegistry.setFindBarOpen(false, scopeId: scopeId)
-            VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: scopeId)
+            VitalMarkdownEditorRegistry.unregister(scopeId: scopeId)
         }
     }
 }
@@ -790,6 +866,7 @@ struct VitalMarkdownEditor: View {
     @State private var showLinkPopover: Bool = false
     @State private var linkURLInput: String = ""
     @State private var linkTitleInput: String = ""
+    @State private var linkSelectedPreview: String = ""
     @FocusState private var linkFieldFocused: Bool
 
     // In-document Find & Replace state
@@ -799,7 +876,9 @@ struct VitalMarkdownEditor: View {
     @State private var replaceText: String = ""
     @State private var findMatchCount: Int = 0
     @State private var findCurrentIndex: Int = 0
+    @State private var findRefreshTask: Task<Void, Never>? = nil
     @FocusState private var findFieldFocused: Bool
+    @FocusState private var replaceFieldFocused: Bool
 
     private nonisolated static let maxAttachmentBytes = 25 * 1024 * 1024
     private nonisolated static let maxTiffClipboardBytes = 40 * 1024 * 1024
@@ -1175,8 +1254,16 @@ struct VitalMarkdownEditor: View {
 
     /// Normalizes a user-entered Markdown link URL: preserves `http://`, `https://`, `mailto:`,
     /// `vital://`, `/`, and `#`; prepends `https://` to bare domains/paths (e.g. `github.com/foo`);
+    /// escapes raw `(` / `)` so Wikipedia-style URLs never break `[title](url)` syntax;
     /// rejects dangerous schemes such as `javascript:`, `data:`, and `file:`.
     nonisolated static func normalizedLinkURL(_ raw: String) -> String? {
+        guard let normalized = validatedLinkURL(raw) else { return nil }
+        return normalized
+            .replacingOccurrences(of: "(", with: "%28")
+            .replacingOccurrences(of: ")", with: "%29")
+    }
+
+    nonisolated private static func validatedLinkURL(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               trimmed.count <= 2048,
@@ -1256,7 +1343,11 @@ struct VitalMarkdownEditor: View {
     }
 
     var body: some View {
-        applyNotificationHandlers(to: applyLifecycleHandlers(to: editorChrome))
+        applyNotificationHandlers(
+            to: applyFocusRegistryHandlers(
+                to: applyLifecycleHandlers(to: editorChrome)
+            )
+        )
     }
 
     @ViewBuilder
@@ -1325,6 +1416,12 @@ struct VitalMarkdownEditor: View {
             .onAppear {
                 busScope.isDisappeared = false
                 busScope.activeDocumentId = documentId
+                if isFocused {
+                    VitalMarkdownEditorRegistry.setEditorFocused(true, scopeId: busScope.id)
+                }
+                if showFindBar {
+                    VitalMarkdownEditorRegistry.setFindBarOpen(true, scopeId: busScope.id)
+                }
                 if let initialInsert = pendingInsertText?.wrappedValue, !initialInsert.isEmpty {
                     DispatchQueue.main.async {
                         consumePendingInsert(pendingInsertText?.wrappedValue)
@@ -1334,20 +1431,28 @@ struct VitalMarkdownEditor: View {
             .onChange(of: documentId) { _, nextDocId in
                 busScope.activeDocumentId = nextDocId
                 busScope.cancelAllUploads()
+                findRefreshTask?.cancel()
+                findRefreshTask = nil
                 imageBridge.resetForDocumentChange(to: nextDocId)
                 resetSelectionFormattingState()
                 if showFindBar {
                     closeFindBar(restoreFocus: false)
                 }
             }
-            .onChange(of: showFindBar) { _, open in
-                VitalMarkdownEditorRegistry.setFindBarOpen(open, scopeId: busScope.id)
-                if !open {
-                    VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: busScope.id)
+            .onChange(of: text) { _, _ in
+                guard showFindBar, !findText.isEmpty else { return }
+                findRefreshTask?.cancel()
+                findRefreshTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled, !busScope.isDisappeared, showFindBar, !findText.isEmpty else { return }
+                    if isFocused,
+                       let tv = NSApp?.keyWindow?.firstResponder as? NSTextView,
+                       tv.hasMarkedText() {
+                        return
+                    }
+                    findRefreshTask = nil
+                    postFindQuery(index: findCurrentIndex)
                 }
-            }
-            .onChange(of: findFieldFocused) { _, focused in
-                VitalMarkdownEditorRegistry.setFindFieldFocused(focused && showFindBar, scopeId: busScope.id)
             }
             .onChange(of: isOnline) { _, online in
                 if online {
@@ -1371,12 +1476,33 @@ struct VitalMarkdownEditor: View {
             .onDisappear {
                 busScope.isDisappeared = true
                 busScope.cancelAllUploads()
-                VitalMarkdownEditorRegistry.setFindBarOpen(false, scopeId: busScope.id)
-                VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: busScope.id)
+                findRefreshTask?.cancel()
+                findRefreshTask = nil
+                VitalMarkdownEditorRegistry.unregister(scopeId: busScope.id)
                 if showFindBar {
                     busScope.post(busScope.bus.findClearHighlights)
                 }
                 imageBridge.cancelAll()
+            }
+    }
+
+    private func applyFocusRegistryHandlers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: isFocused) { _, focused in
+                VitalMarkdownEditorRegistry.setEditorFocused(focused, scopeId: busScope.id)
+            }
+            .onChange(of: showFindBar) { _, open in
+                VitalMarkdownEditorRegistry.setFindBarOpen(open, scopeId: busScope.id)
+                if !open {
+                    VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: busScope.id)
+                    VitalMarkdownEditorRegistry.setReplaceFieldFocused(false, scopeId: busScope.id)
+                }
+            }
+            .onChange(of: findFieldFocused) { _, focused in
+                VitalMarkdownEditorRegistry.setFindFieldFocused(focused && showFindBar, scopeId: busScope.id)
+            }
+            .onChange(of: replaceFieldFocused) { _, focused in
+                VitalMarkdownEditorRegistry.setReplaceFieldFocused(focused && showFindBar && showReplaceRow, scopeId: busScope.id)
             }
     }
 
@@ -1389,18 +1515,6 @@ struct VitalMarkdownEditor: View {
             .onReceive(NotificationCenter.default.publisher(for: busScope.selectionFormattingName)) { note in
                 handleSelectionFormattingNotification(note)
             }
-            .onReceive(NotificationCenter.default.publisher(for: busScope.selectionBoldName)) { note in
-                guard !isRawSourceMode else { return }
-                if let active = note.userInfo?["isBold"] as? Bool {
-                    selectionBold = active
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: busScope.selectionItalicName)) { note in
-                guard !isRawSourceMode else { return }
-                if let active = note.userInfo?["isItalic"] as? Bool {
-                    selectionItalic = active
-                }
-            }
             .onReceive(NotificationCenter.default.publisher(for: .vitalMarkdownShortcut)) { note in
                 handleMarkdownShortcutNotification(note)
             }
@@ -1411,16 +1525,28 @@ struct VitalMarkdownEditor: View {
             .onReceive(NotificationCenter.default.publisher(for: busScope.findResultsName)) { note in
                 handleFindResultsNotification(note)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .vitalFocusEditorFind)) { _ in
-                guard isEditable, (isFocused || (showFindBar && !anotherEditorHasFocus)) else { return }
+            .onReceive(NotificationCenter.default.publisher(for: .vitalFocusEditorFind)) { note in
+                guard isEditable else { return }
+                if let target = note.userInfo?["scopeId"] as? UUID {
+                    guard target == busScope.id else { return }
+                } else {
+                    guard isFocused || (showFindBar && !anotherEditorHasFocus) else { return }
+                }
                 openFindBar()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .vitalCloseEditorFind)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .vitalCloseEditorFind)) { note in
                 guard showFindBar else { return }
-                closeFindBar(restoreFocus: !anotherEditorHasFocus)
+                if let target = note.userInfo?["scopeId"] as? UUID {
+                    guard target == busScope.id else { return }
+                }
+                let shouldRestoreFocus = isFocused || findFieldFocused || replaceFieldFocused
+                closeFindBar(restoreFocus: shouldRestoreFocus)
             }
             .onReceive(NotificationCenter.default.publisher(for: .vitalStepEditorFind)) { note in
                 guard showFindBar, isEditable else { return }
+                if let target = note.userInfo?["scopeId"] as? UUID {
+                    guard target == busScope.id else { return }
+                }
                 let delta = note.userInfo?["delta"] as? Int ?? 1
                 stepFindMatch(delta: delta)
             }
@@ -1504,9 +1630,35 @@ struct VitalMarkdownEditor: View {
         pendingInsertText?.wrappedValue = nil
     }
 
+    @MainActor
+    private static func selectedPreviewText(from textView: NSTextView, maxLength: Int = 48) -> String {
+        let range = textView.selectedRange()
+        let ns = textView.string as NSString
+        guard range.length > 0, range.location >= 0, NSMaxRange(range) <= ns.length else {
+            return ""
+        }
+        let raw = ns.substring(with: range)
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        if raw.count <= maxLength {
+            return raw
+        }
+        return String(raw.prefix(maxLength)) + "…"
+    }
+
     private func openLinkPopover() {
         linkURLInput = ""
         linkTitleInput = ""
+        if isFocused,
+           let tv = NSApp?.keyWindow?.firstResponder as? NSTextView,
+           !tv.isFieldEditor {
+            linkSelectedPreview = Self.selectedPreviewText(from: tv)
+        } else {
+            linkSelectedPreview = ""
+        }
         showLinkPopover = true
         DispatchQueue.main.async {
             linkFieldFocused = true
@@ -1515,14 +1667,15 @@ struct VitalMarkdownEditor: View {
 
     private func commitLinkInsert() {
         guard let normalizedURL = Self.normalizedLinkURL(linkURLInput) else { return }
-        let trimmedTitle = linkTitleInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitizedTitle = Self.sanitizedMarkdownLabel(linkTitleInput)
         showLinkPopover = false
         linkURLInput = ""
         linkTitleInput = ""
+        linkSelectedPreview = ""
         DispatchQueue.main.async {
             var userInfo: [AnyHashable: Any] = ["url": normalizedURL]
-            if !trimmedTitle.isEmpty {
-                userInfo["title"] = trimmedTitle
+            if !sanitizedTitle.isEmpty {
+                userInfo["title"] = sanitizedTitle
             }
             busScope.post(busScope.bus.applyLinkRequest, userInfo: userInfo)
         }
@@ -1547,13 +1700,15 @@ struct VitalMarkdownEditor: View {
     }
 
     private func closeFindBar(restoreFocus: Bool = true) {
+        findRefreshTask?.cancel()
+        findRefreshTask = nil
         showFindBar = false
         showReplaceRow = false
         findFieldFocused = false
+        replaceFieldFocused = false
         findMatchCount = 0
         findCurrentIndex = 0
         VitalMarkdownEditorRegistry.setFindBarOpen(false, scopeId: busScope.id)
-        VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: busScope.id)
         busScope.post(busScope.bus.findClearHighlights)
         if restoreFocus && isEditable {
             DispatchQueue.main.async {
@@ -1563,6 +1718,8 @@ struct VitalMarkdownEditor: View {
     }
 
     private func postFindQuery(index: Int) {
+        findRefreshTask?.cancel()
+        findRefreshTask = nil
         guard !findText.isEmpty else {
             findMatchCount = 0
             findCurrentIndex = 0
@@ -1662,8 +1819,20 @@ struct VitalMarkdownEditor: View {
                             busScope.post(busScope.bus.applyHorizontalRuleRequest)
                         }
                     }
+                    .padding(.trailing, 12)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .mask(
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(
+                            colors: [.black, .black.opacity(0.0)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 14)
+                    }
+                )
             } else {
                 Text("纯 Markdown 源码模式")
                     .font(.system(size: 11))
@@ -1730,6 +1899,18 @@ struct VitalMarkdownEditor: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Theme.muted)
 
+            if !linkSelectedPreview.isEmpty {
+                Text("已选文本：\(linkSelectedPreview)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .frame(maxWidth: 260, alignment: .leading)
+                    .background(Theme.surfaceMuted.opacity(0.7), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 TextField("链接地址（如 https://… 或 github.com/…）", text: $linkURLInput)
                     .textFieldStyle(.plain)
@@ -1790,8 +1971,13 @@ struct VitalMarkdownEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button {
+                    let next = !showReplaceRow
                     withAnimation(.easeInOut(duration: 0.12)) {
-                        showReplaceRow.toggle()
+                        showReplaceRow = next
+                    }
+                    if !next {
+                        replaceFieldFocused = false
+                        VitalMarkdownEditorRegistry.setReplaceFieldFocused(false, scopeId: busScope.id)
                     }
                 } label: {
                     Image(systemName: showReplaceRow ? "chevron.down" : "chevron.right")
@@ -1893,6 +2079,7 @@ struct VitalMarkdownEditor: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.ink)
+                        .focused($replaceFieldFocused)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 4)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))

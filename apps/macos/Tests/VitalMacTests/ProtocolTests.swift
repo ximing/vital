@@ -475,4 +475,24 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("not a url"))
         XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("   "))
     }
+
+    func testV11LinkParenthesesEscapingAndChecklistPrefix() {
+        // P2-21: Wikipedia / bracketed URLs escape parentheses so `[title](url)` stays valid Markdown
+        XCTAssertEqual(
+            VitalMarkdownEditor.normalizedLinkURL("https://en.wikipedia.org/wiki/Swift_(programming_language)"),
+            "https://en.wikipedia.org/wiki/Swift_%28programming_language%29"
+        )
+        XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("javascript:alert(1)"))
+
+        // P2-16: Prefix-based checklist parsing avoids false positive on `- [ ] fix [x] bug`
+        let unchecked = MarkdownDocumentView.parseChecklistLine("- [ ] fix [x] bug")
+        XCTAssertEqual(unchecked?.checked, false)
+        XCTAssertEqual(unchecked?.content, "fix [x] bug")
+
+        let checkedPlus = MarkdownDocumentView.parseChecklistLine("+ [X] done task")
+        XCTAssertEqual(checkedPlus?.checked, true)
+        XCTAssertEqual(checkedPlus?.content, "done task")
+
+        XCTAssertNil(MarkdownDocumentView.parseChecklistLine("plain [x] text"))
+    }
 }

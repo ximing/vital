@@ -231,17 +231,21 @@ struct AuthView: View {
             .buttonStyle(.plain)
 
             if showManualCode {
+                let trimmedManualCode = manualCode.trimmingCharacters(in: .whitespacesAndNewlines)
                 HStack(spacing: 8) {
                     VitalTextField(placeholder: "输入 8 位数字登录码", text: $manualCode, fontSize: 13, monospaced: true) {
-                        if manualCode.trimmingCharacters(in: .whitespaces).count == 8 {
-                            Task { await store.redeemManualOIDCCode(manualCode) }
+                        let code = manualCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if code.count == 8 {
+                            Task { await store.redeemManualOIDCCode(code) }
                         }
                     }
                     Button("验证登录") {
-                        Task { await store.redeemManualOIDCCode(manualCode) }
+                        let code = manualCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard code.count == 8 else { return }
+                        Task { await store.redeemManualOIDCCode(code) }
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                    .disabled(store.authLoading || manualCode.trimmingCharacters(in: .whitespaces).count != 8)
+                    .disabled(store.authLoading || trimmedManualCode.count != 8)
                 }
             }
         }

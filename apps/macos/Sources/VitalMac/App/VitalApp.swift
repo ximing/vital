@@ -137,6 +137,8 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var wakeDelayTask: Task<Void, Never>?
     private var hiddenCloseFallbackTask: Task<Void, Never>?
     private var keyDownMonitor: Any?
+    private var didFinishLaunching: Bool = false
+    private var pendingColdLaunchRoutePath: String?
 
     private func ensureWidgetController() -> DesktopWidgetController {
         if let existing = widgetController { return existing }
@@ -200,7 +202,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             // Defer window teardown to next main-queue turn so an active auto-save finishes its defer/state cleanup first,
             // and rely on `windowWillClose` for single-pass memory trimming.
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.store.windowVisible, !self.store.hasUnsavedWork, let win = self.mainWindow else { return }
+                guard let self, !self.store.windowVisible, !self.store.hasFlushableUnsavedWork, let win = self.mainWindow else { return }
                 self.hiddenCloseFallbackTask?.cancel()
                 self.hiddenCloseFallbackTask = nil
                 win.close()
@@ -276,9 +278,29 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
         startTickTimer()
 
-        let quietStart = (launchedAtLogin || backgroundFlag) && (store.showDesktopWidget || store.showMenuBarIcon) && store.isAuthenticated
-        if !quietStart {
-            presentMainWindow(section: .today)
+        didFinishLaunching = true
+        if let route = pendingColdLaunchRoutePath {
+            pendingColdLaunchRoutePath = nil
+            if store.isAuthenticated {
+                let targetSection: AppSection
+                switch VitalProtocol.parseAppRoute(from: route) {
+                case .today, .outcome: targetSection = .today
+                case .todos: targetSection = .todos
+                case .schedule: targetSection = .schedule
+                case .inbox: targetSection = .inbox
+                case .habits: targetSection = .habits
+                case .reports: targetSection = .reports
+                }
+                presentMainWindow(section: targetSection, skipStaleRefresh: true)
+                store.openFromNotificationURL(route)
+            } else {
+                presentMainWindow(section: .today)
+            }
+        } else {
+            let quietStart = (launchedAtLogin || backgroundFlag) && (store.showDesktopWidget || store.showMenuBarIcon) && store.isAuthenticated
+            if !quietStart {
+                presentMainWindow(section: .today)
+            }
         }
     }
 
@@ -295,6 +317,10 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         for url in urls where url.scheme?.lowercased() == VitalProtocol.urlScheme {
             let routePath = VitalProtocol.routePath(fromVitalURL: url)
+            if !didFinishLaunching {
+                pendingColdLaunchRoutePath = routePath
+                return
+            }
             if store.isAuthenticated {
                 store.openFromNotificationURL(routePath)
                 if mainWindow == nil || !store.windowVisible {
@@ -369,14 +395,18 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-        // Escape closes an open Markdown editor Find bar first, then dismisses the shared task inspector drawer
-        // without interrupting active IME composition or controls.
+        // Escape closes an open Markdown editor Find bar only when that editor/Find bar owns focus,
+        // otherwise dismisses/blurs the shared task inspector drawer without interrupting active IME composition.
         if mods.isEmpty && event.keyCode == 53 && !event.isARepeat {
             if let tv = mainWindow.firstResponder as? NSTextView, tv.hasMarkedText() {
                 return event
             }
-            if VitalMarkdownEditorRegistry.hasOpenFindBar {
-                NotificationCenter.default.post(name: .vitalCloseEditorFind, object: nil)
+            if let scopeId = VitalMarkdownEditorRegistry.shouldEscapeCloseFindBar(in: mainWindow) {
+                NotificationCenter.default.post(
+                    name: .vitalCloseEditorFind,
+                    object: nil,
+                    userInfo: ["scopeId": scopeId]
+                )
                 return nil
             }
             if store.isInspectorOpen(in: store.activeSection) {
@@ -393,17 +423,18 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             }
         }
 
-        // In-document Find match stepping (⌘G / ⇧⌘G anywhere while Find bar is open; ⇧↩ while Find field is focused).
-        if VitalMarkdownEditorRegistry.hasOpenFindBar {
+        // In-document Find match stepping (⌘G / ⇧⌘G scoped to active Find bar; ⇧↩ while Find field is focused).
+        if let scopeId = VitalMarkdownEditorRegistry.activeFindScopeId {
             if let tv = mainWindow.firstResponder as? NSTextView, tv.hasMarkedText() {
                 return event
             }
             if (mods == [.command] || mods == [.command, .shift]),
                event.charactersIgnoringModifiers?.lowercased() == "g" {
+                let delta = mods.contains(.shift) ? -1 : 1
                 NotificationCenter.default.post(
                     name: .vitalStepEditorFind,
                     object: nil,
-                    userInfo: ["delta": mods.contains(.shift) ? -1 : 1]
+                    userInfo: ["delta": delta, "scopeId": scopeId]
                 )
                 return nil
             }
@@ -414,7 +445,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 NotificationCenter.default.post(
                     name: .vitalStepEditorFind,
                     object: nil,
-                    userInfo: ["delta": -1]
+                    userInfo: ["delta": -1, "scopeId": scopeId]
                 )
                 return nil
             }
@@ -670,9 +701,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         store.flushDraftsSync()
         if sender === mainWindow
             && store.online
-            && store.hasUnsavedWork
-            && !store.hasTaskConflicts
-            && store.reportConflictMessage == nil {
+            && store.hasFlushableUnsavedWork {
             sender.orderOut(nil)
             store.windowVisible = false
             hiddenCloseFallbackTask?.cancel()
@@ -749,14 +778,17 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     // MARK: - Main Menu Actions
 
     @objc private func menuNewTask() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         presentMainWindow(section: store.activeSection)
         if store.isAuthenticated { store.showQuickCreateTask = true }
     }
     @objc private func menuNewInbox() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         presentMainWindow(section: store.activeSection)
         if store.isAuthenticated { store.showQuickCreateInbox = true }
     }
     @objc private func menuPalette() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         presentMainWindow(section: store.activeSection)
         if store.isAuthenticated { store.showCommandPalette = true }
     }
@@ -769,8 +801,13 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
            !store.showQuickCreateTask,
            !store.showQuickCreateInbox,
            (VitalMarkdownEditorRegistry.hasOpenFindBar
-                || ((mainWindow.firstResponder as? NSTextView).map { !$0.isFieldEditor } == true)) {
-            NotificationCenter.default.post(name: .vitalFocusEditorFind, object: nil)
+                || ((mainWindow.firstResponder as? NSTextView).map { !$0.isFieldEditor } == true)),
+           let scopeId = VitalMarkdownEditorRegistry.targetScopeForFocusFind(in: mainWindow) {
+            NotificationCenter.default.post(
+                name: .vitalFocusEditorFind,
+                object: nil,
+                userInfo: ["scopeId": scopeId]
+            )
             return
         }
         presentMainWindow(section: store.activeSection)
@@ -836,6 +873,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     private func navigate(_ section: AppSection) {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         presentMainWindow(section: section, skipStaleRefresh: store.isAuthenticated)
         if store.isAuthenticated {
             Task { await store.refreshActiveSection() }

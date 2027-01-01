@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// `⌘K` Command Palette & Global Search modal with full keyboard navigation (`↑`/`↓`/`↵`)
@@ -147,11 +148,16 @@ struct CommandPaletteView: View {
         // Local cache fallback when offline or before remote hits arrive
         let seenOutcomeIds = Set(store.quickSearchResults.outcomes.map(\.id))
         let seenReportIds = Set(store.fullSearchHits.compactMap(\.report?.id))
-        let localTasks = ((store.todayDashboard?.tasks ?? []) + store.tasks).filter { t in
-            !seenTaskIds.contains(t.id) && (t.title.lowercased().contains(needle) || t.notes.lowercased().contains(needle))
-        }
-        for t in localTasks.prefix(8) where !seenTaskIds.contains(t.id) {
+        var localTasks: [VitalTask] = []
+        localTasks.reserveCapacity(8)
+        for t in (store.todayDashboard?.tasks ?? []) + store.tasks {
+            guard !seenTaskIds.contains(t.id) else { continue }
+            guard t.title.lowercased().contains(needle) || t.notes.lowercased().contains(needle) else { continue }
             seenTaskIds.insert(t.id)
+            localTasks.append(t)
+            if localTasks.count >= 8 { break }
+        }
+        for t in localTasks {
             rows.append(PaletteRow(
                 id: "local-task:\(t.id)",
                 section: store.online ? "待办" : "本地缓存待办（离线）",
@@ -226,7 +232,7 @@ struct CommandPaletteView: View {
                     .focused($queryFocused)
                     .onSubmit {
                         if !rows.isEmpty {
-                            rows[clampedIndex].action()
+                            executeRow(rows[clampedIndex])
                         }
                     }
                     .onMoveCommand { dir in
@@ -281,7 +287,7 @@ struct CommandPaletteView: View {
                                     title: row.title,
                                     hint: row.hint,
                                     selected: idx == clampedIndex,
-                                    action: row.action
+                                    action: { executeRow(row) }
                                 )
                                 .id(row.id)
                             }
@@ -308,6 +314,12 @@ struct CommandPaletteView: View {
             searchTask?.cancel()
             clearRemoteSearchResultsIfNeeded()
         }
+    }
+
+    private func executeRow(_ row: PaletteRow) {
+        VitalMarkdownEditorRegistry.commitActiveIME()
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        row.action()
     }
 
     private func clearRemoteSearchResultsIfNeeded() {
@@ -537,6 +549,8 @@ struct QuickCreateTaskSheet: View {
     }
 
     private func submit() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
+        NSApp.keyWindow?.makeFirstResponder(nil)
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !saving else { return }
         saving = true
@@ -629,8 +643,11 @@ struct QuickCreateInboxSheet: View {
                 .frame(height: 31)
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                .onSubmit { submit() }
 
-            VitalTextField(placeholder: "标题（若已填链接可留空自动提取）", text: $title)
+            VitalTextField(placeholder: "标题（若已填链接可留空自动提取）", text: $title) {
+                submit()
+            }
 
             if !pendingAttachments.isEmpty {
                 VStack(spacing: 6) {
@@ -704,7 +721,14 @@ struct QuickCreateInboxSheet: View {
     }
 
     private func submit() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
+        NSApp.keyWindow?.makeFirstResponder(nil)
         guard !saving else { return }
+        let hasContent = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !pendingAttachments.isEmpty
+        guard hasContent else { return }
         saving = true
         submitTask?.cancel()
         submitTask = Task {

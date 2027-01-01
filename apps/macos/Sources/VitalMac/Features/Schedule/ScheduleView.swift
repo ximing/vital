@@ -219,6 +219,7 @@ struct ScheduleView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .contextMenu { allDayContextMenu(for: item) }
                     }
                     if allDayItems.count > 3 {
                         Button("+\(allDayItems.count - 3) 更多") {
@@ -263,6 +264,7 @@ struct ScheduleView: View {
                                         )
                                     }
                                     .buttonStyle(.plain)
+                                    .contextMenu { allDayContextMenu(for: item, dismissPopover: true) }
                                 }
                             }
                             .padding(12)
@@ -276,6 +278,7 @@ struct ScheduleView: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     if store.isInspectorOpen(in: .schedule) {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         store.closeTaskInspector()
                         return
@@ -365,6 +368,7 @@ struct ScheduleView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 if store.isInspectorOpen(in: .schedule) {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
                                     NSApp.keyWindow?.makeFirstResponder(nil)
                                     store.closeTaskInspector()
                                     return
@@ -489,6 +493,8 @@ struct ScheduleView: View {
                                 openInstanceInDrawer(block.instance)
                             }
                             Button("在习惯页管理") {
+                                VitalMarkdownEditorRegistry.commitActiveIME()
+                                NSApp.keyWindow?.makeFirstResponder(nil)
                                 store.closeTaskInspector()
                                 store.activeSection = .habits
                                 Task { await store.refreshHabits() }
@@ -503,6 +509,9 @@ struct ScheduleView: View {
                             }
                             Button("在待办页查看") {
                                 openInstanceInTodos(block.instance)
+                            }
+                            Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                                toggleInstanceCompletion(block.instance)
                             }
                             Divider()
                             Text("标题与时间由系统日历同步")
@@ -589,7 +598,105 @@ struct ScheduleView: View {
             if !shiftedAny, let rawStart = VitalDate.parseISO(block.instance.occurrenceAt) {
                 fields["dueAt"] = VitalDate.formatISO(rawStart.addingTimeInterval(bySeconds), timeZone: store.userTimeZone)
             }
+            if existing.reminderMode == "custom",
+               let oldReminder = VitalDate.parseISO(existing.reminderAt) {
+                fields["reminderAt"] = VitalDate.formatISO(oldReminder.addingTimeInterval(bySeconds), timeZone: store.userTimeZone)
+            }
             _ = await store.shiftCalendarTask(id: existing.id, fields: fields, expectedUpdatedAt: existing.updatedAt)
+        }
+    }
+
+    private enum AllDayRescheduleMode {
+        case tomorrow
+        case nextWeek
+        case clearDate
+    }
+
+    @ViewBuilder
+    private func allDayContextMenu(for item: CalendarInstance, dismissPopover: Bool = false) -> some View {
+        let isCalendarMirror = (item.calendarKey != nil)
+        let isHabitBlock = (item.habitId != nil)
+        let isDone = (item.status == .done)
+        let isCanceled = (item.status == .canceled)
+
+        if isHabitBlock {
+            Button("查看习惯详情") {
+                if dismissPopover { expandedAllDayKey = nil }
+                openInstanceInDrawer(item)
+            }
+            Button("在习惯页管理") {
+                if dismissPopover { expandedAllDayKey = nil }
+                VitalMarkdownEditorRegistry.commitActiveIME()
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                store.closeTaskInspector()
+                store.activeSection = .habits
+                Task { await store.refreshHabits() }
+            }
+            Divider()
+            Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                toggleInstanceCompletion(item)
+            }
+        } else {
+            Button("在右侧浮层查看") {
+                if dismissPopover { expandedAllDayKey = nil }
+                openInstanceInDrawer(item)
+            }
+            Button("在待办页查看") {
+                if dismissPopover { expandedAllDayKey = nil }
+                openInstanceInTodos(item)
+            }
+            Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                toggleInstanceCompletion(item)
+            }
+            if isCalendarMirror {
+                Divider()
+                Text("标题与时间由系统日历同步")
+            } else {
+                Divider()
+                Menu("改期") {
+                    Button("明天") {
+                        if dismissPopover { expandedAllDayKey = nil }
+                        rescheduleAllDayInstance(item, mode: .tomorrow)
+                    }
+                    Button("下周一") {
+                        if dismissPopover { expandedAllDayKey = nil }
+                        rescheduleAllDayInstance(item, mode: .nextWeek)
+                    }
+                    Divider()
+                    Button("清除日期") {
+                        if dismissPopover { expandedAllDayKey = nil }
+                        rescheduleAllDayInstance(item, mode: .clearDate)
+                    }
+                }
+                Divider()
+                Button("删除日程", role: .destructive) {
+                    if dismissPopover { expandedAllDayKey = nil }
+                    deleteInstance(item)
+                }
+            }
+        }
+    }
+
+    private func rescheduleAllDayInstance(_ inst: CalendarInstance, mode: AllDayRescheduleMode) {
+        Task {
+            var target = store.cachedTask(id: inst.taskId)
+            if target == nil { target = await store.fetchTaskReadOnly(id: inst.taskId) }
+            guard let task = target else { return }
+            let tz = store.userTimeZone
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            let fields: [String: Any]
+            switch mode {
+            case .tomorrow:
+                let tmr = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                fields = TodosView.rescheduleFields(for: task, targetDay: tmr, timeZone: tz)
+            case .nextWeek:
+                let mon = VitalDate.nextMonday(from: Date(), timeZone: tz)
+                fields = TodosView.rescheduleFields(for: task, targetDay: mon, timeZone: tz)
+            case .clearDate:
+                fields = TodosView.clearDueFields(for: task)
+            }
+            _ = await store.shiftCalendarTask(id: task.id, fields: fields, expectedUpdatedAt: task.updatedAt)
         }
     }
 
@@ -620,11 +727,14 @@ struct ScheduleView: View {
     }
 
     private func openInstanceInDrawer(_ inst: CalendarInstance) {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         Task { await store.openTaskInspector(taskId: inst.taskId, in: .schedule) }
     }
 
     private func openInstanceInTodos(_ inst: CalendarInstance) {
+        VitalMarkdownEditorRegistry.commitActiveIME()
+        NSApp.keyWindow?.makeFirstResponder(nil)
         store.closeTaskInspector()
         store.activeSection = .todos
         Task { await store.openTaskDeepLink(listId: inst.listId, taskId: inst.taskId) }
