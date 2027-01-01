@@ -168,24 +168,135 @@ extension NativeTextViewWrapper.Coordinator {
         tv.setSelectedRange(NSRange(location: newSelectionLocation, length: (content as NSString).length))
     }
 
+    /// Matches a task-list prefix on a line body:
+    /// group 1 = leading indent, group 2 = marker + checkbox + trailing space/tab (or end-of-line).
+    private static let taskListPrefixRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]*)((?:[-•*+]|\d+[.)])[ \t]+\[[ xX]\](?:[ \t]|$))"#
+    )
+    /// Matches a non-task unordered list prefix on a line body:
+    /// group 1 = leading indent, group 2 = bullet marker + space/tab.
+    private static let unorderedListPrefixRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]*)([-•*+][ \t]+)"#
+    )
+    /// Matches an ordered list prefix on a line body:
+    /// group 1 = leading indent, group 2 = digits + `.`/`)` + space/tab.
+    private static let orderedListPrefixRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]*)(\d+[.)][ \t]+)"#
+    )
+
+    private func clampedSelectionRange(_ range: NSRange, in nsText: NSString) -> NSRange {
+        let loc = min(max(range.location, 0), nsText.length)
+        let len = min(max(range.length, 0), nsText.length - loc)
+        return NSRange(location: loc, length: len)
+    }
+
+    private func lineBodyString(from rawLine: String) -> String {
+        if rawLine.hasSuffix("\r\n") {
+            return String(rawLine.dropLast(2))
+        }
+        if rawLine.hasSuffix("\n") || rawLine.hasSuffix("\r") {
+            return String(rawLine.dropLast(1))
+        }
+        return rawLine
+    }
+
+    private func firstSelectedLineBody(in nsText: NSString, range: NSRange) -> String {
+        let safeRange = clampedSelectionRange(range, in: nsText)
+        let lineRange = nsText.lineRange(for: NSRange(location: safeRange.location, length: 0))
+        return lineBodyString(from: nsText.substring(with: lineRange))
+    }
+
+    func isSelectionStrikethrough(in textView: NSTextView) -> Bool {
+        isSelectionStrikethrough(in: textView.string as NSString, range: textView.selectedRange())
+    }
+
+    func isSelectionInlineCode(in textView: NSTextView) -> Bool {
+        isSelectionInlineCode(in: textView.string as NSString, range: textView.selectedRange())
+    }
+
+    func currentSelectionHeadingLevel(in nsText: NSString, range: NSRange) -> Int {
+        let lineBody = firstSelectedLineBody(in: nsText, range: range)
+        let trimmed = lineBody.drop(while: { $0 == " " || $0 == "\t" })
+        var level = 0
+        for ch in trimmed {
+            if ch == "#" {
+                level += 1
+                if level > 6 { return 0 }
+            } else {
+                break
+            }
+        }
+        guard (1...6).contains(level) else { return 0 }
+        let rest = trimmed.dropFirst(level)
+        return (rest.first == " " || rest.first == "\t") ? level : 0
+    }
+
+    func currentSelectionHeadingLevel(in textView: NSTextView) -> Int {
+        currentSelectionHeadingLevel(in: textView.string as NSString, range: textView.selectedRange())
+    }
+
     func isSelectionHeading(level: Int, in nsText: NSString, range: NSRange) -> Bool {
-        let lineRange = nsText.lineRange(for: range)
-        let line = nsText.substring(with: lineRange)
-        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedLine.hasPrefix(String(repeating: "#", count: level) + " ")
+        currentSelectionHeadingLevel(in: nsText, range: range) == level
+    }
+
+    func isSelectionTaskList(in nsText: NSString, range: NSRange) -> Bool {
+        let body = firstSelectedLineBody(in: nsText, range: range)
+        let nsBody = body as NSString
+        return Self.taskListPrefixRegex.firstMatch(
+            in: body,
+            options: [],
+            range: NSRange(location: 0, length: nsBody.length)
+        ) != nil
+    }
+
+    func isSelectionTaskList(in textView: NSTextView) -> Bool {
+        isSelectionTaskList(in: textView.string as NSString, range: textView.selectedRange())
+    }
+
+    func isSelectionUnorderedList(in nsText: NSString, range: NSRange) -> Bool {
+        guard !isSelectionTaskList(in: nsText, range: range) else { return false }
+        let body = firstSelectedLineBody(in: nsText, range: range)
+        let nsBody = body as NSString
+        return Self.unorderedListPrefixRegex.firstMatch(
+            in: body,
+            options: [],
+            range: NSRange(location: 0, length: nsBody.length)
+        ) != nil
+    }
+
+    func isSelectionUnorderedList(in textView: NSTextView) -> Bool {
+        isSelectionUnorderedList(in: textView.string as NSString, range: textView.selectedRange())
+    }
+
+    func isSelectionOrderedList(in nsText: NSString, range: NSRange) -> Bool {
+        guard !isSelectionTaskList(in: nsText, range: range) else { return false }
+        let body = firstSelectedLineBody(in: nsText, range: range)
+        let nsBody = body as NSString
+        return Self.orderedListPrefixRegex.firstMatch(
+            in: body,
+            options: [],
+            range: NSRange(location: 0, length: nsBody.length)
+        ) != nil
+    }
+
+    func isSelectionOrderedList(in textView: NSTextView) -> Bool {
+        isSelectionOrderedList(in: textView.string as NSString, range: textView.selectedRange())
     }
 
     func isSelectionList(in nsText: NSString, range: NSRange) -> Bool {
-        let lineRange = nsText.lineRange(for: range)
-        let line = nsText.substring(with: lineRange)
-        return line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ")
-            || line.hasPrefix("\t• ") || line.hasPrefix("1. ")
+        isSelectionTaskList(in: nsText, range: range)
+            || isSelectionUnorderedList(in: nsText, range: range)
+            || isSelectionOrderedList(in: nsText, range: range)
     }
 
     func isSelectionBlockquote(in nsText: NSString, range: NSRange) -> Bool {
-        let lineRange = nsText.lineRange(for: range)
-        let line = nsText.substring(with: lineRange)
-        return line.hasPrefix("> ")
+        let body = firstSelectedLineBody(in: nsText, range: range)
+        let trimmed = body.drop(while: { $0 == " " || $0 == "\t" })
+        return trimmed.hasPrefix("> ") || trimmed == ">"
+    }
+
+    func isSelectionBlockquote(in textView: NSTextView) -> Bool {
+        isSelectionBlockquote(in: textView.string as NSString, range: textView.selectedRange())
     }
 
     private func applyHeading(level: Int) {
@@ -285,6 +396,159 @@ extension NativeTextViewWrapper.Coordinator {
 
     @objc func didMarkdownOrderedList(_ sender: Any?) {
         applyList(prefix: "1. ")
+    }
+
+    /// Toggles GFM task list (`- [ ] `) across the selected line(s) by editing
+    /// only leading prefixes so inline attributes (including `.wikiLinkID`) stay
+    /// intact. Toggles off `- [ ] ` / `- [x] ` when all selected content lines
+    /// are already task items, and switches cleanly from `- ` / `1. ` prefixes.
+    @objc func didMarkdownTaskList(_ sender: Any?) {
+        guard let tv = textView, let storage = tv.textStorage else { return }
+        let nsText = tv.string as NSString
+        let selRange = clampedSelectionRange(tv.selectedRange(), in: nsText)
+        let blockRange = nsText.lineRange(for: selRange)
+
+        var lineRanges: [NSRange] = []
+        if blockRange.length == 0 {
+            lineRanges.append(blockRange)
+        } else {
+            var cursor = blockRange.location
+            let blockEnd = NSMaxRange(blockRange)
+            while cursor < blockEnd {
+                let lineRange = nsText.lineRange(for: NSRange(location: cursor, length: 0))
+                lineRanges.append(lineRange)
+                let next = NSMaxRange(lineRange)
+                if next <= cursor { break }
+                cursor = next
+            }
+        }
+        guard !lineRanges.isEmpty else { return }
+
+        struct LineInfo {
+            let range: NSRange
+            let body: String
+            let indentLength: Int
+            let taskPrefixRange: NSRange?
+            let otherListPrefixRange: NSRange?
+            var isBlank: Bool { body.trimmingCharacters(in: .whitespaces).isEmpty }
+        }
+
+        let lines: [LineInfo] = lineRanges.map { lineRange in
+            let body = lineBodyString(from: nsText.substring(with: lineRange))
+            let nsBody = body as NSString
+            let bodyFullRange = NSRange(location: 0, length: nsBody.length)
+
+            var indentLength = 0
+            while indentLength < nsBody.length {
+                let ch = nsBody.character(at: indentLength)
+                if ch == 0x20 || ch == 0x09 {
+                    indentLength += 1
+                } else {
+                    break
+                }
+            }
+
+            if let match = Self.taskListPrefixRegex.firstMatch(in: body, options: [], range: bodyFullRange) {
+                let local = match.range(at: 2)
+                let global = NSRange(location: lineRange.location + local.location, length: local.length)
+                return LineInfo(
+                    range: lineRange,
+                    body: body,
+                    indentLength: indentLength,
+                    taskPrefixRange: global,
+                    otherListPrefixRange: nil
+                )
+            }
+            if let match = Self.unorderedListPrefixRegex.firstMatch(in: body, options: [], range: bodyFullRange)
+                ?? Self.orderedListPrefixRegex.firstMatch(in: body, options: [], range: bodyFullRange) {
+                let local = match.range(at: 2)
+                let global = NSRange(location: lineRange.location + local.location, length: local.length)
+                return LineInfo(
+                    range: lineRange,
+                    body: body,
+                    indentLength: indentLength,
+                    taskPrefixRange: nil,
+                    otherListPrefixRange: global
+                )
+            }
+            return LineInfo(
+                range: lineRange,
+                body: body,
+                indentLength: indentLength,
+                taskPrefixRange: nil,
+                otherListPrefixRange: nil
+            )
+        }
+
+        let hasNonBlankLines = lines.contains { !$0.isBlank }
+        let targetLines = hasNonBlankLines ? lines.filter { !$0.isBlank } : lines
+        let allAreTaskItems = !targetLines.isEmpty && targetLines.allSatisfy { $0.taskPrefixRange != nil }
+
+        var edits: [(range: NSRange, replacement: String)] = []
+        if allAreTaskItems {
+            for line in targetLines {
+                if let prefixRange = line.taskPrefixRange {
+                    edits.append((prefixRange, ""))
+                }
+            }
+        } else {
+            for line in targetLines {
+                if line.taskPrefixRange != nil {
+                    continue
+                } else if let otherPrefix = line.otherListPrefixRange {
+                    edits.append((otherPrefix, "- [ ] "))
+                } else {
+                    edits.append((NSRange(location: line.range.location + line.indentLength, length: 0), "- [ ] "))
+                }
+            }
+        }
+        guard !edits.isEmpty else { return }
+
+        let reversedEdits = Array(edits.reversed())
+        let orderedRanges = reversedEdits.map { NSValue(range: $0.range) }
+        let replacements = reversedEdits.map(\.replacement)
+
+        tv.breakUndoCoalescing()
+        isProgrammaticEdit = true
+        defer { isProgrammaticEdit = false }
+        guard tv.shouldChangeText(inRanges: orderedRanges, replacementStrings: replacements) else { return }
+        storage.beginEditing()
+        for edit in reversedEdits {
+            storage.replaceCharacters(in: edit.range, with: edit.replacement)
+        }
+        storage.endEditing()
+        tv.didChangeText()
+        tv.undoManager?.setActionName("Task List")
+        tv.breakUndoCoalescing()
+
+        func adjustedLocation(_ originalLoc: Int) -> Int {
+            var runningDelta = 0
+            for edit in edits {
+                let editEnd = NSMaxRange(edit.range)
+                let replLen = (edit.replacement as NSString).length
+                let delta = replLen - edit.range.length
+                if originalLoc < edit.range.location {
+                    break
+                } else if originalLoc == edit.range.location {
+                    if edit.range.length == 0 {
+                        runningDelta += delta
+                    }
+                    break
+                } else if originalLoc >= editEnd {
+                    runningDelta += delta
+                } else {
+                    return edit.range.location + runningDelta + replLen
+                }
+            }
+            return originalLoc + runningDelta
+        }
+
+        let newDocLen = (tv.string as NSString).length
+        let newStart = min(max(adjustedLocation(selRange.location), 0), newDocLen)
+        let newEnd = min(max(adjustedLocation(NSMaxRange(selRange)), newStart), newDocLen)
+        let newSelection = NSRange(location: newStart, length: newEnd - newStart)
+        tv.setSelectedRange(newSelection)
+        updateSelectionStates(tv)
     }
 
     @objc func didMarkdownBold(_ sender: Any?) {
@@ -431,26 +695,39 @@ extension NativeTextViewWrapper.Coordinator {
     @objc func didMarkdownLink(_ sender: Any?) {
         guard let tv = textView else { return }
         let range = tv.selectedRange()
-        let url = (sender as? NSNotification)?.userInfo?["url"] as? String ?? ""
+        let userInfo = (sender as? Notification)?.userInfo ?? (sender as? NSNotification)?.userInfo
+        let url = (userInfo?["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (userInfo?["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         if range.length > 0 {
-            let nsText = tv.string as NSString
-            let selected = nsText.substring(with: range)
-            let newText = "[\(selected)](\(url))"
-            // The selected text becomes the link label and survives verbatim.
-            guard replacePreservingAttributes(
-                in: range,
-                with: newText,
-                retaining: range,
-                at: 1 // past the opening "["
-            ) else { return }
-            tv.setSelectedRange(NSRange(location: range.location + (newText as NSString).length, length: 0))
+            if !title.isEmpty {
+                let newText = "[\(title)](\(url))"
+                if tv.shouldChangeText(in: range, replacementString: newText) {
+                    tv.replaceCharacters(in: range, with: newText)
+                    tv.didChangeText()
+                    tv.setSelectedRange(NSRange(location: range.location + (newText as NSString).length, length: 0))
+                }
+            } else {
+                let nsText = tv.string as NSString
+                let selected = nsText.substring(with: range)
+                let newText = "[\(selected)](\(url))"
+                // The selected text becomes the link label and survives verbatim.
+                guard replacePreservingAttributes(
+                    in: range,
+                    with: newText,
+                    retaining: range,
+                    at: 1 // past the opening "["
+                ) else { return }
+                tv.setSelectedRange(NSRange(location: range.location + (newText as NSString).length, length: 0))
+            }
         } else {
-            let insertion = "[](\(url))"
+            let label = !title.isEmpty ? title : url
+            let insertion = "[\(label)](\(url))"
             if tv.shouldChangeText(in: range, replacementString: insertion) {
                 tv.replaceCharacters(in: range, with: insertion)
                 tv.didChangeText()
-                tv.setSelectedRange(NSRange(location: range.location + 1, length: 0))
+                let caretOffset = label.isEmpty ? 1 : (insertion as NSString).length
+                tv.setSelectedRange(NSRange(location: range.location + caretOffset, length: 0))
             }
         }
     }

@@ -1,6 +1,15 @@
 import CryptoKit
 import Foundation
 
+struct InboxDraft: Codable, Equatable, Sendable {
+    let itemId: String
+    var title: String
+    var body: String
+    let baseTitle: String
+    let baseBody: String
+    var updatedAt: Date
+}
+
 /// Per-account isolated local persistence with memoized paths, lock-free I/O,
 /// in-memory caches, and serialized background writes on `ioQueue`.
 final class AccountStore {
@@ -17,6 +26,7 @@ final class AccountStore {
     private var directoryCache: [String: URL] = [:]
     private var taskDraftCache: [String: [String: TaskDraft]] = [:]
     private var reportDraftCache: [String: [String: ReportDraft]] = [:]
+    private var inboxDraftCache: [String: [String: InboxDraft]] = [:]
     private var syncCursorCache: [String: String] = [:]
     private var shownNotifsCache: [String: [String]] = [:]
     private var offlineQueueCache: [String: [OfflineOperation]] = [:]
@@ -124,6 +134,7 @@ final class AccountStore {
             self.lock.lock()
             let tCache = self.taskDraftCache
             let rCache = self.reportDraftCache
+            let iCache = self.inboxDraftCache
             self.lock.unlock()
 
             for (key, drafts) in tCache {
@@ -136,6 +147,12 @@ final class AccountStore {
                 let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
                 if parts.count == 2 {
                     self.writeAtomicallyOnIOQueue(drafts, to: self.reportDraftsURL(origin: parts[0], userId: parts[1]))
+                }
+            }
+            for (key, drafts) in iCache {
+                let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+                if parts.count == 2 {
+                    self.writeAtomicallyOnIOQueue(drafts, to: self.inboxDraftsURL(origin: parts[0], userId: parts[1]))
                 }
             }
         }
@@ -267,6 +284,68 @@ final class AccountStore {
             self.lock.lock()
             defer { self.lock.unlock() }
             return self.reportDraftCache[key] ?? [:]
+        }
+    }
+
+    // MARK: - Inbox Drafts (in-memory cached + debounced serialized ioQueue write)
+
+    private func inboxDraftsURL(origin: String, userId: String) -> URL {
+        accountDirectory(origin: origin, userId: userId).appendingPathComponent("inbox-drafts.json")
+    }
+
+    func loadInboxDrafts(origin: String, userId: String) -> [String: InboxDraft] {
+        let key = accountKey(origin: origin, userId: userId)
+        lock.lock()
+        if let cached = inboxDraftCache[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let url = inboxDraftsURL(origin: origin, userId: userId)
+        let loaded = read([String: InboxDraft].self, from: url) ?? [:]
+        lock.lock()
+        if inboxDraftCache[key] == nil {
+            inboxDraftCache[key] = loaded
+        }
+        let result = inboxDraftCache[key] ?? loaded
+        lock.unlock()
+        return result
+    }
+
+    func saveInboxDraft(_ draft: InboxDraft, origin: String, userId: String, immediate: Bool = false) {
+        let key = accountKey(origin: origin, userId: userId)
+        let url = inboxDraftsURL(origin: origin, userId: userId)
+        var existing = loadInboxDrafts(origin: origin, userId: userId)
+        lock.lock()
+        existing = inboxDraftCache[key] ?? existing
+        existing[draft.itemId] = draft
+        inboxDraftCache[key] = existing
+        lock.unlock()
+
+        scheduleWrite(key: "inbox|\(key)", delay: immediate ? 0 : 0.5, to: url) { [weak self] in
+            guard let self else { return [String: InboxDraft]() }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.inboxDraftCache[key] ?? [:]
+        }
+    }
+
+    func removeInboxDraft(itemId: String, origin: String, userId: String) {
+        let key = accountKey(origin: origin, userId: userId)
+        let url = inboxDraftsURL(origin: origin, userId: userId)
+        var existing = loadInboxDrafts(origin: origin, userId: userId)
+        lock.lock()
+        existing = inboxDraftCache[key] ?? existing
+        let removed = existing.removeValue(forKey: itemId) != nil
+        inboxDraftCache[key] = existing
+        lock.unlock()
+        guard removed else { return }
+        scheduleWrite(key: "inbox|\(key)", delay: 0, to: url) { [weak self] in
+            guard let self else { return [String: InboxDraft]() }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.inboxDraftCache[key] ?? [:]
         }
     }
 

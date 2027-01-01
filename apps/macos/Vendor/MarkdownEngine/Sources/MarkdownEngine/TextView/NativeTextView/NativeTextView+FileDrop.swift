@@ -116,11 +116,16 @@ extension NativeTextView {
             let document = (delegate as? NativeTextViewCoordinator)?.documentId
             let textAtDrop = string
             drop.files.write(from: sender.draggingPasteboard) { [weak self] urls in
-                // Still the document it was dropped on. Edited while the files were being
-                // written: the drop point has moved, so they go where the caret is.
-                guard let self, (self.delegate as? NativeTextViewCoordinator)?.documentId == document else { return }
+                // Still attached and on the same document it was dropped on. Edited while
+                // the files were being written: the drop point has moved, so they go where
+                // the caret is.
+                guard let self,
+                      self.window != nil,
+                      (self.delegate as? NativeTextViewCoordinator)?.documentId == document else {
+                    return false
+                }
                 let index = self.string == textAtDrop ? target.index : self.selectedRange().location
-                _ = self.insertDroppedFiles(urls, at: index)
+                return self.insertDroppedFiles(urls, at: index)
             }
             return true
         case .handOff:
@@ -128,7 +133,17 @@ extension NativeTextView {
                 fileDrop?.handOff(drop.files.urls)
                 return true
             }
-            drop.files.write(from: sender.draggingPasteboard) { [weak self] urls in self?.fileDrop?.handOff(urls) }
+            let document = (delegate as? NativeTextViewCoordinator)?.documentId
+            drop.files.write(from: sender.draggingPasteboard) { [weak self] urls in
+                guard let self,
+                      self.window != nil,
+                      (self.delegate as? NativeTextViewCoordinator)?.documentId == document,
+                      let fileDrop = self.fileDrop else {
+                    return false
+                }
+                fileDrop.handOff(urls)
+                return true
+            }
             return true
         case .refuse:
             return false
@@ -259,22 +274,104 @@ struct DraggedFiles {
         return base.isEmpty || base == "/" ? "Image" : base
     }
 
+    private static let dropFolderPrefix = "MarkdownEngineDrop-"
+    private static let dropFolderTTL: TimeInterval = 300
+
+    private enum PendingImagePayload: Sendable {
+        case png(Data)
+        case tiff(Data)
+    }
+
+    private static func sweepStaleDropFolders(excluding activeFolder: URL? = nil) {
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            let tempDir = fm.temporaryDirectory
+            guard let entries = try? fm.contentsOfDirectory(
+                at: tempDir,
+                includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey, .isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            let cutoff = Date().addingTimeInterval(-dropFolderTTL)
+            for entry in entries {
+                guard entry.lastPathComponent.hasPrefix(dropFolderPrefix),
+                      entry != activeFolder else { continue }
+                let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+                let timestamp = values?.contentModificationDate ?? values?.creationDate ?? .distantPast
+                if timestamp < cutoff {
+                    try? fm.removeItem(at: entry)
+                }
+            }
+        }
+    }
+
+    private static func removeTempFolderAsync(_ folder: URL) {
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    private static func scheduleTempFolderCleanup(_ folder: URL) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + dropFolderTTL) {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
     /// Writes the files into a folder of their own, then calls `finish` on the main
-    /// queue with those that arrived (none: not called).
-    func write(from pasteboard: NSPasteboard, then finish: @escaping ([URL]) -> Void) {
+    /// queue with those that arrived (none: not called). `finish` returns `true` when
+    /// the drop was accepted (temp folder is cleaned up after a safe TTL so async
+    /// embedders can finish reading), or `false` when stale/rejected (removed promptly).
+    func write(from pasteboard: NSPasteboard, then finish: @escaping ([URL]) -> Bool) {
         let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MarkdownEngineDrop-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("\(Self.dropFolderPrefix)\(UUID().uuidString)", isDirectory: true)
+        Self.sweepStaleDropFolders(excluding: folder)
+        if isImageData {
+            guard let name = urls.first?.lastPathComponent else { return }
+            // Read raw pasteboard bytes synchronously on main thread while the drag
+            // pasteboard is valid, then perform TIFF->PNG encoding and disk IO off main.
+            let payload: PendingImagePayload
+            if let png = pasteboard.data(forType: .png), !png.isEmpty {
+                payload = .png(png)
+            } else if let tiff = pasteboard.data(forType: .tiff), !tiff.isEmpty {
+                payload = .tiff(tiff)
+            } else if let fallback = PasteboardImageReader.imageData(from: pasteboard), !fallback.isEmpty {
+                payload = .png(fallback)
+            } else {
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let pngData: Data
+                switch payload {
+                case .png(let data):
+                    pngData = data
+                case .tiff(let tiff):
+                    guard let rep = NSBitmapImageRep(data: tiff),
+                          let encoded = rep.representation(using: .png, properties: [:]),
+                          !encoded.isEmpty else {
+                        return
+                    }
+                    pngData = encoded
+                }
+                do {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let url = folder.appendingPathComponent(name)
+                    try pngData.write(to: url, options: .atomic)
+                    DispatchQueue.main.async {
+                        if finish([url]) {
+                            Self.scheduleTempFolderCleanup(folder)
+                        } else {
+                            Self.removeTempFolderAsync(folder)
+                        }
+                    }
+                } catch {
+                    try? FileManager.default.removeItem(at: folder)
+                }
+            }
+            return
+        }
+        guard !promises.isEmpty else { return }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch { return }
-        if isImageData {
-            guard let name = urls.first?.lastPathComponent,
-                  let data = PasteboardImageReader.imageData(from: pasteboard) else { return }
-            let url = folder.appendingPathComponent(name)
-            guard (try? data.write(to: url)) != nil else { return }
-            finish([url])
-            return
-        }
         // Receiving can take a while (Photos exports the original): off the main queue.
         let queue = OperationQueue()
         let expected = promises.reduce(0) { $0 + max(1, $1.fileTypes.count) }
@@ -285,7 +382,13 @@ struct DraggedFiles {
                 DispatchQueue.main.async {
                     if error == nil { received.append(url) }
                     answered += 1
-                    if answered == expected, !received.isEmpty { finish(received) }
+                    if answered == expected {
+                        if !received.isEmpty, finish(received) {
+                            Self.scheduleTempFolderCleanup(folder)
+                        } else {
+                            Self.removeTempFolderAsync(folder)
+                        }
+                    }
                 }
             }
         }

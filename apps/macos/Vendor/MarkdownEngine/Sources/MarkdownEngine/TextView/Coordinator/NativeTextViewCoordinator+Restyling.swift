@@ -27,6 +27,7 @@ extension NativeTextViewCoordinator {
         isRebuildingDocument = true
         defer { isRebuildingDocument = false }
         needsDeferredRawModeRebuild = false
+        pendingRawSourceMode = nil
         needsDeferredServiceRestyle = false
         needsDeferredImageLayout = false
         // A rebuild means a different document (or a mode flip): drop the caret
@@ -217,6 +218,20 @@ extension NativeTextViewCoordinator {
         // Reconcile wide-table overlays after layout settles.
         if let nativeTextView = textView as? NativeTextView {
             nativeTextView.updateWideTableOverlays()
+        }
+
+        // Sync toolbar formatting states once `isRebuildingDocument` resets and
+        // outside SwiftUI's `updateNSView` pass so toggling Raw <-> Live or
+        // switching documents never leaves formatting buttons stuck active and
+        // never mutates SwiftUI `@State` synchronously during view update.
+        let expectedDocId = documentId
+        DispatchQueue.main.async { [weak self, weak textView] in
+            guard let self,
+                  let textView,
+                  !self.isRebuildingDocument,
+                  !self.isDismantling,
+                  self.documentId == expectedDocId else { return }
+            self.updateSelectionStates(textView)
         }
     }
 

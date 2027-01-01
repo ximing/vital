@@ -446,4 +446,33 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(cleared["startAt"] is NSNull)
         XCTAssertEqual(cleared["reminderMode"] as? String, "none")
     }
+
+    func testV10VitalSchemeCaseInsensitiveAndInboxJobsAndLinkNormalization() {
+        // Unified `vital://` parsing directly inside `VitalProtocol.parseAppRoute` (case-insensitive)
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "vital://TODOS?task=123"), .todos(listId: nil, taskId: "123"))
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "VITAL://Todos?task="), .todos(listId: nil, taskId: nil))
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "vital://inbox/jobs"), .inbox(itemId: nil))
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "/inbox/JOBS"), .inbox(itemId: nil))
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "vital://inbox/inb-42"), .inbox(itemId: "inb-42"))
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "vital://REPORTS/rep-9"), .reports(reportId: "rep-9"))
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "vital://HABITS"), .habits)
+        XCTAssertEqual(VitalProtocol.parseAppRoute(from: "vital://Schedule"), .schedule)
+        XCTAssertEqual(VitalProtocol.routePath(fromVitalURLString: "vital://todos?task=abc"), "/todos?task=abc")
+        XCTAssertNil(VitalProtocol.routePath(fromVitalURLString: "https://vital.aimo.plus/todos"))
+
+        // Link URL normalizer (`VitalMarkdownEditor.normalizedLinkURL`)
+        XCTAssertEqual(VitalMarkdownEditor.normalizedLinkURL("https://example.com/a"), "https://example.com/a")
+        XCTAssertEqual(VitalMarkdownEditor.normalizedLinkURL("http://localhost:3000"), "http://localhost:3000")
+        XCTAssertEqual(VitalMarkdownEditor.normalizedLinkURL("mailto:hi@example.com"), "mailto:hi@example.com")
+        XCTAssertEqual(VitalMarkdownEditor.normalizedLinkURL("vital://todos?task=1"), "vital://todos?task=1")
+        XCTAssertEqual(VitalMarkdownEditor.normalizedLinkURL("/api/v1/uploads/abc"), "/api/v1/uploads/abc")
+        XCTAssertEqual(VitalMarkdownEditor.normalizedLinkURL("#section-1"), "#section-1")
+        XCTAssertEqual(VitalMarkdownEditor.normalizedLinkURL("github.com/ximing/vital"), "https://github.com/ximing/vital")
+        XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("javascript:alert(1)"))
+        XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("data:text/html,hi"))
+        XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("file:///etc/passwd"))
+        XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("//evil.example/path"))
+        XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("not a url"))
+        XCTAssertNil(VitalMarkdownEditor.normalizedLinkURL("   "))
+    }
 }

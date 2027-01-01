@@ -3,6 +3,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct InboxView: View {
+    private enum PendingInboxAction {
+        case exitEditing
+        case switchItem(String)
+        case openInboxDeepLink(String)
+        case openVitalURL(String)
+        case changeFilter(InboxFilterStatus)
+        case changeTagFilter(String?)
+        case updateStatus(InboxItem, String)
+        case convertToTask(InboxItem)
+        case deleteItem(InboxItem)
+    }
+
     @ObservedObject var store: VitalStore
     @State private var fontSize: CGFloat = 14.5
     @State private var searchText: String = ""
@@ -10,10 +22,15 @@ struct InboxView: View {
     @State private var editingMode: Bool = false
     @State private var inboxEditorDirty: Bool = false
     @State private var showDiscardEditAlert: Bool = false
-    @State private var pendingInboxSwitchId: String? = nil
+    @State private var pendingInboxAction: PendingInboxAction? = nil
     @State private var showTagPicker: Bool = false
     @State private var convertingItem: InboxItem?
     @FocusState private var searchFocused: Bool
+
+    private var isCurrentEditorDirty: Bool {
+        guard editingMode, let currentId = store.selectedInboxId else { return false }
+        return inboxEditorDirty || store.loadInboxDraft(itemId: currentId) != nil
+    }
 
     private var selectedItem: InboxItem? {
         if let detail = store.selectedInboxDetail, detail.id == store.selectedInboxId {
@@ -78,26 +95,48 @@ struct InboxView: View {
             handleDrop(providers)
             return true
         }
-        .onChange(of: store.selectedInboxId) { _, _ in
-            editingMode = false
-            inboxEditorDirty = false
-            pendingInboxSwitchId = nil
+        .onAppear {
+            restoreDraftIfNeeded(for: store.selectedInboxId)
+        }
+        .onChange(of: store.selectedInboxId) { _, nextId in
+            pendingInboxAction = nil
             showTagPicker = false
             if store.isInspectorOpen(in: .inbox) {
                 store.closeTaskInspector()
             }
+            // Preserve any saved draft on the previous item (e.g. external deep-link / ⌘K switch).
+            if let nextId, !store.loadingInboxBody, selectedItem?.id == nextId, store.loadInboxDraft(itemId: nextId) != nil {
+                editingMode = true
+                inboxEditorDirty = true
+            } else {
+                editingMode = false
+                inboxEditorDirty = false
+            }
+        }
+        .onChange(of: store.loadingInboxBody) { _, isLoading in
+            if !isLoading {
+                restoreDraftIfNeeded(for: store.selectedInboxId)
+            }
+        }
+        .onChange(of: store.selectedInboxDetail?.id) { _, detailId in
+            if !store.loadingInboxBody {
+                restoreDraftIfNeeded(for: detailId)
+            }
         }
         .alert("放弃未保存的修改？", isPresented: $showDiscardEditAlert) {
             Button("继续编辑", role: .cancel) {
-                pendingInboxSwitchId = nil
+                pendingInboxAction = nil
             }
             Button("放弃修改", role: .destructive) {
-                let targetId = pendingInboxSwitchId
-                pendingInboxSwitchId = nil
+                let action = pendingInboxAction
+                pendingInboxAction = nil
+                if let currentId = store.selectedInboxId {
+                    store.clearLocalInboxDraft(itemId: currentId)
+                }
                 inboxEditorDirty = false
                 editingMode = false
-                if let targetId {
-                    Task { await store.selectInboxItem(targetId) }
+                if let action {
+                    performPendingAction(action)
                 }
             }
         } message: {
@@ -163,11 +202,17 @@ struct InboxView: View {
                         ForEach(InboxFilterStatus.allCases) { status in
                             let active = store.inboxFilter == status
                             Button(status.label) {
-                                if store.isInspectorOpen(in: .inbox) {
-                                    store.closeTaskInspector()
+                                if editingMode {
+                                    guard status != store.inboxFilter else { return }
+                                    guardOrPerform(.changeFilter(status))
+                                } else {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
+                                    if store.isInspectorOpen(in: .inbox) {
+                                        store.closeTaskInspector()
+                                    }
+                                    store.inboxFilter = status
+                                    Task { await store.loadInbox(reset: true) }
                                 }
-                                store.inboxFilter = status
-                                Task { await store.loadInbox(reset: true) }
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 12, weight: active ? .semibold : .regular))
@@ -240,11 +285,17 @@ struct InboxView: View {
     private func tagFilterChip(id: String?, title: String) -> some View {
         let active = store.inboxTagFilter == id
         return Button(title) {
-            if store.isInspectorOpen(in: .inbox) {
-                store.closeTaskInspector()
+            if editingMode {
+                guard id != store.inboxTagFilter else { return }
+                guardOrPerform(.changeTagFilter(id))
+            } else {
+                VitalMarkdownEditorRegistry.commitActiveIME()
+                if store.isInspectorOpen(in: .inbox) {
+                    store.closeTaskInspector()
+                }
+                store.inboxTagFilter = id
+                Task { await store.loadInbox(reset: true) }
             }
-            store.inboxTagFilter = id
-            Task { await store.loadInbox(reset: true) }
         }
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: active ? .semibold : .regular))
@@ -254,29 +305,80 @@ struct InboxView: View {
         .background(active ? Theme.selected : Theme.surfaceMuted.opacity(0.6), in: Capsule())
     }
 
-    private func requestExitEditing(switchToItemId: String?) {
+    private func restoreDraftIfNeeded(for itemId: String?) {
+        guard !editingMode,
+              !store.loadingInboxBody,
+              let itemId,
+              selectedItem?.id == itemId,
+              store.loadInboxDraft(itemId: itemId) != nil else {
+            return
+        }
+        editingMode = true
+        inboxEditorDirty = true
+    }
+
+    private func guardOrPerform(_ action: PendingInboxAction) {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
-        if inboxEditorDirty {
-            pendingInboxSwitchId = switchToItemId
+        if editingMode && isCurrentEditorDirty {
+            pendingInboxAction = action
             showDiscardEditAlert = true
         } else {
-            editingMode = false
-            inboxEditorDirty = false
-            if let targetId = switchToItemId {
-                Task { await store.selectInboxItem(targetId) }
+            if editingMode, let currentId = store.selectedInboxId {
+                store.clearLocalInboxDraft(itemId: currentId)
             }
+            performPendingAction(action)
+        }
+    }
+
+    private func performPendingAction(_ action: PendingInboxAction) {
+        inboxEditorDirty = false
+        editingMode = false
+        switch action {
+        case .exitEditing:
+            break
+        case .switchItem(let targetId):
+            Task { await store.selectInboxItem(targetId) }
+        case .openInboxDeepLink(let targetId):
+            Task { await store.openInboxItemDeepLink(itemId: targetId) }
+        case .openVitalURL(let routePath):
+            store.openFromNotificationURL(routePath)
+        case .changeFilter(let status):
+            if store.isInspectorOpen(in: .inbox) {
+                store.closeTaskInspector()
+            }
+            store.inboxFilter = status
+            Task { await store.loadInbox(reset: true) }
+        case .changeTagFilter(let tagId):
+            if store.isInspectorOpen(in: .inbox) {
+                store.closeTaskInspector()
+            }
+            store.inboxTagFilter = tagId
+            Task { await store.loadInbox(reset: true) }
+        case .updateStatus(let item, let nextStatus):
+            Task { await store.updateInboxStatus(item, status: nextStatus) }
+        case .convertToTask(let item):
+            convertingItem = item
+        case .deleteItem(let item):
+            if store.isInspectorOpen(in: .inbox) {
+                store.closeTaskInspector()
+            }
+            store.clearLocalInboxDraft(itemId: item.id)
+            Task { await store.deleteInboxItem(item) }
         }
     }
 
     private func inboxRow(_ item: InboxItem) -> some View {
         let active = store.selectedInboxId == item.id
+        let hasDraft = store.inboxDrafts[item.id] != nil
         return Button {
             if store.selectedInboxId == item.id && editingMode {
                 return
             }
             if editingMode {
-                requestExitEditing(switchToItemId: item.id)
+                guardOrPerform(.switchItem(item.id))
             } else {
+                VitalMarkdownEditorRegistry.commitActiveIME()
                 Task { await store.selectInboxItem(item.id) }
             }
         } label: {
@@ -293,6 +395,16 @@ struct InboxView: View {
                         .foregroundStyle(Theme.ink)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                    if hasDraft {
+                        Spacer(minLength: 4)
+                        Text("草稿")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.warning)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Theme.warningSoft, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
 
                 if let excerpt = item.excerpt, !excerpt.isEmpty {
@@ -332,27 +444,47 @@ struct InboxView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(item.status == "later" ? "移回未读" : "稍后读") {
-                Task { await store.updateInboxStatus(item, status: item.status == "later" ? "unread" : "later") }
+                let nextStatus = item.status == "later" ? "unread" : "later"
+                if editingMode && item.id == store.selectedInboxId {
+                    guardOrPerform(.updateStatus(item, nextStatus))
+                } else {
+                    Task { await store.updateInboxStatus(item, status: nextStatus) }
+                }
             }
             Button(item.status == "archived" ? "取消归档" : "归档") {
-                Task { await store.updateInboxStatus(item, status: item.status == "archived" ? "unread" : "archived") }
+                let nextStatus = item.status == "archived" ? "unread" : "archived"
+                if editingMode && item.id == store.selectedInboxId {
+                    guardOrPerform(.updateStatus(item, nextStatus))
+                } else {
+                    Task { await store.updateInboxStatus(item, status: nextStatus) }
+                }
             }
             if item.status != "converted" {
                 Button("转为待办…") {
-                    convertingItem = item
+                    if editingMode && item.id == store.selectedInboxId {
+                        guardOrPerform(.convertToTask(item))
+                    } else {
+                        convertingItem = item
+                    }
                 }
             } else if let tid = item.convertedTaskId {
                 Button("查看关联待办") {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     Task { await store.openTaskInspector(taskId: tid, in: .inbox) }
                 }
             }
             Divider()
             Button("删除", role: .destructive) {
-                if store.isInspectorOpen(in: .inbox) {
-                    store.closeTaskInspector()
+                if editingMode && item.id == store.selectedInboxId {
+                    guardOrPerform(.deleteItem(item))
+                } else {
+                    if store.isInspectorOpen(in: .inbox) {
+                        store.closeTaskInspector()
+                    }
+                    store.clearLocalInboxDraft(itemId: item.id)
+                    Task { await store.deleteInboxItem(item) }
                 }
-                Task { await store.deleteInboxItem(item) }
             }
         }
     }
@@ -364,14 +496,24 @@ struct InboxView: View {
                 HStack(spacing: 7) {
                     if !compactBar {
                         Button(item.status == "later" ? "移回未读" : "稍后读") {
-                            Task { await store.updateInboxStatus(item, status: item.status == "later" ? "unread" : "later") }
+                            let nextStatus = item.status == "later" ? "unread" : "later"
+                            if editingMode {
+                                guardOrPerform(.updateStatus(item, nextStatus))
+                            } else {
+                                Task { await store.updateInboxStatus(item, status: nextStatus) }
+                            }
                         }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
 
                         Button(item.status == "archived" ? "取消归档" : "归档") {
-                            Task { await store.updateInboxStatus(item, status: item.status == "archived" ? "unread" : "archived") }
+                            let nextStatus = item.status == "archived" ? "unread" : "archived"
+                            if editingMode {
+                                guardOrPerform(.updateStatus(item, nextStatus))
+                            } else {
+                                Task { await store.updateInboxStatus(item, status: nextStatus) }
+                            }
                         }
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                         .lineLimit(1)
@@ -380,8 +522,9 @@ struct InboxView: View {
 
                     Button {
                         if editingMode {
-                            requestExitEditing(switchToItemId: nil)
+                            guardOrPerform(.exitEditing)
                         } else {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
                             editingMode = true
                         }
                     } label: {
@@ -414,6 +557,7 @@ struct InboxView: View {
 
                     if item.status == "converted", let taskId = item.convertedTaskId {
                         Button {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
                             NSApp.keyWindow?.makeFirstResponder(nil)
                             Task { await store.openTaskInspector(taskId: taskId, in: .inbox) }
                         } label: {
@@ -424,7 +568,11 @@ struct InboxView: View {
                         .fixedSize(horizontal: true, vertical: false)
                     } else {
                         Button {
-                            convertingItem = item
+                            if editingMode {
+                                guardOrPerform(.convertToTask(item))
+                            } else {
+                                convertingItem = item
+                            }
                         } label: {
                             Label("转待办", systemImage: "checklist")
                         }
@@ -436,12 +584,22 @@ struct InboxView: View {
                     Menu {
                         if compactBar {
                             Button {
-                                Task { await store.updateInboxStatus(item, status: item.status == "later" ? "unread" : "later") }
+                                let nextStatus = item.status == "later" ? "unread" : "later"
+                                if editingMode {
+                                    guardOrPerform(.updateStatus(item, nextStatus))
+                                } else {
+                                    Task { await store.updateInboxStatus(item, status: nextStatus) }
+                                }
                             } label: {
                                 Label(item.status == "later" ? "移回未读" : "稍后读", systemImage: "clock")
                             }
                             Button {
-                                Task { await store.updateInboxStatus(item, status: item.status == "archived" ? "unread" : "archived") }
+                                let nextStatus = item.status == "archived" ? "unread" : "archived"
+                                if editingMode {
+                                    guardOrPerform(.updateStatus(item, nextStatus))
+                                } else {
+                                    Task { await store.updateInboxStatus(item, status: nextStatus) }
+                                }
                             } label: {
                                 Label(item.status == "archived" ? "取消归档" : "归档", systemImage: "archivebox")
                             }
@@ -465,10 +623,15 @@ struct InboxView: View {
                         Button("减小字号 (A-)") { fontSize = max(12, fontSize - 1) }
                         Divider()
                         Button("删除收集条目", role: .destructive) {
-                            if store.isInspectorOpen(in: .inbox) {
-                                store.closeTaskInspector()
+                            if editingMode {
+                                guardOrPerform(.deleteItem(item))
+                            } else {
+                                if store.isInspectorOpen(in: .inbox) {
+                                    store.closeTaskInspector()
+                                }
+                                store.clearLocalInboxDraft(itemId: item.id)
+                                Task { await store.deleteInboxItem(item) }
                             }
-                            Task { await store.deleteInboxItem(item) }
                         }
                     } label: {
                         Image(systemName: "ellipsis")
@@ -580,8 +743,14 @@ struct InboxView: View {
                         store: store,
                         hasUnsavedChanges: $inboxEditorDirty,
                         onRequestCancel: {
-                            pendingInboxSwitchId = nil
+                            pendingInboxAction = .exitEditing
                             showDiscardEditAlert = true
+                        },
+                        onOpenInboxEntity: { targetId in
+                            guardOrPerform(.openInboxDeepLink(targetId))
+                        },
+                        onOpenVitalURL: { routePath in
+                            guardOrPerform(.openVitalURL(routePath))
                         },
                         onClose: {
                             inboxEditorDirty = false
@@ -964,17 +1133,21 @@ private struct ConvertInboxSheet: View {
 }
 
 /// Isolated inbox article editor so typing never re-renders the sidebar list,
-/// stays in edit mode if PATCH fails, and only sends `markdown` when body was actually modified.
+/// stays in edit mode if PATCH fails, persists local unsaved drafts across window closes/tab switches,
+/// and only sends `markdown` when body was actually modified.
 private struct InboxEditorPane: View {
     let item: InboxItem
     let initialBody: String
     @ObservedObject var store: VitalStore
     @Binding var hasUnsavedChanges: Bool
     let onRequestCancel: () -> Void
+    let onOpenInboxEntity: (String) -> Void
+    let onOpenVitalURL: (String) -> Void
     let onClose: () -> Void
 
     @State private var editTitle: String
     @State private var editBody: String
+    @State private var restoredFromDraft: Bool
     @State private var saving: Bool = false
 
     init(
@@ -983,6 +1156,8 @@ private struct InboxEditorPane: View {
         store: VitalStore,
         hasUnsavedChanges: Binding<Bool>,
         onRequestCancel: @escaping () -> Void,
+        onOpenInboxEntity: @escaping (String) -> Void,
+        onOpenVitalURL: @escaping (String) -> Void,
         onClose: @escaping () -> Void
     ) {
         self.item = item
@@ -990,9 +1165,33 @@ private struct InboxEditorPane: View {
         self.store = store
         self._hasUnsavedChanges = hasUnsavedChanges
         self.onRequestCancel = onRequestCancel
+        self.onOpenInboxEntity = onOpenInboxEntity
+        self.onOpenVitalURL = onOpenVitalURL
         self.onClose = onClose
-        self._editTitle = State(initialValue: item.title)
-        self._editBody = State(initialValue: initialBody)
+        let existingDraft = store.loadInboxDraft(itemId: item.id)
+        self._editTitle = State(initialValue: existingDraft?.title ?? item.title)
+        self._editBody = State(initialValue: existingDraft?.body ?? initialBody)
+        self._restoredFromDraft = State(initialValue: existingDraft != nil)
+    }
+
+    private func syncDraftState(title nextTitle: String, body nextBody: String) {
+        let isDirty = (nextTitle != item.title || nextBody != initialBody)
+        hasUnsavedChanges = isDirty
+        if isDirty {
+            store.saveLocalInboxDraft(
+                InboxDraft(
+                    itemId: item.id,
+                    title: nextTitle,
+                    body: nextBody,
+                    baseTitle: item.title,
+                    baseBody: initialBody,
+                    updatedAt: Date()
+                )
+            )
+        } else {
+            restoredFromDraft = false
+            store.clearLocalInboxDraft(itemId: item.id)
+        }
     }
 
     private var titleBinding: Binding<String> {
@@ -1000,7 +1199,7 @@ private struct InboxEditorPane: View {
             get: { editTitle },
             set: { next in
                 editTitle = next
-                hasUnsavedChanges = (next != item.title || editBody != initialBody)
+                syncDraftState(title: next, body: editBody)
             }
         )
     }
@@ -1010,14 +1209,33 @@ private struct InboxEditorPane: View {
             get: { editBody },
             set: { next in
                 editBody = next
-                hasUnsavedChanges = (editTitle != item.title || next != initialBody)
+                syncDraftState(title: editTitle, body: next)
             }
         )
     }
 
     var body: some View {
         let inspectorOpen = store.isInspectorOpen(in: .inbox)
+        let isDirtyNow = hasUnsavedChanges || restoredFromDraft
         VStack(alignment: .leading, spacing: 12) {
+            if isDirtyNow {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Theme.warning)
+                            .frame(width: 6, height: 6)
+                        Text(restoredFromDraft ? "已恢复未保存草稿" : "未保存")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.warning)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Theme.warningSoft, in: Capsule())
+
+                    Spacer()
+                }
+            }
+
             TextField("标题", text: titleBinding)
                 .textFieldStyle(.plain)
                 .font(.system(size: 20, weight: .bold))
@@ -1035,14 +1253,18 @@ private struct InboxEditorPane: View {
                 showToolbar: true,
                 showSourceToggle: true,
                 onOpenEntity: { kind, id in
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     if kind == "task" {
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         Task { await store.openTaskInspector(taskId: id, in: .inbox) }
                     } else if kind == "inbox" {
-                        store.openFromNotificationURL("/inbox/\(id)")
+                        onOpenInboxEntity(id)
                     }
                 },
-                onOpenVitalURL: { store.openFromNotificationURL($0) },
+                onOpenVitalURL: { routePath in
+                    VitalMarkdownEditorRegistry.commitActiveIME()
+                    onOpenVitalURL(routePath)
+                },
                 resolveUploadURL: { attId in
                     await store.resolveUploadURL(attachmentId: attId)
                 },
@@ -1054,18 +1276,22 @@ private struct InboxEditorPane: View {
                         ownerType: "inbox",
                         ownerId: item.id
                     )
-                }
+                },
+                onUploadError: { store.showToast($0, isError: true) }
             )
             .id(item.id)
             HStack {
                 Spacer()
-                Button("取消") {
+                Button(isDirtyNow ? "放弃草稿" : "取消") {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     if editTitle != item.title || editBody != initialBody {
                         hasUnsavedChanges = true
                         onRequestCancel()
                     } else {
+                        restoredFromDraft = false
                         hasUnsavedChanges = false
+                        store.clearLocalInboxDraft(itemId: item.id)
                         onClose()
                     }
                 }
@@ -1084,7 +1310,12 @@ private struct InboxEditorPane: View {
         }
         .padding(20)
         .onAppear {
-            hasUnsavedChanges = (editTitle != item.title || editBody != initialBody)
+            let isDirty = (editTitle != item.title || editBody != initialBody)
+            hasUnsavedChanges = isDirty
+            if !isDirty && restoredFromDraft {
+                restoredFromDraft = false
+                store.clearLocalInboxDraft(itemId: item.id)
+            }
         }
         .onDisappear {
             hasUnsavedChanges = false
@@ -1092,11 +1323,14 @@ private struct InboxEditorPane: View {
     }
 
     private func commit() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         let cleanTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty, !saving else { return }
         if cleanTitle == item.title && editBody == initialBody {
+            restoredFromDraft = false
             hasUnsavedChanges = false
+            store.clearLocalInboxDraft(itemId: item.id)
             onClose()
             return
         }
@@ -1110,7 +1344,9 @@ private struct InboxEditorPane: View {
             defer { saving = false }
             let ok = await store.updateInboxItem(item, fields: fields)
             if ok {
+                restoredFromDraft = false
                 hasUnsavedChanges = false
+                store.clearLocalInboxDraft(itemId: item.id)
                 onClose()
             }
         }

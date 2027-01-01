@@ -1729,6 +1729,238 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(store.habits.first(where: { $0.id == countHabit.id })?.todayDone, 1)
         XCTAssertEqual(store.habitCheckins[countHabit.id]?[todayKey], 1)
     }
+
+    func testV10InboxDraftPersistenceTagEvictionAndDetachedReportFlush() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-v10-drafts-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // 1. AccountStore InboxDraft persistence & account isolation
+        let accountStore = AccountStore(baseDirectory: tempDir)
+        let draft = InboxDraft(
+            itemId: "inb-1",
+            title: "新标题",
+            body: "草稿正文",
+            baseTitle: "原标题",
+            baseBody: "原正文",
+            updatedAt: Date()
+        )
+        accountStore.saveInboxDraft(draft, origin: "https://a.test", userId: "u1", immediate: true)
+        accountStore.flushAllSync()
+
+        let reloaded = AccountStore(baseDirectory: tempDir)
+        XCTAssertEqual(reloaded.loadInboxDrafts(origin: "https://a.test", userId: "u1")["inb-1"]?.title, "新标题")
+        XCTAssertNil(reloaded.loadInboxDrafts(origin: "https://a.test", userId: "u2")["inb-1"])
+
+        // 2. VitalStore: InboxDraft does NOT stall hasUnsavedWork; updateInboxItem evicts tag-filtered items and clears draft
+        let nowISO = "2027-01-01T08:00:00Z"
+        let inboxItem = InboxItem(
+            id: "inb-1",
+            title: "原标题",
+            outcomeId: nil,
+            originalUrl: nil,
+            canonicalUrl: nil,
+            extractedText: nil,
+            excerpt: "原正文",
+            byline: nil,
+            siteName: nil,
+            status: "unread",
+            source: "manual",
+            capturedAt: nowISO,
+            readAt: nil,
+            convertedTaskId: nil,
+            tagIds: ["tag-a"],
+            assets: nil,
+            deletedAt: nil,
+            createdAt: nowISO,
+            updatedAt: nowISO
+        )
+        var markdownRequested = false
+        var reportPatchHit = false
+        MockVitalStoreAPIProtocol.setHandler { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if method == "PATCH", path == "/api/v1/inbox/inb-1" {
+                let body = readRequestJSONBody(req)
+                let tags = (body["tagIds"] as? [String]) ?? ["tag-a"]
+                let title = (body["title"] as? String) ?? "新标题"
+                let tagsJSON = tags.map { "\"\($0)\"" }.joined(separator: ",")
+                let json = """
+                {
+                  "id": "inb-1", "title": "\(title)", "source": "manual", "status": "unread",
+                  "capturedAt": "\(nowISO)", "excerpt": "草稿正文", "tagIds": [\(tagsJSON)],
+                  "createdAt": "\(nowISO)", "updatedAt": "2027-01-01T08:01:00Z"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            if method == "GET", path == "/api/v1/inbox/inb-1/markdown" {
+                markdownRequested = true
+                return (503, Data("{}".utf8))
+            }
+            if method == "PATCH", path == "/api/v1/reports/rep-1" {
+                reportPatchHit = true
+                let json = """
+                {
+                  "id": "rep-1", "type": "weekly", "periodStart": "2026-12-28", "periodEnd": "2027-01-04",
+                  "title": "周报", "revision": 2, "bodyMd": "已自动保存内容",
+                  "createdAt": "\(nowISO)", "updatedAt": "2027-01-01T08:05:00Z"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            return (404, Data("{}".utf8))
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        store.inboxItems = [inboxItem]
+        store.selectedInboxId = "inb-1"
+        store.selectedInboxDetail = inboxItem
+        store.inboxTagFilter = "tag-a"
+
+        store.saveLocalInboxDraft(draft)
+        XCTAssertNotNil(store.loadInboxDraft(itemId: "inb-1"))
+        XCTAssertFalse(store.hasUnsavedWork, "Manual-save inbox draft must not trigger 5s auto-save close stall")
+
+        // 2a. Saving title/markdown while keeping active filter tag updates UI immediately (resilient to 503 GET /markdown) and clears local draft
+        let updatedBodyOK = await store.updateInboxItem(inboxItem, fields: ["title": "新标题", "markdown": "草稿正文", "tagIds": ["tag-a"]])
+        XCTAssertTrue(updatedBodyOK)
+        XCTAssertNil(store.loadInboxDraft(itemId: "inb-1"), "Saving inbox title/markdown must clear local draft")
+        XCTAssertEqual(store.selectedInboxMarkdown, "草稿正文", "Submitted markdown must update UI immediately without blocking on secondary GET")
+        XCTAssertEqual(store.inboxItems.count, 1)
+
+        // 2b. Removing active inboxTagFilter tag evicts item from filtered list and clears stale selection
+        let evictedOK = await store.updateInboxItem(inboxItem, fields: ["tagIds": ["tag-b"]])
+        XCTAssertTrue(evictedOK)
+        XCTAssertTrue(store.inboxItems.isEmpty, "Removing active inboxTagFilter tag must evict item from filtered list")
+        XCTAssertNil(store.selectedInboxId)
+        XCTAssertEqual(store.selectedInboxMarkdown, "")
+        _ = markdownRequested
+
+        // 3. P1-9: flushDetachedReportEdit clears reportDrafts and fires onDraftsClearedWhileWindowHidden without clobbering another selectedReport
+        let reportA = ReportListItem(
+            id: "rep-1", type: .weekly, periodStart: "2026-12-28", periodEnd: "2027-01-04",
+            title: "周报", revision: 1, snapshotAt: nil, createdAt: nowISO, updatedAt: nowISO
+        )
+        let reportB = VitalReport(
+            id: "rep-2", type: .monthly, periodStart: "2027-01-01", periodEnd: "2027-02-01",
+            title: "月报", revision: 1, snapshotAt: nil, createdAt: nowISO, updatedAt: nowISO, bodyMd: "月报正文", embeds: nil
+        )
+        store.reportList = [reportA]
+        store.selectedReport = reportB
+        store.windowVisible = false
+        var draftsClearedCallbackCount = 0
+        store.onDraftsClearedWhileWindowHidden = { draftsClearedCallbackCount += 1 }
+        store.saveReportDraft(reportId: "rep-1", title: "周报", bodyMd: "已自动保存内容", baseRevision: 1, immediate: true)
+
+        store.flushDetachedReportEdit(
+            reportId: "rep-1",
+            periodType: "weekly",
+            periodKey: "2026-12-28",
+            content: "已自动保存内容",
+            baseUpdatedAt: nowISO
+        )
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        XCTAssertTrue(reportPatchHit, "flushDetachedReportEdit must PATCH dirty report in background")
+        XCTAssertNil(store.reportDrafts["rep-1"], "Successful detached report flush must clear reportDrafts")
+        XCTAssertEqual(store.selectedReport?.id, "rep-2", "Background report flush must not clobber newly selected report")
+        XCTAssertGreaterThanOrEqual(draftsClearedCallbackCount, 1, "Clearing last hidden draft must notify window close controller")
+    }
+
+    func testV10DeepLinkRaceGuardDrawerPreservationAndEntityHydration() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vital-mac-v10-deeplink-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            MockVitalStoreAPIProtocol.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let nowISO = "2027-01-01T08:00:00Z"
+        var todayHits = 0
+        var task404Hits = 0
+        MockVitalStoreAPIProtocol.setHandler { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/v1/today" {
+                todayHits += 1
+                return (200, Data("{\"overdue\":[],\"dueToday\":[],\"completedToday\":[],\"habits\":[]}".utf8))
+            }
+            if path == "/api/v1/tasks/t-deleted" {
+                task404Hits += 1
+                return (404, Data("{\"error\":\"not found\"}".utf8))
+            }
+            if path == "/api/v1/tasks/t-remote" {
+                let json = """
+                {
+                  "id": "t-remote", "listId": "l2", "title": "远端任务标题", "notes": "",
+                  "status": "todo", "priority": 1, "pinned": false, "deferCount": 0,
+                  "delegable": false, "agentScheduled": false, "isMilestone": false,
+                  "reminderMode": "none", "isAllDay": false, "timezone": "Asia/Shanghai",
+                  "sortOrder": 0, "tagIds": [],
+                  "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            if path == "/api/v1/inbox/inb-remote" {
+                let json = """
+                {
+                  "id": "inb-remote", "title": "远端收集标题", "source": "manual",
+                  "status": "archived", "capturedAt": "\(nowISO)", "tagIds": [],
+                  "createdAt": "\(nowISO)", "updatedAt": "\(nowISO)"
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            return (200, Data("[]".utf8))
+        }
+
+        let store = makeStubbedStore(tempDir: tempDir)
+        let currentTask = VitalTask(
+            id: "t-open", listId: "l1", parentId: nil, outcomeId: nil,
+            title: "当前打开的任务", notes: "", status: .todo, priority: 1, pinned: false,
+            estimateMinutes: nil, deferCount: 0, delegable: false, habitId: nil, habitSeq: nil,
+            calendarKey: nil, agentScheduled: false, isMilestone: false,
+            dueAt: nil, startAt: nil, reminderMode: "none", reminderOffsetMinutes: nil, reminderAt: nil,
+            isAllDay: false, timezone: "Asia/Shanghai", recurrence: nil, recurrenceKind: nil, recurrenceDtstart: nil,
+            completedAt: nil, completionId: nil, sortOrder: 0, tagIds: [], deletedAt: nil,
+            createdAt: nowISO, updatedAt: nowISO
+        )
+
+        // 1. P2-19: Clicking deleted `[[task:...]]` preserves existing drawer task and shows toast
+        store.openTaskInspector(task: currentTask, in: .today)
+        XCTAssertEqual(store.todayInspectorTaskId, "t-open")
+
+        await store.openTaskInspector(taskId: "t-deleted", in: .today)
+        XCTAssertEqual(store.todayInspectorTaskId, "t-open", "Failed fetch for deleted task must preserve currently open drawer")
+        XCTAssertTrue(store.toast?.message.contains("不存在") == true)
+
+        // 2. UX-4: hydrateEntityTitles populates resolvedEntityTitles and negative-caches 404s
+        store.hydrateEntityTitles(for: [
+            (kind: "task", id: "t-remote"),
+            (kind: "inbox", id: "inb-remote"),
+            (kind: "task", id: "t-deleted"),
+        ])
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(store.resolvedEntityTitles["task:t-remote"], "远端任务标题")
+        XCTAssertEqual(store.resolvedEntityTitles["inbox:inb-remote"], "远端收集标题")
+        let hitsAfterFirst = task404Hits
+        store.hydrateEntityTitles(for: [(kind: "task", id: "t-deleted")])
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(task404Hits, hitsAfterFirst, "404 entity ID must be negative-cached and not re-fetched")
+
+        // 3. P1-8 & P2-22: `.today` deep link triggers refreshToday(), and immediate refreshIfStaleOnWindowReopen() is suppressed
+        store.openFromNotificationURL("vital://today")
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(todayHits, 1, ".today deep link must trigger refreshToday()")
+
+        store.refreshIfStaleOnWindowReopen()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(todayHits, 1, "refreshIfStaleOnWindowReopen right after deep link must be suppressed to avoid race")
+    }
 }
 
 private func readRequestJSONBody(_ request: URLRequest) -> [String: Any] {

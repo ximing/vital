@@ -235,8 +235,10 @@ public struct MarkdownEditorBus: Sendable, Equatable {
     public var applyUnorderedListRequest: Notification.Name?
     /// Posted by the host UI to request the engine apply ordered list styling.
     public var applyOrderedListRequest: Notification.Name?
+    /// Posted by the host UI to request the engine toggle task list (`- [ ] `) styling.
+    public var applyTaskListRequest: Notification.Name? = nil
     /// Posted by the host UI to insert a Markdown link.
-    /// Expected `userInfo["url"] as? String`.
+    /// Expected `userInfo["url"] as? String`, optional `userInfo["title"] as? String`.
     public var applyLinkRequest: Notification.Name?
     /// Posted by the host UI to insert a fenced code block at the cursor.
     public var applyCodeBlockRequest: Notification.Name?
@@ -246,7 +248,8 @@ public struct MarkdownEditorBus: Sendable, Equatable {
     /// Expected `userInfo["url"] as? String`.
     public var applyImageRequest: Notification.Name?
     /// Posted by the host UI to insert arbitrary text at the current selection/caret.
-    /// Expected `userInfo["text"] as? String`.
+    /// Expected `userInfo["text"] as? String`, optional `"stealFocus" as? Bool` (default `true`),
+    /// `"appendIfUntouched" as? Bool` (default `false`), `"ensureNewline" as? Bool` (default `false`).
     public var applyInsertTextRequest: Notification.Name?
     /// Posted by the engine after every selection change with `userInfo["isBold"] as? Bool`.
     public var selectionBoldDidChange: Notification.Name?
@@ -254,6 +257,10 @@ public struct MarkdownEditorBus: Sendable, Equatable {
     public var selectionItalicDidChange: Notification.Name?
     /// Posted by the engine after every selection change with `userInfo["isHighlight"] as? Bool`.
     public var selectionHighlightDidChange: Notification.Name?
+    /// Posted by the engine after selection/mode changes with the full formatting state dictionary:
+    /// `isBold`, `isItalic`, `isHighlight`, `isStrikethrough`, `isInlineCode`, `headingLevel` (`Int`),
+    /// `isUnorderedList`, `isOrderedList`, `isTaskList`, `isBlockquote`.
+    public var selectionFormattingDidChange: Notification.Name? = nil
     /// Posted by the host UI to scroll an in-document find match into view
     /// and highlight all matches. Expected `userInfo["range"] as? NSRange`,
     /// `userInfo["currentIndex"] as? Int`, `userInfo["allRanges"] as? [NSRange]`.
@@ -267,8 +274,9 @@ public struct MarkdownEditorBus: Sendable, Equatable {
     /// `[[Name|UUID]]`, LaTeX, images). Preferred over `findScrollToRange`, which trusts
     /// host-computed (source-coordinate) ranges.
     public var findQuery: Notification.Name?
-    /// Posted by the engine in response to `findQuery` with `userInfo["count"] as? Int`
-    /// (number of matches in the displayed text), so the host can show "x of y".
+    /// Posted by the engine in response to `findQuery` / `replaceCurrent` / `replaceAll`
+    /// with `userInfo["count"] as? Int` and `userInfo["currentIndex"] as? Int`,
+    /// so the host can show "x of y" accurately.
     public var findResults: Notification.Name?
     /// Posted by the host UI to replace the current find match. Expected
     /// `userInfo["query"] as? String`, `userInfo["replacement"] as? String`,
@@ -292,6 +300,7 @@ public struct MarkdownEditorBus: Sendable, Equatable {
         applyBlockquoteRequest: Notification.Name? = nil,
         applyUnorderedListRequest: Notification.Name? = nil,
         applyOrderedListRequest: Notification.Name? = nil,
+        applyTaskListRequest: Notification.Name? = nil,
         applyLinkRequest: Notification.Name? = nil,
         applyCodeBlockRequest: Notification.Name? = nil,
         applyHorizontalRuleRequest: Notification.Name? = nil,
@@ -300,6 +309,7 @@ public struct MarkdownEditorBus: Sendable, Equatable {
         selectionBoldDidChange: Notification.Name? = nil,
         selectionItalicDidChange: Notification.Name? = nil,
         selectionHighlightDidChange: Notification.Name? = nil,
+        selectionFormattingDidChange: Notification.Name? = nil,
         findScrollToRange: Notification.Name? = nil,
         findClearHighlights: Notification.Name? = nil,
         findQuery: Notification.Name? = nil,
@@ -316,6 +326,7 @@ public struct MarkdownEditorBus: Sendable, Equatable {
         self.applyBlockquoteRequest = applyBlockquoteRequest
         self.applyUnorderedListRequest = applyUnorderedListRequest
         self.applyOrderedListRequest = applyOrderedListRequest
+        self.applyTaskListRequest = applyTaskListRequest
         self.applyLinkRequest = applyLinkRequest
         self.applyCodeBlockRequest = applyCodeBlockRequest
         self.applyHorizontalRuleRequest = applyHorizontalRuleRequest
@@ -324,6 +335,7 @@ public struct MarkdownEditorBus: Sendable, Equatable {
         self.selectionBoldDidChange = selectionBoldDidChange
         self.selectionItalicDidChange = selectionItalicDidChange
         self.selectionHighlightDidChange = selectionHighlightDidChange
+        self.selectionFormattingDidChange = selectionFormattingDidChange
         self.findScrollToRange = findScrollToRange
         self.findClearHighlights = findClearHighlights
         self.findQuery = findQuery

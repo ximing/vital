@@ -87,8 +87,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// Without a binding, focus remains entirely AppKit-managed.
     public var isFocused: Binding<Bool>?
     /// Optional paste hook. Return a Markdown image-embed string (e.g.
-    /// `"![[my-image]]"`) to insert at the caret, or `nil` to fall through
-    /// to the system's default plain-text paste.
+    /// `"![[my-image]]"`) to insert at the caret, `""` to indicate the paste
+    /// was handled asynchronously or rejected (stopping default paste fallback),
+    /// or `nil` to fall through to the system's default paste.
     public var onPasteImage: ((NSPasteboard) -> String?)?
     /// Files dragged onto the text. Without it the text view keeps AppKit's own
     /// drag handling. See `EditorFileDrop`.
@@ -392,7 +393,6 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.onFocusChange = { [weak coordinator = context.coordinator] focused in
             coordinator?.reportFocusChange(focused)
         }
-        textView.requestedFocus = isFocused?.wrappedValue
 
         textView.recalcOverscroll(for: scrollView)
         textView.setPlaceholder(placeholder)
@@ -477,8 +477,46 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.restoreScrollOffset = restoreScrollOffset
         context.coordinator.onLinkClick = onLinkClick
         context.coordinator.isFocused = isFocused
-        textView.requestedFocus = isFocused?.wrappedValue
-        textView.reconcileRequestedFocus()
+        let desiredFocus = isFocused?.wrappedValue
+        if desiredFocus != context.coordinator.lastRequestedFocus {
+            context.coordinator.lastRequestedFocus = desiredFocus
+            context.coordinator.focusRequestGeneration &+= 1
+            let generation = context.coordinator.focusRequestGeneration
+            let expectedDocId = documentId
+            if let expectedFocus = desiredFocus {
+                let needsResponderChange: Bool = expectedFocus
+                    ? (textView.window?.firstResponder !== textView)
+                    : (textView.window?.firstResponder === textView)
+                if !needsResponderChange {
+                    if textView.window != nil {
+                        textView.requestedFocus = expectedFocus
+                        textView.reconcileRequestedFocus()
+                    }
+                } else {
+                    // Defer responder changes off the SwiftUI update pass so focusing this
+                    // editor cannot synchronously trigger another editor's resignFirstResponder
+                    // -> unmarkText() -> @Binding writeback inside updateNSView.
+                    let coordinator = context.coordinator
+                    DispatchQueue.main.async { [weak textView] in
+                        guard let textView,
+                              textView.window != nil,
+                              !coordinator.isDismantling,
+                              coordinator.focusRequestGeneration == generation,
+                              coordinator.documentId == expectedDocId,
+                              coordinator.isFocused?.wrappedValue == expectedFocus else {
+                            return
+                        }
+                        if textView.requestedFocus == expectedFocus {
+                            textView.requestedFocus = nil
+                        }
+                        textView.requestedFocus = expectedFocus
+                        textView.reconcileRequestedFocus()
+                    }
+                }
+            } else {
+                textView.requestedFocus = nil
+            }
+        }
 
         // Drop remembered offsets for documents no longer retained (always keep
         // the current one). Only rebuilds the dict when something must go.
@@ -564,20 +602,48 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // Sync rawSourceMode; a flip rebuilds in the new presentation. It
         // changes display text ([[Name]] ↔ [[Name|UUID]]), so drop the doc's
         // undo stack — surviving actions would replay at stale ranges.
-        let rawSourceModeChanged = context.coordinator.configuration.rawSourceMode != configuration.rawSourceMode
-        if rawSourceModeChanged {
-            context.coordinator.configuration.rawSourceMode = configuration.rawSourceMode
-            textView.configuration.rawSourceMode = configuration.rawSourceMode
-            textView.breakUndoCoalescing()
-            context.coordinator.undoManagers[documentId]?.removeAllActions()
-            context.coordinator.didInitialFormatting = false
-            if textView.hasMarkedText() {
-                context.coordinator.needsDeferredRawModeRebuild = true
+        // While an IME composition is active on the same document, defer the
+        // mode flip itself so `textDidChange` on IME commit still runs under
+        // the buffer's current mode before rebuilding into the new one.
+        let effectiveRawMode = context.coordinator.pendingRawSourceMode ?? context.coordinator.configuration.rawSourceMode
+        var rawSourceModeChanged = false
+        if effectiveRawMode != configuration.rawSourceMode {
+            if !isNodeSwitch && textView.hasMarkedText() {
+                if configuration.rawSourceMode == context.coordinator.configuration.rawSourceMode {
+                    context.coordinator.pendingRawSourceMode = nil
+                    context.coordinator.needsDeferredRawModeRebuild = false
+                } else {
+                    context.coordinator.pendingRawSourceMode = configuration.rawSourceMode
+                    context.coordinator.needsDeferredRawModeRebuild = true
+                }
+            } else {
+                rawSourceModeChanged = true
+                context.coordinator.pendingRawSourceMode = nil
+                context.coordinator.needsDeferredRawModeRebuild = false
+                context.coordinator.configuration.rawSourceMode = configuration.rawSourceMode
+                textView.configuration.rawSourceMode = configuration.rawSourceMode
+                textView.breakUndoCoalescing()
+                context.coordinator.undoManagers[documentId]?.removeAllActions()
+                context.coordinator.didInitialFormatting = false
+                // isWikiLinkActive is a SwiftUI binding — defer off the update pass
+                // to avoid "Modifying state during view update".
+                let coordinator = context.coordinator
+                DispatchQueue.main.async { coordinator.isWikiLinkActive = false }
             }
-            // isWikiLinkActive is a SwiftUI binding — defer off the update pass
-            // to avoid "Modifying state during view update".
-            let coordinator = context.coordinator
-            DispatchQueue.main.async { coordinator.isWikiLinkActive = false }
+        } else if (isNodeSwitch || !textView.hasMarkedText()),
+                  let pendingMode = context.coordinator.pendingRawSourceMode {
+            context.coordinator.pendingRawSourceMode = nil
+            context.coordinator.needsDeferredRawModeRebuild = false
+            if context.coordinator.configuration.rawSourceMode != pendingMode {
+                rawSourceModeChanged = true
+                context.coordinator.configuration.rawSourceMode = pendingMode
+                textView.configuration.rawSourceMode = pendingMode
+                textView.breakUndoCoalescing()
+                context.coordinator.undoManagers[documentId]?.removeAllActions()
+                context.coordinator.didInitialFormatting = false
+                let coordinator = context.coordinator
+                DispatchQueue.main.async { coordinator.isWikiLinkActive = false }
+            }
         }
         // Sync the input-behavior toggles (auto-close pairs, list helpers).
         // The keystroke handlers read textView.configuration live, but only
@@ -853,6 +919,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         if let parkingKey, let parked = EditorParking.parked[parkingKey] {
             let coordinator = parked.coordinator
             coordinator.rebind(text: $text, isWikiLinkActive: $isWikiLinkActive)
+            coordinator.lastRequestedFocus = nil
             // Set at creation only; everything else refreshes on every update pass.
             coordinator.onLinkClick = onLinkClick
             coordinator.onSpellCheckingPolicyChanged = onSpellCheckingPolicyChanged
@@ -896,11 +963,15 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// different screen — and that is the only moment left to record where the
     /// reader was; the coordinator's own offsets die with it.
     public static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.focusRequestGeneration &+= 1
         if let tv = nsView.nativeTextView {
+            coordinator.isDismantling = true
+            defer { coordinator.isDismantling = false }
             if tv.hasMarkedText() {
                 tv.unmarkText()
             }
-            if !coordinator.isRebuildingDocument && coordinator.bindingFollows(coordinator.documentId) {
+            let capturedDocId = coordinator.documentId
+            if !coordinator.isRebuildingDocument && coordinator.bindingFollows(capturedDocId) {
                 let storageText: String
                 if coordinator.configuration.rawSourceMode {
                     storageText = tv.string
@@ -916,7 +987,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 coordinator.lastComputedStorage = storageText
                 if storageText != coordinator.lastSyncedText {
                     coordinator.lastSyncedText = storageText
-                    coordinator.text = storageText
+                    DispatchQueue.main.async {
+                        if coordinator.bindingFollows(capturedDocId) {
+                            coordinator.text = storageText
+                        }
+                    }
                 }
             }
         }
@@ -949,6 +1024,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // this one would come back with older state.
         guard stillMounted == 0, let textView = scrollView.nativeTextView else { return false }
         // Nothing may keep running into a view that is off screen.
+        coordinator.lastRequestedFocus = nil
+        coordinator.focusRequestGeneration &+= 1
         coordinator.cancelDeferredNodeSwitch()
         coordinator.resetWritingToolsSession()
         if #available(macOS 15.2, *) { textView.writingToolsCoordinator?.stopWritingTools() }

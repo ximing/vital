@@ -58,6 +58,10 @@ extension NativeTextViewCoordinator {
         result[.paragraphStyle] = baseParagraphStyle
         result[.font] = baseFont
         result[.foregroundColor] = configuration.theme.bodyText
+        if result[.findHighlight] != nil {
+            result.removeValue(forKey: .findHighlight)
+            result.removeValue(forKey: .backgroundColor)
+        }
         return result
     }
 
@@ -79,13 +83,15 @@ extension NativeTextViewCoordinator {
             guard !tv.hasMarkedText() else { return }
             let rawText = tv.string
             self.lastComputedStorage = rawText
-            if rawText != lastSyncedText {
+            if !isDismantling && rawText != lastSyncedText {
                 self.lastSyncedText = rawText
                 if !isRebuildingDocument && bindingFollows(documentId) {
                     self.text = rawText
                 }
             }
-            if let bottomTextView = tv as? NativeTextView,
+            if isDismantling { return }
+            if !needsDeferredRawModeRebuild,
+               let bottomTextView = tv as? NativeTextView,
                let scrollView = tv.enclosingScrollView {
                 bottomTextView.recalcOverscroll(for: scrollView, debugTag: "textDidChange")
                 (scrollView as? ClampedScrollView)?.clampToInsets()
@@ -191,13 +197,25 @@ extension NativeTextViewCoordinator {
                        "wiki incremental splice diverged from full rebuild")
             }
 #endif
-            if storageState.storage != self.lastSyncedText {
+            if !isDismantling && storageState.storage != self.lastSyncedText {
                 let newValue = storageState.storage
                 self.lastSyncedText = newValue
                 if !isRebuildingDocument && bindingFollows(documentId) {
                     self.text = newValue
                 }
             }
+        }
+        if isDismantling {
+            PerfTrace.end()
+            return
+        }
+        if needsDeferredRawModeRebuild && !wtActive {
+            if let completedTextMutation, bindingFollows(documentId) {
+                onTextMutation?(completedTextMutation)
+            }
+            flushDeferredIMEUpdatesIfNeeded(in: tv)
+            PerfTrace.end()
+            return
         }
 
         let paragraphRange = fullText.paragraphRange(for: safeSelRange)
@@ -1086,26 +1104,86 @@ extension NativeTextViewCoordinator {
     }
 
     func updateSelectionStates(_ tv: NSTextView, nsText: NSString? = nil) {
-        let nsText = nsText ?? (tv.string as NSString)
-        let selRange = tv.selectedRange()
         let bus = configuration.services.bus
+        let needsAny = bus.selectionBoldDidChange != nil
+            || bus.selectionItalicDidChange != nil
+            || bus.selectionHighlightDidChange != nil
+            || bus.selectionFormattingDidChange != nil
+        guard needsAny else { return }
+
+        let isBold: Bool
+        let isItalic: Bool
+        let isHighlight: Bool
+        let isStrikethrough: Bool
+        let isInlineCode: Bool
+        let headingLevel: Int
+        let isUnorderedList: Bool
+        let isOrderedList: Bool
+        let isTaskList: Bool
+        let isBlockquote: Bool
+
+        if configuration.rawSourceMode {
+            isBold = false
+            isItalic = false
+            isHighlight = false
+            isStrikethrough = false
+            isInlineCode = false
+            headingLevel = 0
+            isUnorderedList = false
+            isOrderedList = false
+            isTaskList = false
+            isBlockquote = false
+        } else {
+            let nsText = nsText ?? (tv.string as NSString)
+            let selRange = tv.selectedRange()
+            isBold = isSelectionBold(in: nsText, range: selRange)
+            isItalic = isSelectionItalic(in: nsText, range: selRange)
+            isHighlight = isSelectionHighlight(in: nsText, range: selRange)
+            if bus.selectionFormattingDidChange != nil {
+                isStrikethrough = isSelectionStrikethrough(in: nsText, range: selRange)
+                isInlineCode = isSelectionInlineCode(in: nsText, range: selRange)
+                headingLevel = currentSelectionHeadingLevel(in: nsText, range: selRange)
+                isTaskList = isSelectionTaskList(in: nsText, range: selRange)
+                isUnorderedList = isSelectionUnorderedList(in: nsText, range: selRange)
+                isOrderedList = isSelectionOrderedList(in: nsText, range: selRange)
+                isBlockquote = isSelectionBlockquote(in: nsText, range: selRange)
+            } else {
+                isStrikethrough = false
+                isInlineCode = false
+                headingLevel = 0
+                isUnorderedList = false
+                isOrderedList = false
+                isTaskList = false
+                isBlockquote = false
+            }
+        }
+
         let center = NotificationCenter.default
         if let name = bus.selectionBoldDidChange {
-            center.post(
-                name: name, object: nil,
-                userInfo: ["isBold": isSelectionBold(in: nsText, range: selRange)]
-            )
+            center.post(name: name, object: nil, userInfo: ["isBold": isBold])
         }
         if let name = bus.selectionItalicDidChange {
-            center.post(
-                name: name, object: nil,
-                userInfo: ["isItalic": isSelectionItalic(in: nsText, range: selRange)]
-            )
+            center.post(name: name, object: nil, userInfo: ["isItalic": isItalic])
         }
         if let name = bus.selectionHighlightDidChange {
+            center.post(name: name, object: nil, userInfo: ["isHighlight": isHighlight])
+        }
+        if let name = bus.selectionFormattingDidChange {
             center.post(
-                name: name, object: nil,
-                userInfo: ["isHighlight": isSelectionHighlight(in: nsText, range: selRange)]
+                name: name,
+                object: nil,
+                userInfo: [
+                    "isBold": isBold,
+                    "isItalic": isItalic,
+                    "isHighlight": isHighlight,
+                    "isStrikethrough": isStrikethrough,
+                    "isInlineCode": isInlineCode,
+                    "headingLevel": headingLevel,
+                    "isUnorderedList": isUnorderedList,
+                    "isOrderedList": isOrderedList,
+                    "isTaskList": isTaskList,
+                    "isBlockquote": isBlockquote,
+                ]
             )
         }
     }

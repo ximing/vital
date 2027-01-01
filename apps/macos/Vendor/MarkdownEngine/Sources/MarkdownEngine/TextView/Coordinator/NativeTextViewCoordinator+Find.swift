@@ -50,7 +50,7 @@ extension NativeTextViewCoordinator {
         let allRanges = findMatches(of: query, in: tv.string as NSString)
         let currentIndex = allRanges.isEmpty ? 0 : min(max(requestedIndex, 0), allRanges.count - 1)
         renderFindMatches(allRanges, currentIndex: currentIndex)
-        postFindResults(count: allRanges.count)
+        postFindResults(count: allRanges.count, currentIndex: currentIndex)
     }
 
     /// All ranges of `query` in `haystack` (display coordinates), case- and
@@ -70,9 +70,13 @@ extension NativeTextViewCoordinator {
         return ranges
     }
 
-    private func postFindResults(count: Int) {
+    private func postFindResults(count: Int, currentIndex: Int) {
         if let resultsName = configuration.services.bus.findResults {
-            NotificationCenter.default.post(name: resultsName, object: nil, userInfo: ["count": count])
+            NotificationCenter.default.post(
+                name: resultsName,
+                object: nil,
+                userInfo: ["count": count, "currentIndex": currentIndex]
+            )
         }
     }
 
@@ -86,7 +90,7 @@ extension NativeTextViewCoordinator {
         let requestedIndex = info["currentIndex"] as? Int ?? 0
 
         let matches = findMatches(of: query, in: tv.string as NSString)
-        guard !matches.isEmpty else { postFindResults(count: 0); return }
+        guard !matches.isEmpty else { postFindResults(count: 0, currentIndex: 0); return }
         let idx = min(max(requestedIndex, 0), matches.count - 1)
         let target = matches[idx]
         guard NSMaxRange(target) <= (tv.string as NSString).length else { return }
@@ -100,12 +104,16 @@ extension NativeTextViewCoordinator {
         tv.undoManager?.setActionName("Replace")
         tv.breakUndoCoalescing()
 
-        // Re-find on the edited text; keep the index so focus lands on the next
-        // occurrence (or clamps to the last remaining one).
+        // Re-find on the edited text and advance past the replaced span so a
+        // replacement containing the query (e.g. "foo" -> "foobar") never loops
+        // on the same match.
+        let afterReplacementEnd = target.location + (replacement as NSString).length
         let updated = findMatches(of: query, in: tv.string as NSString)
-        let nextIndex = updated.isEmpty ? 0 : min(idx, updated.count - 1)
+        let nextIndex = updated.isEmpty
+            ? 0
+            : (updated.firstIndex(where: { $0.location >= afterReplacementEnd }) ?? 0)
         renderFindMatches(updated, currentIndex: nextIndex)
-        postFindResults(count: updated.count)
+        postFindResults(count: updated.count, currentIndex: nextIndex)
     }
 
     /// Replace every find match in a single undo step, then re-highlight.
@@ -116,7 +124,7 @@ extension NativeTextViewCoordinator {
               let replacement = info["replacement"] as? String else { return }
 
         let matches = findMatches(of: query, in: tv.string as NSString)
-        guard !matches.isEmpty else { postFindResults(count: 0); return }
+        guard !matches.isEmpty else { postFindResults(count: 0, currentIndex: 0); return }
 
         // Group as one undo; edit back-to-front so earlier ranges stay valid.
         let orderedRanges = matches.reversed().map { NSValue(range: $0) }
@@ -138,7 +146,7 @@ extension NativeTextViewCoordinator {
         // Usually zero remain; non-zero only if the replacement contains the query.
         let remaining = findMatches(of: query, in: tv.string as NSString)
         renderFindMatches(remaining, currentIndex: 0)
-        postFindResults(count: remaining.count)
+        postFindResults(count: remaining.count, currentIndex: 0)
     }
 
     /// Drop find's own backgrounds and restyle the paragraphs they sat in.
@@ -214,19 +222,45 @@ extension NativeTextViewCoordinator {
         // The match's own line: its paragraph can be taller than the viewport.
         let origin = tv.textContainerOrigin
         tlm.enumerateTextSegments(in: matchTextRange, type: .standard, options: [.rangeNotRequired]) { _, line, _, _ in
+            let matchRectInTextView = line.offsetBy(dx: origin.x, dy: origin.y)
             let cv = scrollView.contentView
-            let insetsTop = scrollView.contentInsets.top
-            // Segments are container-local; the scroll offset is in the clip view's space.
-            let frame = tv.rectInClipView(line.offsetBy(dx: origin.x, dy: origin.y))
-            let visibleTop = cv.bounds.origin.y + insetsTop
-            let visibleBottom = cv.bounds.origin.y + cv.bounds.height
-            // Only scroll when the match is off-screen; reveal it a little below the top.
-            if frame.minY < visibleTop || frame.maxY > visibleBottom {
-                let targetY = frame.minY - insetsTop - cv.bounds.height * 0.2
-                (scrollView as? ClampedScrollView)?.cancelPendingScrollRestore()
-                cv.scroll(to: NSPoint(x: cv.bounds.origin.x, y: targetY))
-                scrollView.reflectScrolledClipView(cv)
-                (scrollView as? ClampedScrollView)?.clampToInsets()
+            let innerDocHeight = scrollView.documentView?.frame.height ?? 0
+            let innerCanScrollVertically = configuration.heightBehavior != .fitsContent
+                && innerDocHeight > cv.bounds.height + 1
+
+            if innerCanScrollVertically {
+                let insetsTop = scrollView.contentInsets.top
+                // Segments are container-local; the scroll offset is in the clip view's space.
+                let frame = tv.rectInClipView(matchRectInTextView)
+                let visibleTop = cv.bounds.origin.y + insetsTop
+                let visibleBottom = cv.bounds.origin.y + cv.bounds.height
+                // Only scroll when the match is off-screen; reveal it a little below the top.
+                if frame.minY < visibleTop || frame.maxY > visibleBottom {
+                    let targetY = frame.minY - insetsTop - cv.bounds.height * 0.2
+                    (scrollView as? ClampedScrollView)?.cancelPendingScrollRestore()
+                    cv.scroll(to: NSPoint(x: cv.bounds.origin.x, y: targetY))
+                    scrollView.reflectScrolledClipView(cv)
+                    (scrollView as? ClampedScrollView)?.clampToInsets()
+                }
+            } else {
+                // `.fitsContent` (or a non-scrolling inner scroll view): walk up to
+                // the nearest enclosing outer `NSScrollView` that scrolls vertically.
+                var candidate: NSView? = scrollView.superview
+                while let view = candidate {
+                    if let outerScroll = view as? NSScrollView,
+                       outerScroll !== scrollView,
+                       let outerDoc = outerScroll.documentView,
+                       outerDoc.frame.height > outerScroll.contentView.bounds.height + 1 {
+                        let rectInOuter = outerDoc.convert(matchRectInTextView, from: tv)
+                        let verticalPadding = min(64, max(24, outerScroll.contentView.bounds.height * 0.15))
+                        let paddedRect = rectInOuter
+                            .insetBy(dx: 0, dy: -verticalPadding)
+                            .intersection(outerDoc.bounds)
+                        outerDoc.scrollToVisible(paddedRect.isNull ? rectInOuter : paddedRect)
+                        break
+                    }
+                    candidate = view.superview
+                }
             }
             return false
         }

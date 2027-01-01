@@ -71,23 +71,28 @@ final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked
         return created
     }
 
-    func fetchAndDecodeCGImage(url: URL, maxBytes: Int = BoundedImageDownloader.maxBytes) async -> CGImage? {
+    func fetchAndDecodeCGImage(
+        url: URL,
+        maxBytes: Int = BoundedImageDownloader.maxBytes,
+        maxPixelSize: CGFloat = 1600
+    ) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
         guard let data = await downloadData(url: url, maxBytes: maxBytes),
               !Task.isCancelled,
               !data.isEmpty else {
             return nil
         }
-        return decodeCGImage(from: data)
+        return decodeCGImage(data: data, maxPixelSize: maxPixelSize)
     }
 
-    private func decodeCGImage(from data: Data) -> CGImage? {
+    private func decodeCGImage(data: Data, maxPixelSize: CGFloat) -> CGImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let clampedMaxPixel = max(64, Int(maxPixelSize.rounded()))
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1600,
+            kCGImageSourceThumbnailMaxPixelSize: clampedMaxPixel,
         ]
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
             ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
@@ -225,14 +230,24 @@ final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked
 
 /// Bounded in-memory image cache for Inbox reader & attachment galleries (auto-purged when window closes).
 /// Costs are estimated from decoded bitmap dimensions (`w * h * 4`) to bound real RAM accurately.
+/// A monotonic `generation` counter guards against sign-out / window-close races where an in-flight
+/// download finishes after `clear()` and would otherwise repopulate stale user images.
 final class RemoteImageCache: @unchecked Sendable {
     static let shared = RemoteImageCache()
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
     private let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
         c.countLimit = 60
         c.totalCostLimit = 48 * 1024 * 1024
         return c
     }()
+
+    func currentGeneration() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
 
     func cachedImageSync(for key: String) -> NSImage? {
         cache.object(forKey: key as NSString)
@@ -242,18 +257,31 @@ final class RemoteImageCache: @unchecked Sendable {
         cache.object(forKey: key as NSString)
     }
 
-    func store(_ image: NSImage, for key: String) {
+    @discardableResult
+    func store(_ image: NSImage, for key: String, expectedGeneration: UInt64) -> Bool {
         let pixelCost: Int
         if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
             pixelCost = rep.pixelsWide * rep.pixelsHigh * 4
         } else {
             pixelCost = max(64 * 1024, Int(image.size.width * image.size.height * 4))
         }
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation == expectedGeneration else { return false }
         cache.setObject(image, forKey: key as NSString, cost: pixelCost)
+        return true
+    }
+
+    func store(_ image: NSImage, for key: String) {
+        let gen = currentGeneration()
+        _ = store(image, for: key, expectedGeneration: gen)
     }
 
     func clear() {
+        lock.lock()
+        generation &+= 1
         cache.removeAllObjects()
+        lock.unlock()
     }
 }
 
@@ -304,6 +332,7 @@ struct CachedRemoteImageView: View {
             self.failed = true
             return
         }
+        let expectedGeneration = RemoteImageCache.shared.currentGeneration()
         if let cached = RemoteImageCache.shared.image(for: cacheKey) {
             self.image = cached
             self.failed = false
@@ -315,25 +344,28 @@ struct CachedRemoteImageView: View {
 
         let key = cacheKey
         if let urlStr = urlString, let url = VitalProtocol.externalSafeURL(urlStr) {
-            if await fetchAndCache(url: url, key: key) { return }
-            if Task.isCancelled { return }
+            if await fetchAndCache(url: url, key: key, expectedGeneration: expectedGeneration) { return }
+            if Task.isCancelled || RemoteImageCache.shared.currentGeneration() != expectedGeneration { return }
         }
         if let attachmentId, let resolver = resolveRefreshURL, let freshURL = await resolver(attachmentId) {
-            if Task.isCancelled { return }
-            if await fetchAndCache(url: freshURL, key: key) { return }
+            if Task.isCancelled || RemoteImageCache.shared.currentGeneration() != expectedGeneration { return }
+            if await fetchAndCache(url: freshURL, key: key, expectedGeneration: expectedGeneration) { return }
         }
-        if !Task.isCancelled {
+        if !Task.isCancelled && RemoteImageCache.shared.currentGeneration() == expectedGeneration {
             self.failed = true
         }
     }
 
-    private func fetchAndCache(url: URL, key: String) async -> Bool {
+    private func fetchAndCache(url: URL, key: String, expectedGeneration: UInt64) async -> Bool {
         guard let cg = await BoundedImageDownloader.shared.fetchAndDecodeCGImage(url: url),
-              !Task.isCancelled else {
+              !Task.isCancelled,
+              RemoteImageCache.shared.currentGeneration() == expectedGeneration else {
             return false
         }
         let decoded = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        RemoteImageCache.shared.store(decoded, for: key)
+        guard RemoteImageCache.shared.store(decoded, for: key, expectedGeneration: expectedGeneration) else {
+            return false
+        }
         self.image = decoded
         return true
     }

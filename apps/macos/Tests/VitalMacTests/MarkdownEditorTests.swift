@@ -35,6 +35,7 @@ final class MarkdownEditorTests: XCTestCase {
         documentId: String = "test-doc",
         rawSourceMode: Bool = false,
         bus: MarkdownEditorBus = .default,
+        onPasteImage: ((NSPasteboard) -> String?)? = nil,
         onLinkClick: ((String, NSEvent.ModifierFlags) -> Void)? = nil
     ) -> MountedEditor? {
         _ = NSApplication.shared
@@ -64,6 +65,7 @@ final class MarkdownEditorTests: XCTestCase {
                     fontSize: 14,
                     documentId: documentId,
                     isEditable: true,
+                    onPasteImage: onPasteImage,
                     onLinkClick: onLinkClick,
                     placeholder: NSAttributedString(string: "输入备注…")
                 )
@@ -509,5 +511,169 @@ final class MarkdownEditorTests: XCTestCase {
 
         // Verify cache purge executes cleanly even after editors have styled documents.
         MarkdownEngineCaches.clearAll()
+    }
+
+    func testV10CodeBlockEntityFilterAndImageCacheGenerationGuard() {
+        // 1. P2-19: VitalWikiLinkResolver.extractEntities skips fenced code blocks & inline code spans
+        let tReal = "123e4567-e89b-12d3-a456-426614174001"
+        let tInline = "123e4567-e89b-12d3-a456-426614174002"
+        let tFenceBacktick = "123e4567-e89b-12d3-a456-426614174003"
+        let tFenceTilde = "123e4567-e89b-12d3-a456-426614174004"
+        let iReal = "123e4567-e89b-12d3-a456-426614174005"
+        let doc = """
+        正文引用 [[task:\(tReal)]] 与行内代码 `[[task:\(tInline)]]` 以及双反引号 ``[[task:\(tInline)]]``
+
+        ```markdown
+        示例代码块 [[task:\(tFenceBacktick)]]
+        ```
+
+        ~~~text
+        波浪线代码块 [[task:\(tFenceTilde)]]
+        ~~~
+
+        尾部有效引用 [[inbox:\(iReal)]]
+        """
+        let extracted = VitalWikiLinkResolver.extractEntities(from: doc)
+        XCTAssertEqual(extracted.map(\.key), ["task:\(tReal)", "inbox:\(iReal)"])
+
+        // 2. P1-11: RemoteImageCache generation guard rejects stale writes after clear()
+        let key = "test-gen-guard-\(UUID().uuidString)"
+        let dummy = NSImage(size: NSSize(width: 8, height: 8))
+        let staleGen = RemoteImageCache.shared.currentGeneration()
+        RemoteImageCache.shared.clear()
+        let freshGen = RemoteImageCache.shared.currentGeneration()
+        XCTAssertGreaterThan(freshGen, staleGen)
+
+        let staleStored = RemoteImageCache.shared.store(dummy, for: key, expectedGeneration: staleGen)
+        XCTAssertFalse(staleStored, "Stale generation write after clear() must be rejected")
+        XCTAssertNil(RemoteImageCache.shared.cachedImageSync(for: key))
+
+        let freshStored = RemoteImageCache.shared.store(dummy, for: key, expectedGeneration: freshGen)
+        XCTAssertTrue(freshStored)
+        XCTAssertNotNil(RemoteImageCache.shared.cachedImageSync(for: key))
+        RemoteImageCache.shared.clear()
+
+        // 3. P0-1: VitalMarkdownImageBridge resets pinned count on document change
+        let bridge = VitalMarkdownImageBridge()
+        XCTAssertEqual(bridge.pinnedCount, 0)
+        bridge.resetForDocumentChange(to: "doc-a")
+        bridge.resetForDocumentChange(to: "doc-b")
+        XCTAssertEqual(bridge.pinnedCount, 0)
+    }
+
+    func testV10TaskListLinkFallbackFindReplaceAndUntouchedInsert() async {
+        guard hasWindowServer else { return }
+
+        let prefix = "plus.aimo.vital.test.v10.\(UUID().uuidString)."
+        var bus = MarkdownEditorBus(
+            applyLinkRequest: Notification.Name(prefix + "link"),
+            applyInsertTextRequest: Notification.Name(prefix + "insertText"),
+            findQuery: Notification.Name(prefix + "findQuery"),
+            findResults: Notification.Name(prefix + "findResults"),
+            replaceCurrent: Notification.Name(prefix + "replaceCurrent")
+        )
+        bus.applyTaskListRequest = Notification.Name(prefix + "taskList")
+        bus.selectionFormattingDidChange = Notification.Name(prefix + "fmtState")
+
+        // 1. P2-20 / UX-2: Task list toggle ON & OFF + selectionFormattingDidChange payload
+        var lastTaskListState: Bool? = nil
+        let fmtObserver = NotificationCenter.default.addObserver(
+            forName: bus.selectionFormattingDidChange!,
+            object: nil,
+            queue: .main
+        ) { note in
+            if let v = note.userInfo?["isTaskList"] as? Bool {
+                lastTaskListState = v
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(fmtObserver) }
+
+        guard let envTask = mountEditor(initialText: "买咖啡", documentId: "v10-tasklist", bus: bus) else { return }
+        defer { envTask.window.close() }
+        envTask.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        NotificationCenter.default.post(name: bus.applyTaskListRequest!, object: nil)
+        XCTAssertEqual(envTask.textView.string, "- [ ] 买咖啡")
+        XCTAssertEqual(lastTaskListState, true)
+
+        NotificationCenter.default.post(name: bus.applyTaskListRequest!, object: nil)
+        XCTAssertEqual(envTask.textView.string, "买咖啡")
+        XCTAssertEqual(lastTaskListState, false)
+
+        // 2. P1-14: Link insertion with empty selection falls back to URL (never `[](url)`) and supports explicit title
+        guard let envLink = mountEditor(initialText: "", documentId: "v10-link", bus: bus) else { return }
+        defer { envLink.window.close() }
+        NotificationCenter.default.post(name: bus.applyLinkRequest!, object: nil, userInfo: ["url": "https://example.com"])
+        XCTAssertEqual(envLink.textView.string, "[https://example.com](https://example.com)")
+
+        envLink.textView.string = ""
+        envLink.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        NotificationCenter.default.post(
+            name: bus.applyLinkRequest!,
+            object: nil,
+            userInfo: ["url": "https://example.com", "title": "示例文档"]
+        )
+        XCTAssertEqual(envLink.textView.string, "[示例文档](https://example.com)")
+
+        // 3. P2-16: replaceCurrent advances past replacement when replacement contains query + emits currentIndex
+        var lastFindCount = -1
+        var lastFindIndex = -1
+        let findObserver = NotificationCenter.default.addObserver(
+            forName: bus.findResults!,
+            object: nil,
+            queue: .main
+        ) { note in
+            if let c = note.userInfo?["count"] as? Int { lastFindCount = c }
+            if let idx = note.userInfo?["currentIndex"] as? Int { lastFindIndex = idx }
+        }
+        defer { NotificationCenter.default.removeObserver(findObserver) }
+
+        guard let envFind = mountEditor(initialText: "foo and foo", documentId: "v10-find", bus: bus) else { return }
+        defer { envFind.window.close() }
+        NotificationCenter.default.post(
+            name: bus.replaceCurrent!,
+            object: nil,
+            userInfo: ["query": "foo", "replacement": "foobar", "currentIndex": 0]
+        )
+        XCTAssertEqual(envFind.textView.string, "foobar and foo")
+        XCTAssertEqual(lastFindCount, 2)
+        XCTAssertEqual(lastFindIndex, 1, "replaceCurrent must advance past replacement to avoid infinite loop")
+
+        // 4. P2-18: appendIfUntouched + ensureNewline appends to end on unfocused {0, 0} editor
+        guard let envCite = mountEditor(initialText: "# 周报标题", documentId: "v10-cite", bus: bus) else { return }
+        defer { envCite.window.close() }
+        envCite.window.makeFirstResponder(nil)
+        envCite.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        let cite = "[[task:123e4567-e89b-12d3-a456-426614174000]]"
+        NotificationCenter.default.post(
+            name: bus.applyInsertTextRequest!,
+            object: nil,
+            userInfo: ["text": cite, "appendIfUntouched": true, "ensureNewline": true, "stealFocus": false]
+        )
+        XCTAssertEqual(envCite.textView.string, "# 周报标题\n\(cite)")
+
+        // 5. P1-3: onPasteImage returning "" stops default paste fallback
+        var pasteCalled = false
+        guard let envPaste = mountEditor(
+            initialText: "keep",
+            documentId: "v10-paste",
+            bus: bus,
+            onPasteImage: { _ in
+                pasteCalled = true
+                return ""
+            }
+        ) else { return }
+        defer { envPaste.window.close() }
+        let pb = NSPasteboard.general
+        let savedPbString = pb.string(forType: .string)
+        pb.clearContents()
+        pb.setString("SHOULD_NOT_FALLTHROUGH", forType: .string)
+        defer {
+            pb.clearContents()
+            if let savedPbString { pb.setString(savedPbString, forType: .string) }
+        }
+        envPaste.textView.setSelectedRange(NSRange(location: 4, length: 0))
+        envPaste.textView.paste(nil)
+        XCTAssertTrue(pasteCalled)
+        XCTAssertEqual(envPaste.textView.string, "keep", "Returning \"\" from onPasteImage must stop default paste")
     }
 }

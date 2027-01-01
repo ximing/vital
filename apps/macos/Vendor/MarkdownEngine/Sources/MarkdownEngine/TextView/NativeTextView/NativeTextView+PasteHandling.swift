@@ -21,8 +21,10 @@ extension NativeTextView {
 
         let pasteboard = NSPasteboard.general
 
-        if let imageEmbed = onPasteImage?(pasteboard), !imageEmbed.isEmpty {
-            insertBlockEmbed(imageEmbed)
+        if let imageEmbed = onPasteImage?(pasteboard) {
+            if !imageEmbed.isEmpty {
+                insertBlockEmbed(imageEmbed)
+            }
             return
         }
 

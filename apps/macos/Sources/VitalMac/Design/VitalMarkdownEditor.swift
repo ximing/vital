@@ -32,11 +32,181 @@ struct VitalWikiLinkResolver: WikiLinkResolver {
         return (ns.substring(with: match.range(at: 1)), ns.substring(with: match.range(at: 2)))
     }
 
-    /// Extracts deduplicated `[[task:<uuid>]]` / `[[inbox:<uuid>]]` references in first-seen order.
+    /// Strips CommonMark fenced code blocks (``` / ~~~) and inline backtick code spans in O(n) time
+    /// so entity tokens inside code examples never produce clickable chips.
+    static func stripCodeBlocksAndSpans(from text: String) -> String {
+        guard text.contains("`") || text.contains("~") else { return text }
+        let bytes = Array(text.utf8)
+        let n = bytes.count
+
+        let backtick: UInt8 = 0x60 // `
+        let tilde: UInt8 = 0x7E    // ~
+        let space: UInt8 = 0x20    // ' '
+        let tab: UInt8 = 0x09      // '\t'
+        let lf: UInt8 = 0x0A       // '\n'
+        let cr: UInt8 = 0x0D       // '\r'
+        let backslash: UInt8 = 0x5C // '\'
+
+        // Phase 1: Filter out fenced code blocks line-by-line while preserving line boundaries.
+        var nonFenced: [UInt8] = []
+        nonFenced.reserveCapacity(n)
+        var inFence = false
+        var fenceChar: UInt8 = 0
+        var fenceLen = 0
+
+        var lineStart = 0
+        while lineStart < n {
+            var lineEnd = lineStart
+            while lineEnd < n && bytes[lineEnd] != lf {
+                lineEnd += 1
+            }
+            let contentEnd = (lineEnd > lineStart && bytes[lineEnd - 1] == cr) ? (lineEnd - 1) : lineEnd
+            let nextLineStart = (lineEnd < n) ? (lineEnd + 1) : n
+
+            var p = lineStart
+            var leadingSpaces = 0
+            while p < contentEnd && bytes[p] == space && leadingSpaces < 4 {
+                p += 1
+                leadingSpaces += 1
+            }
+
+            if inFence {
+                if leadingSpaces <= 3 && p < contentEnd && bytes[p] == fenceChar {
+                    var q = p
+                    while q < contentEnd && bytes[q] == fenceChar { q += 1 }
+                    if (q - p) >= fenceLen {
+                        var r = q
+                        while r < contentEnd && (bytes[r] == space || bytes[r] == tab) { r += 1 }
+                        if r == contentEnd {
+                            inFence = false
+                            nonFenced.append(lf)
+                            lineStart = nextLineStart
+                            continue
+                        }
+                    }
+                }
+                nonFenced.append(lf)
+                lineStart = nextLineStart
+                continue
+            }
+
+            if leadingSpaces <= 3 && p < contentEnd && (bytes[p] == backtick || bytes[p] == tilde) {
+                let ch = bytes[p]
+                var q = p
+                while q < contentEnd && bytes[q] == ch { q += 1 }
+                let runLen = q - p
+                if runLen >= 3 {
+                    var infoHasBacktick = false
+                    if ch == backtick {
+                        var r = q
+                        while r < contentEnd {
+                            if bytes[r] == backtick {
+                                infoHasBacktick = true
+                                break
+                            }
+                            r += 1
+                        }
+                    }
+                    if !infoHasBacktick {
+                        inFence = true
+                        fenceChar = ch
+                        fenceLen = runLen
+                        nonFenced.append(lf)
+                        lineStart = nextLineStart
+                        continue
+                    }
+                }
+            }
+
+            nonFenced.append(contentsOf: bytes[lineStart..<contentEnd])
+            if lineEnd < n {
+                nonFenced.append(lf)
+            }
+            lineStart = nextLineStart
+        }
+
+        // Phase 2: Strip inline backtick code spans in O(n) within paragraph boundaries.
+        let m = nonFenced.count
+        var out: [UInt8] = []
+        out.reserveCapacity(m)
+        var i = 0
+        var unmatchedLengths = Set<Int>()
+
+        func isBlankLineStart(at index: Int) -> Bool {
+            var j = index
+            while j < m && (nonFenced[j] == space || nonFenced[j] == tab) { j += 1 }
+            return j < m && nonFenced[j] == lf
+        }
+
+        while i < m {
+            let b = nonFenced[i]
+            if b == lf {
+                out.append(b)
+                i += 1
+                if isBlankLineStart(at: i) {
+                    unmatchedLengths.removeAll(keepingCapacity: true)
+                }
+                continue
+            }
+            if b == backslash && i + 1 < m && (nonFenced[i + 1] == backslash || nonFenced[i + 1] == backtick) {
+                out.append(b)
+                out.append(nonFenced[i + 1])
+                i += 2
+                continue
+            }
+            if b == backtick {
+                var runEnd = i
+                while runEnd < m && nonFenced[runEnd] == backtick { runEnd += 1 }
+                let k = runEnd - i
+
+                var closingEnd: Int? = nil
+                if !unmatchedLengths.contains(k) {
+                    var scan = runEnd
+                    while scan < m {
+                        if nonFenced[scan] == lf && isBlankLineStart(at: scan + 1) {
+                            break
+                        }
+                        if nonFenced[scan] == backtick {
+                            var closeEnd = scan
+                            while closeEnd < m && nonFenced[closeEnd] == backtick { closeEnd += 1 }
+                            if (closeEnd - scan) == k {
+                                closingEnd = closeEnd
+                                break
+                            }
+                            scan = closeEnd
+                        } else {
+                            scan += 1
+                        }
+                    }
+                    if closingEnd == nil {
+                        unmatchedLengths.insert(k)
+                    }
+                }
+
+                if let end = closingEnd {
+                    out.append(space)
+                    i = end
+                } else {
+                    out.append(contentsOf: nonFenced[i..<runEnd])
+                    i = runEnd
+                }
+                continue
+            }
+            out.append(b)
+            i += 1
+        }
+
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// Extracts deduplicated `[[task:<uuid>]]` / `[[inbox:<uuid>]]` references in first-seen order,
+    /// ignoring fenced code blocks and inline code spans.
     static func extractEntities(from text: String) -> [EntityReference] {
         guard !text.isEmpty, text.contains("[["), let re = inlineEntityRegex else { return [] }
-        let ns = text as NSString
-        let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let filtered = stripCodeBlocksAndSpans(from: text)
+        guard filtered.contains("[[") else { return [] }
+        let ns = filtered as NSString
+        let matches = re.matches(in: filtered, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return [] }
         var seen = Set<String>()
         var result: [EntityReference] = []
@@ -63,22 +233,147 @@ struct VitalWikiLinkResolver: WikiLinkResolver {
 
 /// Bridges `MarkdownEngine`'s synchronous `EmbeddedImageProvider` to Vital's bounded background
 /// image downloader and `RemoteImageCache`, triggering a live re-render when an async image arrives.
+/// Pins the current document's loaded images in a bounded per-editor cache (960px decode) so notes
+/// with many photos never thrash `RemoteImageCache` in an infinite download-and-restyle loop.
 @MainActor
 final class VitalMarkdownImageBridge: ObservableObject {
     @Published private(set) var revision: Int = 0
 
+    private nonisolated static let editorImageMaxPixelSize: CGFloat = 960
+    private nonisolated static let maxPinnedImages = 32
+
     private final class LockBox: @unchecked Sendable {
         private let lock = NSLock()
+        private var activeDocumentId: String?
+        private var hadPreviousDocumentContent: Bool = false
+        private var pinnedGeneration: UInt64 = 0
+        private var pinnedImages: [String: NSImage] = [:]
+        private var pinnedOrder: [String] = []
+        private var evictedKeys = Set<String>()
         private var inFlight = Set<String>()
         private var failed = Set<String>()
         private var activeTokens: [String: UUID] = [:]
         private var tasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
 
-        /// Atomically reserves `key` as in-flight if it is neither already in-flight nor failed.
+        var pinnedCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return pinnedImages.count
+        }
+
+        private func resetPinnedIfGenerationChangedLocked(_ generation: UInt64) {
+            if pinnedGeneration != generation {
+                pinnedGeneration = generation
+                pinnedImages.removeAll()
+                pinnedOrder.removeAll()
+                evictedKeys.removeAll()
+            }
+        }
+
+        private func insertPinnedLocked(_ image: NSImage, forKey key: String) {
+            if pinnedImages[key] != nil {
+                pinnedImages[key] = image
+                return
+            }
+            while pinnedOrder.count >= VitalMarkdownImageBridge.maxPinnedImages {
+                let oldest = pinnedOrder.removeFirst()
+                pinnedImages.removeValue(forKey: oldest)
+                evictedKeys.insert(oldest)
+            }
+            pinnedImages[key] = image
+            pinnedOrder.append(key)
+        }
+
+        func switchDocumentIfNeeded(_ documentId: String) {
+            let tasksToCancel: [Task<Void, Never>]
+            lock.lock()
+            if activeDocumentId == nil {
+                activeDocumentId = documentId
+                lock.unlock()
+                return
+            }
+            if activeDocumentId == documentId {
+                lock.unlock()
+                return
+            }
+            if !pinnedImages.isEmpty || !tasks.isEmpty || !failed.isEmpty || !evictedKeys.isEmpty {
+                hadPreviousDocumentContent = true
+            }
+            activeDocumentId = documentId
+            tasksToCancel = Array(tasks.values.map(\.task))
+            tasks.removeAll()
+            activeTokens.removeAll()
+            inFlight.removeAll()
+            failed.removeAll()
+            pinnedImages.removeAll()
+            pinnedOrder.removeAll()
+            evictedKeys.removeAll()
+            lock.unlock()
+            for task in tasksToCancel {
+                task.cancel()
+            }
+        }
+
+        func consumeResetRevisionNeeded(for nextDocumentId: String?) -> Bool {
+            if let nextDocumentId {
+                switchDocumentIfNeeded(nextDocumentId)
+                lock.lock()
+                let needed = hadPreviousDocumentContent
+                hadPreviousDocumentContent = false
+                lock.unlock()
+                return needed
+            }
+            let tasksToCancel: [Task<Void, Never>]
+            let hadContent: Bool
+            lock.lock()
+            hadContent = !pinnedImages.isEmpty || !tasks.isEmpty || !failed.isEmpty || !evictedKeys.isEmpty || hadPreviousDocumentContent
+            hadPreviousDocumentContent = false
+            activeDocumentId = nil
+            tasksToCancel = Array(tasks.values.map(\.task))
+            tasks.removeAll()
+            activeTokens.removeAll()
+            inFlight.removeAll()
+            failed.removeAll()
+            pinnedImages.removeAll()
+            pinnedOrder.removeAll()
+            evictedKeys.removeAll()
+            lock.unlock()
+            for task in tasksToCancel {
+                task.cancel()
+            }
+            return hadContent
+        }
+
+        func pinnedImage(forKey key: String, generation: UInt64) -> NSImage? {
+            lock.lock()
+            defer { lock.unlock() }
+            resetPinnedIfGenerationChangedLocked(generation)
+            return pinnedImages[key]
+        }
+
+        func pinIfAllowed(_ image: NSImage, forKey key: String, generation: UInt64) {
+            lock.lock()
+            defer { lock.unlock() }
+            resetPinnedIfGenerationChangedLocked(generation)
+            guard !evictedKeys.contains(key) else { return }
+            insertPinnedLocked(image, forKey: key)
+        }
+
+        func pinOnSuccess(_ image: NSImage, forKey key: String, token: UUID, generation: UInt64) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard activeTokens[key] == token else { return false }
+            resetPinnedIfGenerationChangedLocked(generation)
+            evictedKeys.remove(key)
+            insertPinnedLocked(image, forKey: key)
+            return true
+        }
+
+        /// Atomically reserves `key` as in-flight if it is not already in-flight, failed, or evicted.
         func beginInFlight(key: String) -> UUID? {
             lock.lock()
             defer { lock.unlock() }
-            guard !inFlight.contains(key), !failed.contains(key) else { return nil }
+            guard !inFlight.contains(key), !failed.contains(key), !evictedKeys.contains(key) else { return nil }
             let token = UUID()
             inFlight.insert(key)
             activeTokens[key] = token
@@ -113,8 +408,9 @@ final class VitalMarkdownImageBridge: ObservableObject {
         func resetFailures() -> Bool {
             lock.lock()
             defer { lock.unlock() }
-            guard !failed.isEmpty else { return false }
+            guard !failed.isEmpty || !evictedKeys.isEmpty else { return false }
             failed.removeAll()
+            evictedKeys.removeAll()
             return true
         }
 
@@ -124,6 +420,11 @@ final class VitalMarkdownImageBridge: ObservableObject {
             tasks.removeAll()
             activeTokens.removeAll()
             inFlight.removeAll()
+            failed.removeAll()
+            pinnedImages.removeAll()
+            pinnedOrder.removeAll()
+            evictedKeys.removeAll()
+            hadPreviousDocumentContent = false
             lock.unlock()
             for task in active {
                 task.cancel()
@@ -132,6 +433,11 @@ final class VitalMarkdownImageBridge: ObservableObject {
     }
 
     private let state = LockBox()
+    private var latestResolveUploadURL: ((String) async -> URL?)?
+
+    var pinnedCount: Int {
+        state.pinnedCount
+    }
 
     private nonisolated static let uploadPathRegex = try? NSRegularExpression(
         pattern: #"^/api/v1/uploads/([0-9a-fA-F-]{36})$"#,
@@ -159,51 +465,94 @@ final class VitalMarkdownImageBridge: ObservableObject {
         return nil
     }
 
-    func makeProvider(resolveUploadURL: ((String) async -> URL?)?) -> VitalEmbeddedImageProvider {
+    func makeProvider(
+        documentId: String? = nil,
+        resolveUploadURL: ((String) async -> URL?)?
+    ) -> VitalEmbeddedImageProvider {
+        latestResolveUploadURL = resolveUploadURL
+        if let documentId {
+            state.switchDocumentIfNeeded(documentId)
+        }
         let state = self.state
         return VitalEmbeddedImageProvider(
             revision: revision,
             lookup: { [weak self] rawURL in
                 guard let resolved = Self.cacheKey(for: rawURL) else { return nil }
+                let currentGen = RemoteImageCache.shared.currentGeneration()
+                if let pinned = state.pinnedImage(forKey: resolved.key, generation: currentGen) {
+                    return pinned
+                }
                 if let cached = RemoteImageCache.shared.cachedImageSync(for: resolved.key) {
+                    state.pinIfAllowed(cached, forKey: resolved.key, generation: currentGen)
                     return cached
                 }
-                // Synchronous lock-guarded check prevents per-keystroke Task spam for in-flight/failed URLs.
+                // Synchronous lock-guarded check prevents per-keystroke Task spam and eviction loops.
                 guard let token = state.beginInFlight(key: resolved.key) else {
                     return nil
                 }
+                let expectedGen = currentGen
                 let task = Task { @MainActor [weak self] in
                     var didFail = false
                     defer {
                         state.finish(key: resolved.key, token: token, didFail: didFail && !Task.isCancelled)
                     }
-                    if RemoteImageCache.shared.cachedImageSync(for: resolved.key) != nil {
-                        self?.revision &+= 1
+                    guard !Task.isCancelled,
+                          RemoteImageCache.shared.currentGeneration() == expectedGen else {
                         return
                     }
+                    if let cached = RemoteImageCache.shared.cachedImageSync(for: resolved.key) {
+                        if RemoteImageCache.shared.currentGeneration() == expectedGen,
+                           state.pinOnSuccess(cached, forKey: resolved.key, token: token, generation: expectedGen) {
+                            self?.revision &+= 1
+                        }
+                        return
+                    }
+                    let resolver = self?.latestResolveUploadURL ?? resolveUploadURL
                     let targetURL: URL?
-                    if let attachmentId = resolved.attachmentId, let resolver = resolveUploadURL {
+                    if let attachmentId = resolved.attachmentId, let resolver {
                         targetURL = await resolver(attachmentId)
                     } else {
                         targetURL = VitalProtocol.externalSafeURL(rawURL)
                     }
-                    guard !Task.isCancelled, let url = targetURL else {
-                        if !Task.isCancelled { didFail = true }
+                    guard !Task.isCancelled,
+                          RemoteImageCache.shared.currentGeneration() == expectedGen,
+                          let url = targetURL else {
+                        if !Task.isCancelled && RemoteImageCache.shared.currentGeneration() == expectedGen {
+                            didFail = true
+                        }
                         return
                     }
-                    guard let cg = await BoundedImageDownloader.shared.fetchAndDecodeCGImage(url: url),
-                          !Task.isCancelled else {
-                        if !Task.isCancelled { didFail = true }
+                    guard let cg = await BoundedImageDownloader.shared.fetchAndDecodeCGImage(
+                        url: url,
+                        maxPixelSize: Self.editorImageMaxPixelSize
+                    ),
+                          !Task.isCancelled,
+                          RemoteImageCache.shared.currentGeneration() == expectedGen else {
+                        if !Task.isCancelled && RemoteImageCache.shared.currentGeneration() == expectedGen {
+                            didFail = true
+                        }
                         return
                     }
                     let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                    RemoteImageCache.shared.store(image, for: resolved.key)
-                    self?.revision &+= 1
+                    let stored = RemoteImageCache.shared.store(
+                        image,
+                        for: resolved.key,
+                        expectedGeneration: expectedGen
+                    )
+                    if stored && state.pinOnSuccess(image, forKey: resolved.key, token: token, generation: expectedGen) {
+                        self?.revision &+= 1
+                    }
                 }
                 state.storeTask(task, forKey: resolved.key, token: token)
                 return nil
             }
         )
+    }
+
+    func resetForDocumentChange(to nextDocumentId: String? = nil) {
+        if state.consumeResetRevisionNeeded(for: nextDocumentId) {
+            revision &+= 1
+        }
     }
 
     func resetFailures() {
@@ -256,6 +605,41 @@ struct VitalPlainCodeHighlighter: SyntaxHighlighter {
     }
 }
 
+// MARK: - Editor Registry (Safe IME Commit & Find Bar Keyboard Coordination)
+
+/// Coordinates active editor Find bar state and safe AppKit IME commits across window-level
+/// keyboard shortcuts and cross-pane navigation.
+@MainActor
+enum VitalMarkdownEditorRegistry {
+    private static var openFindBarScopes = Set<UUID>()
+    private static var focusedFindFieldScopes = Set<UUID>()
+
+    static var hasOpenFindBar: Bool { !openFindBarScopes.isEmpty }
+    static var isFindFieldFocused: Bool { !focusedFindFieldScopes.isEmpty }
+
+    static func setFindBarOpen(_ open: Bool, scopeId: UUID) {
+        if open {
+            openFindBarScopes.insert(scopeId)
+        } else {
+            openFindBarScopes.remove(scopeId)
+        }
+    }
+
+    static func setFindFieldFocused(_ focused: Bool, scopeId: UUID) {
+        if focused {
+            focusedFindFieldScopes.insert(scopeId)
+        } else {
+            focusedFindFieldScopes.remove(scopeId)
+        }
+    }
+
+    static func commitActiveIME() {
+        if let tv = NSApp?.keyWindow?.firstResponder as? NSTextView, tv.hasMarkedText() {
+            tv.unmarkText()
+        }
+    }
+}
+
 // MARK: - Per-Instance Scoped Format Bus
 
 /// Gives each `VitalMarkdownEditor` instance isolated notification names so formatting actions
@@ -263,49 +647,103 @@ struct VitalPlainCodeHighlighter: SyntaxHighlighter {
 final class VitalMarkdownBusScope: ObservableObject {
     let id = UUID()
     let bus: MarkdownEditorBus
+    let applyTaskListName: Notification.Name
     let selectionBoldName: Notification.Name
     let selectionItalicName: Notification.Name
+    let selectionFormattingName: Notification.Name
     let findResultsName: Notification.Name
 
     @MainActor var activeDocumentId: String = ""
     @MainActor var isDisappeared: Bool = false
     @MainActor @Published var activeUploads: Int = 0
 
+    private let uploadLock = NSLock()
+    private var uploadTasks: [UUID: Task<Void, Never>] = [:]
+
     init() {
         let prefix = "plus.aimo.vital.md.\(id.uuidString)."
+        let applyTaskList = Notification.Name(prefix + "taskList")
         let selBold = Notification.Name(prefix + "selBold")
         let selItalic = Notification.Name(prefix + "selItalic")
+        let selFormatting = Notification.Name(prefix + "selFormatting")
         let findRes = Notification.Name(prefix + "findResults")
+        self.applyTaskListName = applyTaskList
         self.selectionBoldName = selBold
         self.selectionItalicName = selItalic
+        self.selectionFormattingName = selFormatting
         self.findResultsName = findRes
-        self.bus = MarkdownEditorBus(
-            applyBoldRequest: Notification.Name(prefix + "bold"),
-            applyItalicRequest: Notification.Name(prefix + "italic"),
-            applyHeadingRequest: Notification.Name(prefix + "heading"),
-            applyHighlightRequest: Notification.Name(prefix + "highlight"),
-            applyStrikethroughRequest: Notification.Name(prefix + "strike"),
-            applyInlineCodeRequest: Notification.Name(prefix + "inlineCode"),
-            applyBlockquoteRequest: Notification.Name(prefix + "quote"),
-            applyUnorderedListRequest: Notification.Name(prefix + "ul"),
-            applyOrderedListRequest: Notification.Name(prefix + "ol"),
-            applyLinkRequest: Notification.Name(prefix + "link"),
-            applyCodeBlockRequest: Notification.Name(prefix + "codeBlock"),
-            applyHorizontalRuleRequest: Notification.Name(prefix + "hr"),
-            applyInsertTextRequest: Notification.Name(prefix + "insertText"),
-            selectionBoldDidChange: selBold,
-            selectionItalicDidChange: selItalic,
-            findClearHighlights: Notification.Name(prefix + "findClear"),
-            findQuery: Notification.Name(prefix + "findQuery"),
-            findResults: findRes,
-            replaceCurrent: Notification.Name(prefix + "replaceCurrent"),
-            replaceAll: Notification.Name(prefix + "replaceAll")
-        )
+
+        var builtBus = MarkdownEditorBus()
+        builtBus.applyBoldRequest = Notification.Name(prefix + "bold")
+        builtBus.applyItalicRequest = Notification.Name(prefix + "italic")
+        builtBus.applyHeadingRequest = Notification.Name(prefix + "heading")
+        builtBus.applyHighlightRequest = Notification.Name(prefix + "highlight")
+        builtBus.applyStrikethroughRequest = Notification.Name(prefix + "strike")
+        builtBus.applyInlineCodeRequest = Notification.Name(prefix + "inlineCode")
+        builtBus.applyBlockquoteRequest = Notification.Name(prefix + "quote")
+        builtBus.applyUnorderedListRequest = Notification.Name(prefix + "ul")
+        builtBus.applyOrderedListRequest = Notification.Name(prefix + "ol")
+        builtBus.applyTaskListRequest = applyTaskList
+        builtBus.applyLinkRequest = Notification.Name(prefix + "link")
+        builtBus.applyCodeBlockRequest = Notification.Name(prefix + "codeBlock")
+        builtBus.applyHorizontalRuleRequest = Notification.Name(prefix + "hr")
+        builtBus.applyInsertTextRequest = Notification.Name(prefix + "insertText")
+        builtBus.selectionBoldDidChange = selBold
+        builtBus.selectionItalicDidChange = selItalic
+        builtBus.selectionFormattingDidChange = selFormatting
+        builtBus.findClearHighlights = Notification.Name(prefix + "findClear")
+        builtBus.findQuery = Notification.Name(prefix + "findQuery")
+        builtBus.findResults = findRes
+        builtBus.replaceCurrent = Notification.Name(prefix + "replaceCurrent")
+        builtBus.replaceAll = Notification.Name(prefix + "replaceAll")
+        self.bus = builtBus
     }
 
     func post(_ name: Notification.Name?, userInfo: [AnyHashable: Any]? = nil) {
         guard let name else { return }
         NotificationCenter.default.post(name: name, object: nil, userInfo: userInfo)
+    }
+
+    func startUploadTask(_ operation: @escaping @MainActor () async -> Void) {
+        let taskId = UUID()
+        uploadLock.lock()
+        let task = Task { @MainActor [weak self] in
+            defer { self?.removeUploadTask(id: taskId) }
+            await operation()
+        }
+        uploadTasks[taskId] = task
+        uploadLock.unlock()
+    }
+
+    func registerUploadTask(_ task: Task<Void, Never>, id: UUID = UUID()) {
+        uploadLock.lock()
+        uploadTasks[id] = task
+        uploadLock.unlock()
+    }
+
+    func removeUploadTask(id: UUID) {
+        uploadLock.lock()
+        uploadTasks.removeValue(forKey: id)
+        uploadLock.unlock()
+    }
+
+    func cancelAllUploads() {
+        uploadLock.lock()
+        let tasks = Array(uploadTasks.values)
+        uploadTasks.removeAll()
+        uploadLock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    deinit {
+        cancelAllUploads()
+        let scopeId = id
+        Task { @MainActor in
+            VitalMarkdownEditorRegistry.setFindBarOpen(false, scopeId: scopeId)
+            VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: scopeId)
+        }
     }
 }
 
@@ -327,10 +765,12 @@ struct VitalMarkdownEditor: View {
     var showSourceToggle: Bool = true
     var externalRawSourceMode: Binding<Bool>? = nil
     var pendingInsertText: Binding<String?>? = nil
+    var pendingInsertAppendIfUntouched: Bool = false
     var onOpenEntity: ((String, String) -> Void)? = nil
     var onOpenVitalURL: ((String) -> Void)? = nil
     var resolveUploadURL: ((String) async -> URL?)? = nil
     var onUploadAttachment: ((Data, String, String) async -> (url: String, name: String, isImage: Bool)?)? = nil
+    var onUploadError: ((String) -> Void)? = nil
 
     @StateObject private var busScope = VitalMarkdownBusScope()
     @StateObject private var imageBridge = VitalMarkdownImageBridge()
@@ -338,10 +778,18 @@ struct VitalMarkdownEditor: View {
     @State private var isFocused: Bool = false
     @State private var selectionBold: Bool = false
     @State private var selectionItalic: Bool = false
+    @State private var selectionStrikethrough: Bool = false
+    @State private var selectionInlineCode: Bool = false
+    @State private var selectionHeadingLevel: Int = 0
+    @State private var selectionUnorderedList: Bool = false
+    @State private var selectionOrderedList: Bool = false
+    @State private var selectionTaskList: Bool = false
+    @State private var selectionBlockquote: Bool = false
 
     // Link popover state
     @State private var showLinkPopover: Bool = false
     @State private var linkURLInput: String = ""
+    @State private var linkTitleInput: String = ""
     @FocusState private var linkFieldFocused: Bool
 
     // In-document Find & Replace state
@@ -355,6 +803,7 @@ struct VitalMarkdownEditor: View {
 
     private nonisolated static let maxAttachmentBytes = 25 * 1024 * 1024
     private nonisolated static let maxTiffClipboardBytes = 40 * 1024 * 1024
+    private nonisolated static let jpegPasteboardType = NSPasteboard.PasteboardType("public.jpeg")
     private static let defaultTableMarkdown = "\n| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n"
 
     private static let sharedTheme: MarkdownEditorTheme = makeTheme()
@@ -436,7 +885,7 @@ struct VitalMarkdownEditor: View {
     private var configuration: MarkdownEditorConfiguration {
         let services = MarkdownEditorServices(
             wikiLinks: VitalWikiLinkResolver(),
-            images: imageBridge.makeProvider(resolveUploadURL: resolveUploadURL),
+            images: imageBridge.makeProvider(documentId: documentId, resolveUploadURL: resolveUploadURL),
             syntaxHighlighter: VitalPlainCodeHighlighter(),
             latex: NoOpLatexRenderer(),
             bus: busScope.bus
@@ -459,10 +908,17 @@ struct VitalMarkdownEditor: View {
         )
     }
 
+    private enum DroppedFileOutcome: Sendable {
+        case loaded(Data, String, String)
+        case oversized
+        case unsupportedOrUnreadable
+    }
+
     private var editorPasteImageHandler: ((NSPasteboard) -> String?)? {
         guard isEditable, let uploader = onUploadAttachment else { return nil }
         let expectedDocId = documentId
         let scope = busScope
+        let uploadError = onUploadError
         return { pboard in
             // Preserve normal text/rich-text paste whenever plain text or RTF content is present.
             if pboard.availableType(from: [.rtf, .rtfd]) != nil {
@@ -474,9 +930,12 @@ struct VitalMarkdownEditor: View {
             }
             let timestamp = Int(Date().timeIntervalSince1970)
             if let png = pboard.data(forType: .png), !png.isEmpty {
-                guard png.count <= Self.maxAttachmentBytes else { return "" }
+                guard png.count <= Self.maxAttachmentBytes else {
+                    uploadError?("图片超过 25MB 限制，无法上传")
+                    return ""
+                }
                 let filename = "pasted-\(timestamp).png"
-                Task { @MainActor in
+                scope.startUploadTask {
                     await Self.uploadAndInsert(
                         data: png,
                         mime: "image/png",
@@ -488,23 +947,16 @@ struct VitalMarkdownEditor: View {
                 }
                 return ""
             }
-            if let tiff = pboard.data(forType: .tiff), !tiff.isEmpty {
-                guard tiff.count <= Self.maxTiffClipboardBytes else { return "" }
-                let filename = "pasted-\(timestamp).png"
-                Task { @MainActor in
-                    let converted = await Task.detached(priority: .userInitiated) { () -> Data? in
-                        guard let rep = NSBitmapImageRep(data: tiff),
-                              let png = rep.representation(using: .png, properties: [:]),
-                              !png.isEmpty,
-                              png.count <= Self.maxAttachmentBytes else {
-                            return nil
-                        }
-                        return png
-                    }.value
-                    guard let converted else { return }
+            if let jpeg = pboard.data(forType: Self.jpegPasteboardType), !jpeg.isEmpty {
+                guard jpeg.count <= Self.maxAttachmentBytes else {
+                    uploadError?("图片超过 25MB 限制，无法上传")
+                    return ""
+                }
+                let filename = "pasted-\(timestamp).jpg"
+                scope.startUploadTask {
                     await Self.uploadAndInsert(
-                        data: converted,
-                        mime: "image/png",
+                        data: jpeg,
+                        mime: "image/jpeg",
                         filename: filename,
                         expectedDocId: expectedDocId,
                         scope: scope,
@@ -513,7 +965,88 @@ struct VitalMarkdownEditor: View {
                 }
                 return ""
             }
+            if let tiff = pboard.data(forType: .tiff), !tiff.isEmpty {
+                guard tiff.count <= Self.maxTiffClipboardBytes else {
+                    uploadError?("图片超过 25MB 限制，无法上传")
+                    return ""
+                }
+                let filename = "pasted-\(timestamp).png"
+                Self.convertTiffAndUpload(
+                    tiff: tiff,
+                    filename: filename,
+                    expectedDocId: expectedDocId,
+                    scope: scope,
+                    uploader: uploader,
+                    onError: uploadError
+                )
+                return ""
+            }
+            if pboard.availableType(from: [.html, .fileURL]) == nil,
+               NSImage.canInit(with: pboard),
+               let image = NSImage(pasteboard: pboard),
+               let tiff = image.tiffRepresentation,
+               !tiff.isEmpty {
+                guard tiff.count <= Self.maxTiffClipboardBytes else {
+                    uploadError?("图片超过 25MB 限制，无法上传")
+                    return ""
+                }
+                let filename = "pasted-\(timestamp).png"
+                Self.convertTiffAndUpload(
+                    tiff: tiff,
+                    filename: filename,
+                    expectedDocId: expectedDocId,
+                    scope: scope,
+                    uploader: uploader,
+                    onError: uploadError
+                )
+                return ""
+            }
             return nil
+        }
+    }
+
+    private nonisolated static func convertTiffAndUpload(
+        tiff: Data,
+        filename: String,
+        expectedDocId: String,
+        scope: VitalMarkdownBusScope,
+        uploader: @escaping (Data, String, String) async -> (url: String, name: String, isImage: Bool)?,
+        onError: ((String) -> Void)?
+    ) {
+        scope.startUploadTask {
+            enum TiffConversionResult: Sendable {
+                case png(Data)
+                case oversized
+                case failed
+            }
+            let result = await Task.detached(priority: .userInitiated) { () -> TiffConversionResult in
+                guard !Task.isCancelled else { return .failed }
+                guard let rep = NSBitmapImageRep(data: tiff),
+                      let png = rep.representation(using: .png, properties: [:]),
+                      !png.isEmpty else {
+                    return .failed
+                }
+                if png.count > Self.maxAttachmentBytes {
+                    return .oversized
+                }
+                return .png(png)
+            }.value
+            guard !Task.isCancelled, !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { return }
+            switch result {
+            case .png(let converted):
+                await Self.uploadAndInsert(
+                    data: converted,
+                    mime: "image/png",
+                    filename: filename,
+                    expectedDocId: expectedDocId,
+                    scope: scope,
+                    uploader: uploader
+                )
+            case .oversized:
+                onError?("图片超过 25MB 限制，无法上传")
+            case .failed:
+                onError?("剪贴板图片解析失败，无法上传")
+            }
         }
     }
 
@@ -521,39 +1054,69 @@ struct VitalMarkdownEditor: View {
         guard isEditable, let uploader = onUploadAttachment else { return nil }
         let expectedDocId = documentId
         let scope = busScope
+        let uploadError = onUploadError
         return EditorFileDrop(
             action: { files, _ in
                 files.contains(where: { Self.inferredAttachmentMime(for: $0) != nil }) ? .handOff : .refuse
             },
             markdown: { _ in nil },
             handOff: { files in
-                Task { @MainActor in
+                scope.startUploadTask {
+                    var uploadedAny = false
+                    var hadOversized = false
+                    var hadUnsupported = false
                     for url in files {
-                        guard !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { break }
-                        let loaded = await Task.detached(priority: .userInitiated) { () -> (Data, String, String)? in
+                        guard !Task.isCancelled, !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { break }
+                        let outcome = await Task.detached(priority: .userInitiated) { () -> DroppedFileOutcome in
+                            guard !Task.isCancelled else { return .unsupportedOrUnreadable }
                             let resolved = url.resolvingSymlinksInPath()
-                            guard let mime = Self.inferredAttachmentMime(for: resolved),
-                                  let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                            guard let mime = Self.inferredAttachmentMime(for: resolved) else {
+                                return .unsupportedOrUnreadable
+                            }
+                            guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                                   values.isRegularFile == true,
                                   let size = values.fileSize,
-                                  size > 0,
-                                  size <= Self.maxAttachmentBytes,
-                                  let data = try? Data(contentsOf: resolved),
-                                  !data.isEmpty,
-                                  data.count <= Self.maxAttachmentBytes else {
-                                return nil
+                                  size > 0 else {
+                                return .unsupportedOrUnreadable
                             }
-                            return (data, mime, resolved.lastPathComponent)
+                            if size > Self.maxAttachmentBytes {
+                                return .oversized
+                            }
+                            guard let data = try? Data(contentsOf: resolved), !data.isEmpty else {
+                                return .unsupportedOrUnreadable
+                            }
+                            if data.count > Self.maxAttachmentBytes {
+                                return .oversized
+                            }
+                            return .loaded(data, mime, resolved.lastPathComponent)
                         }.value
-                        guard let (data, mime, filename) = loaded else { continue }
-                        await Self.uploadAndInsert(
-                            data: data,
-                            mime: mime,
-                            filename: filename,
-                            expectedDocId: expectedDocId,
-                            scope: scope,
-                            uploader: uploader
-                        )
+                        guard !Task.isCancelled, !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { break }
+                        switch outcome {
+                        case .loaded(let data, let mime, let filename):
+                            uploadedAny = true
+                            await Self.uploadAndInsert(
+                                data: data,
+                                mime: mime,
+                                filename: filename,
+                                expectedDocId: expectedDocId,
+                                scope: scope,
+                                uploader: uploader
+                            )
+                        case .oversized:
+                            hadOversized = true
+                        case .unsupportedOrUnreadable:
+                            hadUnsupported = true
+                        }
+                    }
+                    guard !Task.isCancelled, !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { return }
+                    if !uploadedAny {
+                        if hadOversized {
+                            uploadError?("文件超过 25MB 限制，无法上传")
+                        } else if hadUnsupported {
+                            uploadError?("不支持该文件类型或文件无法读取")
+                        }
+                    } else if hadOversized {
+                        uploadError?("部分文件超过 25MB 限制，已跳过")
                     }
                 }
             }
@@ -593,37 +1156,81 @@ struct VitalMarkdownEditor: View {
         scope: VitalMarkdownBusScope,
         uploader: (Data, String, String) async -> (url: String, name: String, isImage: Bool)?
     ) async {
-        guard !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { return }
+        guard !Task.isCancelled, !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { return }
         scope.activeUploads += 1
         defer { scope.activeUploads = max(0, scope.activeUploads - 1) }
         guard let result = await uploader(data, mime, filename) else { return }
-        guard !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { return }
+        guard !Task.isCancelled, !scope.isDisappeared, scope.activeDocumentId == expectedDocId else { return }
         let safeName = sanitizedMarkdownLabel(result.name).isEmpty ? "attachment" : sanitizedMarkdownLabel(result.name)
         let snippet = result.isImage ? "\n![\(safeName)](\(result.url))\n" : "[\(safeName)](\(result.url))"
-        scope.post(scope.bus.applyInsertTextRequest, userInfo: ["text": snippet])
+        scope.post(
+            scope.bus.applyInsertTextRequest,
+            userInfo: ["text": snippet, "stealFocus": false]
+        )
     }
 
-    static func vitalRoutePath(from raw: String) -> String? {
+    nonisolated static func vitalRoutePath(from raw: String) -> String? {
+        VitalProtocol.routePath(fromVitalURLString: raw)
+    }
+
+    /// Normalizes a user-entered Markdown link URL: preserves `http://`, `https://`, `mailto:`,
+    /// `vital://`, `/`, and `#`; prepends `https://` to bare domains/paths (e.g. `github.com/foo`);
+    /// rejects dangerous schemes such as `javascript:`, `data:`, and `file:`.
+    nonisolated static func normalizedLinkURL(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.lowercased().hasPrefix("vital://"),
-              let url = URL(string: trimmed) else { return nil }
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let host = components?.encodedHost ?? url.host ?? ""
-        let rawPath = components?.percentEncodedPath ?? url.path
-        var path = ""
-        if !host.isEmpty {
-            path += "/\(host)"
+        guard !trimmed.isEmpty,
+              trimmed.count <= 2048,
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
+            return nil
         }
-        if !rawPath.isEmpty {
-            path += rawPath.hasPrefix("/") ? rawPath : "/\(rawPath)"
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            guard let url = URL(string: trimmed), !(url.host ?? "").isEmpty else { return nil }
+            return trimmed
         }
-        if path.isEmpty {
-            path = "/"
+        if lower.hasPrefix("mailto:") {
+            guard trimmed.count > 7, URL(string: trimmed) != nil else { return nil }
+            return trimmed
         }
-        if let query = components?.percentEncodedQuery ?? url.query, !query.isEmpty {
-            path += "?\(query)"
+        if lower.hasPrefix("vital://") {
+            guard URL(string: trimmed) != nil else { return nil }
+            return trimmed
         }
-        return path
+        if trimmed.hasPrefix("/") {
+            guard !trimmed.hasPrefix("//") else { return nil }
+            return trimmed
+        }
+        if trimmed.hasPrefix("#") {
+            return trimmed
+        }
+        if trimmed.contains("://") {
+            return nil
+        }
+        // Reject explicit non-allowed schemes (e.g. `javascript:`, `data:`, `file:`, `vbscript:`),
+        // while still allowing bare `host:port/path` inputs like `example.com:8080/foo`.
+        let firstDelimiter = trimmed.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? trimmed.endIndex
+        let authorityPart = trimmed[..<firstDelimiter]
+        if let colonIdx = authorityPart.firstIndex(of: ":") {
+            let hostPart = authorityPart[..<colonIdx]
+            let portPart = authorityPart[authorityPart.index(after: colonIdx)...]
+            let isBareHostPort = !portPart.isEmpty
+                && portPart.allSatisfy(\.isASCII)
+                && portPart.allSatisfy(\.isNumber)
+                && (hostPart.lowercased() == "localhost"
+                    || (hostPart.contains(".") && !hostPart.hasPrefix(".") && !hostPart.hasSuffix(".")))
+            guard isBareHostPort else { return nil }
+            let candidate = "https://\(trimmed)"
+            guard let url = URL(string: candidate), !(url.host ?? "").isEmpty else { return nil }
+            return candidate
+        }
+        guard authorityPart.contains("."),
+              !authorityPart.hasPrefix("."),
+              !authorityPart.hasSuffix(".") else {
+            return nil
+        }
+        let candidate = "https://\(trimmed)"
+        guard let url = URL(string: candidate), !(url.host ?? "").isEmpty else { return nil }
+        return candidate
     }
 
     private func handleLinkClick(_ link: String) {
@@ -649,6 +1256,11 @@ struct VitalMarkdownEditor: View {
     }
 
     var body: some View {
+        applyNotificationHandlers(to: applyLifecycleHandlers(to: editorChrome))
+    }
+
+    @ViewBuilder
+    private var editorChrome: some View {
         VStack(alignment: .leading, spacing: 0) {
             if showToolbar && isEditable {
                 formatToolbar
@@ -660,137 +1272,241 @@ struct VitalMarkdownEditor: View {
                 Divider().overlay(Theme.hairline)
             }
 
-            let editor = NativeTextViewWrapper(
-                text: $text,
-                configuration: configuration,
-                fontName: "SF Pro",
-                fontSize: fontSize,
-                documentId: documentId,
-                isEditable: isEditable,
-                isFocused: $isFocused,
-                onPasteImage: editorPasteImageHandler,
-                fileDrop: editorFileDrop,
-                onLinkClick: { link, _ in
-                    handleLinkClick(link)
-                },
-                placeholder: placeholderAttributed
-            )
-
-            if fitsContent {
-                VStack(alignment: .leading, spacing: 0) {
-                    editor
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
-                .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
-                .background(
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if isEditable && !isFocused {
-                                isFocused = true
-                            }
-                        }
-                )
-            } else {
-                editor
-                    .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity)
-            }
+            editorSurface
         }
         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(isFocused ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 1)
         )
-        .onAppear {
-            busScope.isDisappeared = false
-            busScope.activeDocumentId = documentId
-            if let initialInsert = pendingInsertText?.wrappedValue, !initialInsert.isEmpty {
-                DispatchQueue.main.async {
-                    consumePendingInsert(pendingInsertText?.wrappedValue)
+    }
+
+    @ViewBuilder
+    private var editorSurface: some View {
+        let editor = NativeTextViewWrapper(
+            text: $text,
+            configuration: configuration,
+            fontName: "SF Pro",
+            fontSize: fontSize,
+            documentId: documentId,
+            isEditable: isEditable,
+            isFocused: $isFocused,
+            onPasteImage: editorPasteImageHandler,
+            fileDrop: editorFileDrop,
+            onLinkClick: { link, _ in
+                handleLinkClick(link)
+            },
+            placeholder: placeholderAttributed
+        )
+
+        if fitsContent {
+            VStack(alignment: .leading, spacing: 0) {
+                editor
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+            .background(
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isEditable && !isFocused {
+                            isFocused = true
+                        }
+                    }
+            )
+        } else {
+            editor
+                .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity)
+        }
+    }
+
+    private func applyLifecycleHandlers<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear {
+                busScope.isDisappeared = false
+                busScope.activeDocumentId = documentId
+                if let initialInsert = pendingInsertText?.wrappedValue, !initialInsert.isEmpty {
+                    DispatchQueue.main.async {
+                        consumePendingInsert(pendingInsertText?.wrappedValue)
+                    }
                 }
             }
-        }
-        .onChange(of: documentId) { _, nextDocId in
-            busScope.activeDocumentId = nextDocId
-            if showFindBar {
-                closeFindBar()
-            }
-        }
-        .onChange(of: isOnline) { _, online in
-            if online {
-                imageBridge.resetFailures()
-            }
-        }
-        .onChange(of: pendingInsertText?.wrappedValue) { _, snippet in
-            consumePendingInsert(snippet)
-        }
-        .onChange(of: isRawSourceMode) { _, _ in
-            if showFindBar && !findText.isEmpty {
-                let targetIndex = findCurrentIndex
-                DispatchQueue.main.async {
-                    postFindQuery(index: targetIndex)
+            .onChange(of: documentId) { _, nextDocId in
+                busScope.activeDocumentId = nextDocId
+                busScope.cancelAllUploads()
+                imageBridge.resetForDocumentChange(to: nextDocId)
+                resetSelectionFormattingState()
+                if showFindBar {
+                    closeFindBar(restoreFocus: false)
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: busScope.selectionBoldName)) { note in
-            if let active = note.userInfo?["isBold"] as? Bool {
-                selectionBold = active
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: busScope.selectionItalicName)) { note in
-            if let active = note.userInfo?["isItalic"] as? Bool {
-                selectionItalic = active
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: busScope.findResultsName)) { note in
-            if let count = note.userInfo?["count"] as? Int {
-                findMatchCount = count
-                if count == 0 {
-                    findCurrentIndex = 0
-                } else if findCurrentIndex >= count {
-                    findCurrentIndex = count - 1
+            .onChange(of: showFindBar) { _, open in
+                VitalMarkdownEditorRegistry.setFindBarOpen(open, scopeId: busScope.id)
+                if !open {
+                    VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: busScope.id)
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .vitalMarkdownShortcut)) { note in
-            guard isFocused, isEditable, !isRawSourceMode,
-                  let action = note.userInfo?["action"] as? String else { return }
-            switch action {
-            case "bold":
-                busScope.post(busScope.bus.applyBoldRequest)
-            case "italic":
-                busScope.post(busScope.bus.applyItalicRequest)
-            case "inlineCode":
-                busScope.post(busScope.bus.applyInlineCodeRequest)
-            case "strikethrough":
-                busScope.post(busScope.bus.applyStrikethroughRequest)
-            case "link":
-                openLinkPopover()
-            default:
-                break
+            .onChange(of: findFieldFocused) { _, focused in
+                VitalMarkdownEditorRegistry.setFindFieldFocused(focused && showFindBar, scopeId: busScope.id)
+            }
+            .onChange(of: isOnline) { _, online in
+                if online {
+                    imageBridge.resetFailures()
+                }
+            }
+            .onChange(of: pendingInsertText?.wrappedValue) { _, snippet in
+                consumePendingInsert(snippet)
+            }
+            .onChange(of: isRawSourceMode) { _, raw in
+                if raw {
+                    resetSelectionFormattingState()
+                }
+                if showFindBar && !findText.isEmpty {
+                    let targetIndex = findCurrentIndex
+                    DispatchQueue.main.async {
+                        postFindQuery(index: targetIndex)
+                    }
+                }
+            }
+            .onDisappear {
+                busScope.isDisappeared = true
+                busScope.cancelAllUploads()
+                VitalMarkdownEditorRegistry.setFindBarOpen(false, scopeId: busScope.id)
+                VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: busScope.id)
+                if showFindBar {
+                    busScope.post(busScope.bus.findClearHighlights)
+                }
+                imageBridge.cancelAll()
+            }
+    }
+
+    private func applyNotificationHandlers<Content: View>(to content: Content) -> some View {
+        applyFindNotificationHandlers(to: applySelectionNotificationHandlers(to: content))
+    }
+
+    private func applySelectionNotificationHandlers<Content: View>(to content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: busScope.selectionFormattingName)) { note in
+                handleSelectionFormattingNotification(note)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: busScope.selectionBoldName)) { note in
+                guard !isRawSourceMode else { return }
+                if let active = note.userInfo?["isBold"] as? Bool {
+                    selectionBold = active
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: busScope.selectionItalicName)) { note in
+                guard !isRawSourceMode else { return }
+                if let active = note.userInfo?["isItalic"] as? Bool {
+                    selectionItalic = active
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .vitalMarkdownShortcut)) { note in
+                handleMarkdownShortcutNotification(note)
+            }
+    }
+
+    private func applyFindNotificationHandlers<Content: View>(to content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: busScope.findResultsName)) { note in
+                handleFindResultsNotification(note)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .vitalFocusEditorFind)) { _ in
+                guard isEditable, (isFocused || (showFindBar && !anotherEditorHasFocus)) else { return }
+                openFindBar()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .vitalCloseEditorFind)) { _ in
+                guard showFindBar else { return }
+                closeFindBar(restoreFocus: !anotherEditorHasFocus)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .vitalStepEditorFind)) { note in
+                guard showFindBar, isEditable else { return }
+                let delta = note.userInfo?["delta"] as? Int ?? 1
+                stepFindMatch(delta: delta)
+            }
+    }
+
+    private func handleSelectionFormattingNotification(_ note: Notification) {
+        guard !isRawSourceMode, let info = note.userInfo else { return }
+        if let active = info["isBold"] as? Bool { selectionBold = active }
+        if let active = info["isItalic"] as? Bool { selectionItalic = active }
+        if let active = info["isStrikethrough"] as? Bool { selectionStrikethrough = active }
+        if let active = info["isInlineCode"] as? Bool { selectionInlineCode = active }
+        if let level = info["headingLevel"] as? Int { selectionHeadingLevel = level }
+        if let active = info["isUnorderedList"] as? Bool { selectionUnorderedList = active }
+        if let active = info["isOrderedList"] as? Bool { selectionOrderedList = active }
+        if let active = info["isTaskList"] as? Bool { selectionTaskList = active }
+        if let active = info["isBlockquote"] as? Bool { selectionBlockquote = active }
+    }
+
+    private func handleFindResultsNotification(_ note: Notification) {
+        if let count = note.userInfo?["count"] as? Int {
+            findMatchCount = count
+            if count == 0 {
+                findCurrentIndex = 0
+            } else if let reportedIndex = note.userInfo?["currentIndex"] as? Int {
+                findCurrentIndex = min(max(reportedIndex, 0), count - 1)
+            } else {
+                findCurrentIndex = min(max(findCurrentIndex, 0), count - 1)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .vitalFocusEditorFind)) { _ in
-            guard isFocused, isEditable else { return }
-            openFindBar()
+    }
+
+    private func handleMarkdownShortcutNotification(_ note: Notification) {
+        guard isFocused, isEditable, !isRawSourceMode,
+              let action = note.userInfo?["action"] as? String else { return }
+        switch action {
+        case "bold":
+            busScope.post(busScope.bus.applyBoldRequest)
+        case "italic":
+            busScope.post(busScope.bus.applyItalicRequest)
+        case "inlineCode":
+            busScope.post(busScope.bus.applyInlineCodeRequest)
+        case "strikethrough":
+            busScope.post(busScope.bus.applyStrikethroughRequest)
+        case "link":
+            openLinkPopover()
+        default:
+            break
         }
-        .onDisappear {
-            busScope.isDisappeared = true
-            if showFindBar {
-                busScope.post(busScope.bus.findClearHighlights)
-            }
-            imageBridge.cancelAll()
+    }
+
+    private var anotherEditorHasFocus: Bool {
+        guard !isFocused else { return false }
+        if let tv = NSApp?.keyWindow?.firstResponder as? NSTextView, !tv.isFieldEditor {
+            return true
         }
+        return false
+    }
+
+    private func resetSelectionFormattingState() {
+        selectionBold = false
+        selectionItalic = false
+        selectionStrikethrough = false
+        selectionInlineCode = false
+        selectionHeadingLevel = 0
+        selectionUnorderedList = false
+        selectionOrderedList = false
+        selectionTaskList = false
+        selectionBlockquote = false
     }
 
     private func consumePendingInsert(_ snippet: String?) {
         guard let snippet, !snippet.isEmpty else { return }
-        busScope.post(busScope.bus.applyInsertTextRequest, userInfo: ["text": snippet])
+        busScope.post(
+            busScope.bus.applyInsertTextRequest,
+            userInfo: [
+                "text": snippet,
+                "appendIfUntouched": pendingInsertAppendIfUntouched,
+                "ensureNewline": pendingInsertAppendIfUntouched,
+            ]
+        )
         pendingInsertText?.wrappedValue = nil
     }
 
     private func openLinkPopover() {
         linkURLInput = ""
+        linkTitleInput = ""
         showLinkPopover = true
         DispatchQueue.main.async {
             linkFieldFocused = true
@@ -798,31 +1514,52 @@ struct VitalMarkdownEditor: View {
     }
 
     private func commitLinkInsert() {
-        let trimmed = linkURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let normalizedURL = Self.normalizedLinkURL(linkURLInput) else { return }
+        let trimmedTitle = linkTitleInput.trimmingCharacters(in: .whitespacesAndNewlines)
         showLinkPopover = false
         linkURLInput = ""
+        linkTitleInput = ""
         DispatchQueue.main.async {
-            busScope.post(busScope.bus.applyLinkRequest, userInfo: ["url": trimmed])
+            var userInfo: [AnyHashable: Any] = ["url": normalizedURL]
+            if !trimmedTitle.isEmpty {
+                userInfo["title"] = trimmedTitle
+            }
+            busScope.post(busScope.bus.applyLinkRequest, userInfo: userInfo)
         }
     }
 
     private func openFindBar() {
         showFindBar = true
+        VitalMarkdownEditorRegistry.setFindBarOpen(true, scopeId: busScope.id)
         DispatchQueue.main.async {
             findFieldFocused = true
+            DispatchQueue.main.async {
+                if findFieldFocused,
+                   let fieldEditor = NSApp?.keyWindow?.firstResponder as? NSTextView,
+                   fieldEditor.isFieldEditor {
+                    fieldEditor.selectAll(nil)
+                }
+            }
             if !findText.isEmpty {
                 postFindQuery(index: findCurrentIndex)
             }
         }
     }
 
-    private func closeFindBar() {
+    private func closeFindBar(restoreFocus: Bool = true) {
         showFindBar = false
         showReplaceRow = false
+        findFieldFocused = false
         findMatchCount = 0
         findCurrentIndex = 0
+        VitalMarkdownEditorRegistry.setFindBarOpen(false, scopeId: busScope.id)
+        VitalMarkdownEditorRegistry.setFindFieldFocused(false, scopeId: busScope.id)
         busScope.post(busScope.bus.findClearHighlights)
+        if restoreFocus && isEditable {
+            DispatchQueue.main.async {
+                isFocused = true
+            }
+        }
     }
 
     private func postFindQuery(index: Int) {
@@ -874,10 +1611,10 @@ struct VitalMarkdownEditor: View {
             if !isRawSourceMode {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 1) {
-                        toolbarButton(label: "H2", help: "二级标题") {
+                        toolbarButton(label: "H2", active: selectionHeadingLevel == 2, help: "二级标题") {
                             busScope.post(busScope.bus.applyHeadingRequest, userInfo: ["level": 2])
                         }
-                        toolbarButton(label: "H3", help: "三级标题") {
+                        toolbarButton(label: "H3", active: selectionHeadingLevel == 3, help: "三级标题") {
                             busScope.post(busScope.bus.applyHeadingRequest, userInfo: ["level": 3])
                         }
                         toolbarDivider
@@ -887,10 +1624,10 @@ struct VitalMarkdownEditor: View {
                         toolbarIcon("italic", active: selectionItalic, help: "斜体 (⌘I)") {
                             busScope.post(busScope.bus.applyItalicRequest)
                         }
-                        toolbarIcon("strikethrough", help: "删除线 (⇧⌘X)") {
+                        toolbarIcon("strikethrough", active: selectionStrikethrough, help: "删除线 (⇧⌘X)") {
                             busScope.post(busScope.bus.applyStrikethroughRequest)
                         }
-                        toolbarIcon("chevron.left.forwardslash.chevron.right", help: "行内代码 (⌘E)") {
+                        toolbarIcon("chevron.left.forwardslash.chevron.right", active: selectionInlineCode, help: "行内代码 (⌘E)") {
                             busScope.post(busScope.bus.applyInlineCodeRequest)
                         }
                         toolbarIcon("link", active: showLinkPopover, help: "插入链接 (⇧⌘K)") {
@@ -900,13 +1637,16 @@ struct VitalMarkdownEditor: View {
                             linkInsertPopover
                         }
                         toolbarDivider
-                        toolbarIcon("list.bullet", help: "无序列表") {
+                        toolbarIcon("list.bullet", active: selectionUnorderedList, help: "无序列表") {
                             busScope.post(busScope.bus.applyUnorderedListRequest)
                         }
-                        toolbarIcon("list.number", help: "有序列表") {
+                        toolbarIcon("list.number", active: selectionOrderedList, help: "有序列表") {
                             busScope.post(busScope.bus.applyOrderedListRequest)
                         }
-                        toolbarIcon("text.quote", help: "引用") {
+                        toolbarIcon("checklist", active: selectionTaskList, help: "任务列表") {
+                            busScope.post(busScope.bus.applyTaskListRequest)
+                        }
+                        toolbarIcon("text.quote", active: selectionBlockquote, help: "引用") {
                             busScope.post(busScope.bus.applyBlockquoteRequest)
                         }
                         toolbarIcon("curlybraces.square", help: "代码块") {
@@ -956,11 +1696,13 @@ struct VitalMarkdownEditor: View {
             if showSourceToggle {
                 HStack(spacing: 2) {
                     modeChip(title: "实时", selected: !isRawSourceMode) {
-                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        VitalMarkdownEditorRegistry.commitActiveIME()
+                        NSApp?.keyWindow?.makeFirstResponder(nil)
                         setRawSourceMode(false)
                     }
                     modeChip(title: "源码", selected: isRawSourceMode) {
-                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        VitalMarkdownEditorRegistry.commitActiveIME()
+                        NSApp?.keyWindow?.makeFirstResponder(nil)
                         setRawSourceMode(true)
                     }
                 }
@@ -979,30 +1721,64 @@ struct VitalMarkdownEditor: View {
     }
 
     private var linkInsertPopover: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let trimmedURL = linkURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validNormalizedURL = Self.normalizedLinkURL(linkURLInput)
+        let showInvalidHint = !trimmedURL.isEmpty && validNormalizedURL == nil
+
+        return VStack(alignment: .leading, spacing: 8) {
             Text("插入链接")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Theme.muted)
-            HStack(spacing: 6) {
-                TextField("https://…", text: $linkURLInput)
+
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("链接地址（如 https://… 或 github.com/…）", text: $linkURLInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.ink)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .frame(width: 210)
+                    .frame(width: 260)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(showInvalidHint ? Theme.danger.opacity(0.6) : Theme.hairline, lineWidth: 1)
+                    )
+                    .focused($linkFieldFocused)
+                    .onSubmit { commitLinkInsert() }
+                    .onExitCommand { showLinkPopover = false }
+
+                TextField("显示文字（可选，留空保留已选文本）", text: $linkTitleInput)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(width: 260)
                     .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .strokeBorder(Theme.hairline, lineWidth: 1)
                     )
-                    .focused($linkFieldFocused)
                     .onSubmit { commitLinkInsert() }
+                    .onExitCommand { showLinkPopover = false }
+            }
+
+            HStack(spacing: 8) {
+                if showInvalidHint {
+                    Text("请输入有效的链接地址")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.danger)
+                }
+                Spacer(minLength: 4)
+                Button("取消") {
+                    showLinkPopover = false
+                }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                 Button("插入") {
                     commitLinkInsert()
                 }
                 .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                .disabled(linkURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(validNormalizedURL == nil)
             }
         }
         .padding(12)

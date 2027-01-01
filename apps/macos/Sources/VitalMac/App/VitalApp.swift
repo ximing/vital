@@ -7,6 +7,8 @@ extension Notification.Name {
     static let vitalFocusLocalSearch = Notification.Name("plus.aimo.vital.mac.focusLocalSearch")
     static let vitalMarkdownShortcut = Notification.Name("plus.aimo.vital.markdownShortcut")
     static let vitalFocusEditorFind = Notification.Name("plus.aimo.vital.focusEditorFind")
+    static let vitalCloseEditorFind = Notification.Name("plus.aimo.vital.closeEditorFind")
+    static let vitalStepEditorFind = Notification.Name("plus.aimo.vital.stepEditorFind")
 }
 
 /// System-wide global hotkey registrar using Carbon HIToolbox (`⌃⌥⌘V` for Quick Create).
@@ -292,41 +294,17 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             return
         }
         for url in urls where url.scheme?.lowercased() == VitalProtocol.urlScheme {
-            let routePath = Self.routePath(fromVitalURL: url)
+            let routePath = VitalProtocol.routePath(fromVitalURL: url)
             if store.isAuthenticated {
                 store.openFromNotificationURL(routePath)
                 if mainWindow == nil || !store.windowVisible {
-                    presentMainWindow(section: store.activeSection)
+                    presentMainWindow(section: store.activeSection, skipStaleRefresh: true)
                 }
             } else {
                 presentMainWindow(section: store.activeSection)
             }
             return
         }
-    }
-
-    private static func routePath(fromVitalURL url: URL) -> String {
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let host = components?.encodedHost ?? url.host ?? ""
-        let rawPath = components?.percentEncodedPath ?? url.path
-        var path = ""
-        if !host.isEmpty {
-            path += "/\(host)"
-        }
-        if !rawPath.isEmpty {
-            if rawPath.hasPrefix("/") {
-                path += rawPath
-            } else {
-                path += "/\(rawPath)"
-            }
-        }
-        if path.isEmpty {
-            path = "/"
-        }
-        if let query = components?.percentEncodedQuery ?? url.query, !query.isEmpty {
-            path += "?\(query)"
-        }
-        return path
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -338,6 +316,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             NSEvent.removeMonitor(monitor)
             keyDownMonitor = nil
         }
+        VitalMarkdownEditorRegistry.commitActiveIME()
         store.flushDraftsSync()
         hiddenCloseFallbackTask?.cancel()
         hiddenCloseFallbackTask = nil
@@ -390,22 +369,55 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-        // Escape dismisses the shared task inspector drawer without interrupting active IME composition or controls.
-        if mods.isEmpty && event.keyCode == 53 && !event.isARepeat,
-           store.isInspectorOpen(in: store.activeSection) {
-            if let tv = mainWindow.firstResponder as? NSTextView {
-                if tv.hasMarkedText() {
-                    return event
-                }
-                mainWindow.makeFirstResponder(nil)
-                return nil
-            }
-            if let responder = mainWindow.firstResponder,
-               (responder is NSText || responder is NSControl) {
+        // Escape closes an open Markdown editor Find bar first, then dismisses the shared task inspector drawer
+        // without interrupting active IME composition or controls.
+        if mods.isEmpty && event.keyCode == 53 && !event.isARepeat {
+            if let tv = mainWindow.firstResponder as? NSTextView, tv.hasMarkedText() {
                 return event
             }
-            store.closeTaskInspector()
-            return nil
+            if VitalMarkdownEditorRegistry.hasOpenFindBar {
+                NotificationCenter.default.post(name: .vitalCloseEditorFind, object: nil)
+                return nil
+            }
+            if store.isInspectorOpen(in: store.activeSection) {
+                if mainWindow.firstResponder is NSTextView {
+                    mainWindow.makeFirstResponder(nil)
+                    return nil
+                }
+                if let responder = mainWindow.firstResponder,
+                   (responder is NSText || responder is NSControl) {
+                    return event
+                }
+                store.closeTaskInspector()
+                return nil
+            }
+        }
+
+        // In-document Find match stepping (⌘G / ⇧⌘G anywhere while Find bar is open; ⇧↩ while Find field is focused).
+        if VitalMarkdownEditorRegistry.hasOpenFindBar {
+            if let tv = mainWindow.firstResponder as? NSTextView, tv.hasMarkedText() {
+                return event
+            }
+            if (mods == [.command] || mods == [.command, .shift]),
+               event.charactersIgnoringModifiers?.lowercased() == "g" {
+                NotificationCenter.default.post(
+                    name: .vitalStepEditorFind,
+                    object: nil,
+                    userInfo: ["delta": mods.contains(.shift) ? -1 : 1]
+                )
+                return nil
+            }
+            if VitalMarkdownEditorRegistry.isFindFieldFocused,
+               mods == [.shift],
+               (event.keyCode == 36 || event.keyCode == 76),
+               !event.isARepeat {
+                NotificationCenter.default.post(
+                    name: .vitalStepEditorFind,
+                    object: nil,
+                    userInfo: ["delta": -1]
+                )
+                return nil
+            }
         }
 
         let isTodos = (store.activeSection == .todos)
@@ -435,10 +447,11 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             Task { await store.toggleTaskCompletion(task) }
             return nil
         }
-        // Cmd+Delete deletes selected task (ignore key auto-repeat and protect habit instances)
+        // Cmd+Delete deletes selected task (ignore key auto-repeat and protect habit instances & read-only calendar mirrors)
         if mods == [.command] && event.keyCode == 51 && !event.isARepeat,
            let task = shortcutTargetTask(isTodos: isTodos),
-           task.habitId == nil {
+           task.habitId == nil,
+           task.calendarKey == nil {
             Task { await store.deleteTask(task) }
             return nil
         }
@@ -616,7 +629,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     // MARK: - Window Lifecycle (Low-Memory Release on Close)
 
-    func presentMainWindow(section: AppSection) {
+    func presentMainWindow(section: AppSection, skipStaleRefresh: Bool = false) {
         hiddenCloseFallbackTask?.cancel()
         hiddenCloseFallbackTask = nil
         store.activeSection = section
@@ -639,7 +652,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         let wasVisible = store.windowVisible
         store.windowVisible = true
-        if !wasVisible {
+        if !wasVisible && !skipStaleRefresh {
             store.refreshIfStaleOnWindowReopen()
         }
         NSApp.unhide(nil)
@@ -650,7 +663,11 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Commit any active IME composition or pending field/editor edits synchronously before inspecting dirty state.
+        if sender === mainWindow {
+            VitalMarkdownEditorRegistry.commitActiveIME()
+        }
         sender.makeFirstResponder(nil)
+        store.flushDraftsSync()
         if sender === mainWindow
             && store.online
             && store.hasUnsavedWork
@@ -748,8 +765,11 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
            NSApp.keyWindow === mainWindow,
            mainWindow.attachedSheet == nil,
            store.isAuthenticated,
-           let tv = mainWindow.firstResponder as? NSTextView,
-           !tv.isFieldEditor {
+           !store.showCommandPalette,
+           !store.showQuickCreateTask,
+           !store.showQuickCreateInbox,
+           (VitalMarkdownEditorRegistry.hasOpenFindBar
+                || ((mainWindow.firstResponder as? NSTextView).map { !$0.isFieldEditor } == true)) {
             NotificationCenter.default.post(name: .vitalFocusEditorFind, object: nil)
             return
         }
@@ -775,7 +795,14 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         Task { _ = await store.undoLastAction() }
     }
     private func postMarkdownShortcut(_ action: String) {
-        guard let tv = NSApp.keyWindow?.firstResponder as? NSTextView,
+        guard let mainWindow,
+              NSApp.keyWindow === mainWindow,
+              mainWindow.attachedSheet == nil,
+              store.isAuthenticated,
+              !store.showCommandPalette,
+              !store.showQuickCreateTask,
+              !store.showQuickCreateInbox,
+              let tv = mainWindow.firstResponder as? NSTextView,
               !tv.isFieldEditor,
               !tv.hasMarkedText() else { return }
         NotificationCenter.default.post(
@@ -809,7 +836,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     private func navigate(_ section: AppSection) {
-        presentMainWindow(section: section)
+        presentMainWindow(section: section, skipStaleRefresh: store.isAuthenticated)
         if store.isAuthenticated {
             Task { await store.refreshActiveSection() }
         }

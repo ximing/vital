@@ -89,6 +89,7 @@ struct ReportsView: View {
                         get: { store.reportPeriodType },
                         set: { next in
                             guard next != store.reportPeriodType else { return }
+                            VitalMarkdownEditorRegistry.commitActiveIME()
                             store.reportPeriodType = next
                             store.reportAnchorDate = Date()
                             Task { await store.refreshReports() }
@@ -99,18 +100,25 @@ struct ReportsView: View {
 
                 // Period prev / current / next navigation
                 HStack(spacing: 6) {
-                    Button { store.shiftReportPeriod(-1) } label: {
+                    Button {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
+                        store.shiftReportPeriod(-1)
+                    } label: {
                         Image(systemName: "chevron.left").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
 
                     Button("本期") {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         store.reportAnchorDate = Date()
                         Task { await store.refreshReports() }
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
 
-                    Button { store.shiftReportPeriod(1) } label: {
+                    Button {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
+                        store.shiftReportPeriod(1)
+                    } label: {
                         Image(systemName: "chevron.right").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
@@ -151,6 +159,7 @@ struct ReportsView: View {
                         let active = store.selectedReport?.id == item.id
                         let hasDraft = store.reportDrafts[item.id] != nil
                         Button {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
                             NSApp.keyWindow?.makeFirstResponder(nil)
                             Task { await store.openReport(id: item.id) }
                         } label: {
@@ -235,27 +244,67 @@ struct ReportsView: View {
                 if !realCompletedTasks.isEmpty {
                     reviewGroupHeader("已完成任务（\(realCompletedTasks.count)）")
                     ForEach(realCompletedTasks.prefix(15)) { t in
-                        reviewInsertRow(icon: "checkmark.circle.fill", color: Theme.accent, title: t.title) {
-                            pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
-                        }
+                        let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
+                        reviewInsertRow(
+                            icon: "checkmark.circle.fill",
+                            color: Theme.accent,
+                            title: t.title,
+                            active: isInspecting,
+                            helpText: "查看任务详情",
+                            onOpen: {
+                                VitalMarkdownEditorRegistry.commitActiveIME()
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                showReviewPopover = false
+                                Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
+                            },
+                            onInsert: {
+                                pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                            }
+                        )
                     }
                 }
 
                 if !review.carried.isEmpty {
                     reviewGroupHeader("顺延 / 待推进（\(review.carried.count)）")
                     ForEach(review.carried.prefix(10)) { t in
-                        reviewInsertRow(icon: "arrow.uturn.right.circle", color: Theme.warning, title: t.title) {
-                            pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
-                        }
+                        let isInspecting = store.isInspectorOpen(in: .reports) && store.todayInspectorTaskId == t.taskId
+                        reviewInsertRow(
+                            icon: "arrow.uturn.right.circle",
+                            color: Theme.warning,
+                            title: t.title,
+                            active: isInspecting,
+                            helpText: t.deleted ? nil : "查看任务详情",
+                            onOpen: t.deleted ? nil : {
+                                VitalMarkdownEditorRegistry.commitActiveIME()
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                showReviewPopover = false
+                                Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
+                            },
+                            onInsert: {
+                                pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                            }
+                        )
                     }
                 }
 
                 if !review.captured.isEmpty {
                     reviewGroupHeader("本期收集（\(review.captured.count)）")
                     ForEach(review.captured.prefix(10)) { item in
-                        reviewInsertRow(icon: "doc.text", color: Theme.muted, title: item.title) {
-                            pendingInsertToken = (UUID(), "[[inbox:\(item.inboxId)]]")
-                        }
+                        reviewInsertRow(
+                            icon: "doc.text",
+                            color: Theme.muted,
+                            title: item.title,
+                            helpText: "在收集箱打开",
+                            onOpen: {
+                                VitalMarkdownEditorRegistry.commitActiveIME()
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                showReviewPopover = false
+                                store.openFromNotificationURL("/inbox/\(item.inboxId)")
+                            },
+                            onInsert: {
+                                pendingInsertToken = (UUID(), "[[inbox:\(item.inboxId)]]")
+                            }
+                        )
                     }
                 }
 
@@ -274,7 +323,6 @@ struct ReportsView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .vitalHover(cornerRadius: 8, active: false)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                     }
@@ -297,26 +345,66 @@ struct ReportsView: View {
             .padding(.top, 2)
     }
 
-    private func reviewInsertRow(icon: String, color: Color, title: String, onInsert: @escaping () -> Void) -> some View {
+    private func reviewInsertRow(
+        icon: String,
+        color: Color,
+        title: String,
+        active: Bool = false,
+        helpText: String? = nil,
+        onOpen: (() -> Void)? = nil,
+        onInsert: @escaping () -> Void
+    ) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 12))
-                .foregroundStyle(color)
-            Text(title)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.ink)
-                .lineLimit(2)
-            Spacer(minLength: 4)
+            if let onOpen {
+                Button(action: onOpen) {
+                    HStack(spacing: 6) {
+                        Image(systemName: icon)
+                            .font(.system(size: 12))
+                            .foregroundStyle(color)
+                        Text(title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .vitalHover(cornerRadius: 6, active: active)
+                }
+                .buttonStyle(.plain)
+                .help(helpText ?? "")
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: icon)
+                        .font(.system(size: 12))
+                        .foregroundStyle(color)
+                    Text(title)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             Button("+ 引用") { onInsert() }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(Theme.selected, in: RoundedRectangle(cornerRadius: 5))
+                .background(Theme.selected, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .fixedSize(horizontal: true, vertical: false)
+                .help("插入引用到复盘正文")
         }
-        .padding(7)
-        .vitalHover(cornerRadius: 8, active: false)
+        .padding(.leading, 3)
+        .padding(.trailing, 7)
+        .padding(.vertical, 3)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
@@ -424,6 +512,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 }
 
                 Button(previewMode ? "编辑" : "预览") {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     previewMode.toggle()
                 }
@@ -505,6 +594,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     Button("加载服务端版") {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         Task {
                             autoSaveTask?.cancel()
@@ -541,11 +631,16 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                             markdown: editBody,
                             fontSize: 14.5,
                             embeds: mergedEmbeds(),
+                            resolveUploadURL: { attId in
+                                await store.resolveUploadURL(attachmentId: attId)
+                            },
                             onOpenEntity: { kind, id in
                                 if kind == "task" {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
                                     NSApp.keyWindow?.makeFirstResponder(nil)
                                     Task { await store.openTaskInspector(taskId: id, in: .reports) }
                                 } else if kind == "inbox" {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
                                     store.openFromNotificationURL("/inbox/\(id)")
                                 }
                             }
@@ -566,7 +661,9 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         showToolbar: true,
                         showSourceToggle: true,
                         pendingInsertText: $pendingCitationInsert,
+                        pendingInsertAppendIfUntouched: true,
                         onOpenEntity: { kind, id in
+                            VitalMarkdownEditorRegistry.commitActiveIME()
                             if kind == "task" {
                                 NSApp.keyWindow?.makeFirstResponder(nil)
                                 Task { await store.openTaskInspector(taskId: id, in: .reports) }
@@ -574,7 +671,10 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                                 store.openFromNotificationURL("/inbox/\(id)")
                             }
                         },
-                        onOpenVitalURL: { store.openFromNotificationURL($0) },
+                        onOpenVitalURL: { routePath in
+                            VitalMarkdownEditorRegistry.commitActiveIME()
+                            store.openFromNotificationURL(routePath)
+                        },
                         resolveUploadURL: { attId in
                             await store.resolveUploadURL(attachmentId: attId)
                         },
@@ -586,7 +686,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                                 ownerType: "report",
                                 ownerId: report.id
                             )
-                        }
+                        },
+                        onUploadError: { store.showToast($0, isError: true) }
                     )
                     .id(report.id)
                     .onChange(of: editBody) { _, _ in onBodyOrTitleEdited() }
@@ -621,8 +722,17 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         }
         .onDisappear {
             autoSaveTask?.cancel()
-            if dirty && store.reportDrafts[report.id] != nil {
+            if dirty {
                 store.saveReportDraft(reportId: report.id, title: editTitle, bodyMd: editBody, baseRevision: baseRevision, immediate: true)
+                if !saving && store.reportConflictMessage == nil && !editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    store.flushDetachedReportEdit(
+                        reportId: report.id,
+                        periodType: report.type.rawValue,
+                        periodKey: report.periodStart,
+                        content: editBody,
+                        baseUpdatedAt: report.updatedAt
+                    )
+                }
             }
         }
     }
@@ -692,6 +802,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func runFillSummary() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         Task {
             autoSaveTask?.cancel()
@@ -721,6 +832,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func runAIGenerate() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         Task {
             autoSaveTask?.cancel()
@@ -773,6 +885,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
 
     private func save(silent: Bool) async {
         if !silent {
+            VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
         }
         if saving {

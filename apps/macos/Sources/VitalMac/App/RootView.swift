@@ -94,8 +94,10 @@ struct RootView: View {
                     title: section.title,
                     active: store.activeSection == section,
                     badge: badgeFor(section),
+                    hasDraftDot: section == .inbox && !store.inboxDrafts.isEmpty,
                     collapsed: collapsed
                 ) {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     store.activeSection = section
                     Task { await store.refreshActiveSection() }
                 }
@@ -174,13 +176,15 @@ struct RootView: View {
         shortcut: String? = nil,
         active: Bool,
         badge: Int?,
+        hasDraftDot: Bool = false,
         collapsed: Bool,
         action: @escaping () -> Void
     ) -> some View {
         let collapsedHelp: String = {
-            if let shortcut { return "\(title) (\(shortcut))" }
-            if let badge { return "\(title) (\(badge))" }
-            return title
+            let draftSuffix = hasDraftDot ? " · 有未保存草稿" : ""
+            if let shortcut { return "\(title) (\(shortcut))\(draftSuffix)" }
+            if let badge { return "\(title) (\(badge))\(draftSuffix)" }
+            return "\(title)\(draftSuffix)"
         }()
         return Button(action: action) {
             HStack(spacing: 9) {
@@ -188,12 +192,26 @@ struct RootView: View {
                     .font(.system(size: 13.5, weight: active ? .semibold : .regular))
                     .foregroundStyle(active ? Theme.accent : Theme.muted)
                     .frame(width: 18)
+                    .overlay(alignment: .topTrailing) {
+                        if collapsed && hasDraftDot {
+                            Circle()
+                                .fill(Theme.warning)
+                                .frame(width: 6, height: 6)
+                                .offset(x: 3, y: -2)
+                        }
+                    }
                 if !collapsed {
                     Text(title)
                         .font(.system(size: 13, weight: active ? .semibold : .regular))
                         .foregroundStyle(active ? Theme.accent : Theme.ink)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    if hasDraftDot {
+                        Circle()
+                            .fill(Theme.warning)
+                            .frame(width: 6, height: 6)
+                            .help("存在未保存的收集草稿")
+                    }
                     if let badge {
                         Text("\(badge)")
                             .font(.system(size: 11, weight: .semibold).monospacedDigit())

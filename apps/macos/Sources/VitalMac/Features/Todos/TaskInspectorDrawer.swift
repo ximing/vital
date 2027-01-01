@@ -8,12 +8,13 @@ import SwiftUI
 /// - Wide windows (`>= 980pt` content width): docks as a non-occluding split-pane alongside `content` so left views stay 100% visible & clickable.
 /// - Narrow windows (`< 980pt` content width): presents as a floating trailing card without an opaque click-blocking scrim.
 /// - Escape dismissal is handled centrally in `VitalApp.handleLocalKeyDown` (IME & child-popover safe).
-private struct TaskInspectorWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 1200
+private struct TaskInspectorDockedKey: PreferenceKey {
+    static let defaultValue: Bool? = nil
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 { value = next }
+    static func reduce(value: inout Bool?, nextValue: () -> Bool?) {
+        if let next = nextValue() {
+            value = next
+        }
     }
 }
 
@@ -98,11 +99,7 @@ struct TaskInspectorDrawerModifier: ViewModifier {
 
     @ObservedObject var store: VitalStore
     let section: AppSection
-    @State private var availableWidth: CGFloat = 1200
-
-    private var isDocked: Bool {
-        availableWidth >= Self.dockedThreshold
-    }
+    @State private var isDocked: Bool = true
 
     func body(content: Content) -> some View {
         let isOpen = store.isInspectorOpen(in: section)
@@ -119,14 +116,14 @@ struct TaskInspectorDrawerModifier: ViewModifier {
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(
-                    key: TaskInspectorWidthKey.self,
-                    value: proxy.size.width
+                    key: TaskInspectorDockedKey.self,
+                    value: proxy.size.width > 0 ? (proxy.size.width >= Self.dockedThreshold) : nil
                 )
             }
         )
-        .onPreferenceChange(TaskInspectorWidthKey.self) { width in
-            if abs(availableWidth - width) > 0.5 {
-                availableWidth = width
+        .onPreferenceChange(TaskInspectorDockedKey.self) { nextDocked in
+            if let nextDocked, nextDocked != isDocked {
+                isDocked = nextDocked
             }
         }
     }
@@ -174,9 +171,13 @@ struct TaskInspectorDrawerModifier: ViewModifier {
                 store: store,
                 isDrawer: true,
                 onSelectTask: { targetId in
+                    VitalMarkdownEditorRegistry.commitActiveIME()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     Task { await store.openTaskInspector(taskId: targetId, in: section) }
                 },
                 onOpenInTodos: {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     let targetList = inspected.listId
                     let targetId = inspected.id
                     store.closeTaskInspector()
@@ -184,6 +185,7 @@ struct TaskInspectorDrawerModifier: ViewModifier {
                     Task { await store.openTaskDeepLink(listId: targetList, taskId: targetId) }
                 },
                 onClose: {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     withAnimation(.easeOut(duration: 0.16)) {
                         store.closeTaskInspector()

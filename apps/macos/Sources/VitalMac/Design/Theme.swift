@@ -136,20 +136,28 @@ struct VitalBrandMark: View {
 struct VitalHoverModifier: ViewModifier {
     var cornerRadius: CGFloat = 7
     var active: Bool = false
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering: Bool = false
 
     func body(content: Content) -> some View {
+        let effectiveHover = isEnabled && isHovering
         content
             .background(
-                (active ? Theme.selected : (isHovering ? Theme.hoverFill : .clear)),
+                (active ? Theme.selected : (effectiveHover ? Theme.hoverFill : .clear)),
                 in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onHover { hovering in
-                if isHovering != hovering {
+                let next = isEnabled && hovering
+                if isHovering != next {
                     withAnimation(.easeOut(duration: 0.12)) {
-                        isHovering = hovering
+                        isHovering = next
                     }
+                }
+            }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled && isHovering {
+                    isHovering = false
                 }
             }
     }
@@ -162,14 +170,18 @@ extension View {
     }
 
     /// Unified Mineral Garden elevated card surface with crisp hairline and subtle ambient depth.
+    /// Shadow is applied strictly to the background shape so SwiftUI never offscreen-rasterizes child subtrees.
     func vitalCard(cornerRadius: CGFloat = 14) -> some View {
         self
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Theme.surface)
+                    .shadow(color: Theme.cardShadow, radius: 6, x: 0, y: 2)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Theme.hairline, lineWidth: 1)
             )
-            .shadow(color: Theme.cardShadow, radius: 6, x: 0, y: 2)
     }
 }
 
@@ -202,7 +214,12 @@ private struct VitalHoverButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let compact: Bool
     let kind: Kind
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering: Bool = false
+
+    private var effectiveHover: Bool {
+        isEnabled && isHovering
+    }
 
     private var font: Font {
         switch kind {
@@ -223,13 +240,28 @@ private struct VitalHoverButtonBody: View {
     private var background: Color {
         switch kind {
         case .primary:
-            return Theme.accent.opacity(configuration.isPressed ? 0.80 : (isHovering ? 0.90 : 1.0))
+            return Theme.accent.opacity(configuration.isPressed ? 0.80 : (effectiveHover ? 0.90 : 1.0))
         case .secondary:
             return configuration.isPressed
                 ? Theme.surfaceMuted.opacity(0.68)
-                : (isHovering ? Theme.surfaceMuted.opacity(0.86) : Theme.surfaceMuted)
+                : (effectiveHover ? Theme.surfaceMuted.opacity(0.86) : Theme.surfaceMuted)
         case .danger:
-            return Theme.dangerSoft.opacity(configuration.isPressed ? 0.65 : (isHovering ? 1.25 : 1.0))
+            if configuration.isPressed {
+                return Theme.dangerSoft.opacity(0.65)
+            }
+            return effectiveHover ? Theme.danger.opacity(0.22) : Theme.dangerSoft
+        }
+    }
+
+    private var borderColor: Color {
+        guard effectiveHover else { return .clear }
+        switch kind {
+        case .primary:
+            return .clear
+        case .secondary:
+            return Theme.hairline
+        case .danger:
+            return Theme.danger.opacity(0.45)
         }
     }
 
@@ -242,11 +274,17 @@ private struct VitalHoverButtonBody: View {
             .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isHovering && kind == .secondary ? Theme.hairline : .clear, lineWidth: 1)
+                    .strokeBorder(borderColor, lineWidth: 1)
             )
             .onHover { hovering in
-                if isHovering != hovering {
-                    withAnimation(.easeOut(duration: 0.12)) { isHovering = hovering }
+                let next = isEnabled && hovering
+                if isHovering != next {
+                    withAnimation(.easeOut(duration: 0.12)) { isHovering = next }
+                }
+            }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled && isHovering {
+                    isHovering = false
                 }
             }
     }

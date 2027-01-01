@@ -273,6 +273,7 @@ struct TodayView: View {
             HStack(spacing: 10) {
                 ForEach(now.recommendations.prefix(3)) { rec in
                     Button {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         Task { await store.openTaskInspector(taskId: rec.taskId, in: .today) }
                     } label: {
@@ -347,6 +348,8 @@ struct TodayView: View {
 
     private func todayTaskRow(_ task: VitalTask) -> some View {
         let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == task.id
+        let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone)
+        let hasTrailingMeta = task.calendarKey != nil || due != nil
         return HStack(spacing: 10) {
             Button {
                 Task { await store.toggleTaskCompletion(task) }
@@ -358,6 +361,7 @@ struct TodayView: View {
             .buttonStyle(.plain)
 
             Button {
+                VitalMarkdownEditorRegistry.commitActiveIME()
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 withAnimation(.easeOut(duration: 0.18)) {
                     store.openTaskInspector(task: task, in: .today)
@@ -378,32 +382,34 @@ struct TodayView: View {
                             .truncationMode(.tail)
                     }
 
-                    Spacer(minLength: 8)
+                    if hasTrailingMeta {
+                        Spacer(minLength: 8)
 
-                    HStack(spacing: 6) {
-                        if task.calendarKey != nil {
-                            HStack(spacing: 3) {
-                                Image(systemName: "calendar")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                Text("日历")
-                                    .font(.system(size: 10.5, weight: .medium))
-                            }
-                            .foregroundStyle(Theme.muted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.surfaceMuted, in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .help("系统日历镜像（只读）")
-                        }
-                        if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
-                            Text(due.text)
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
+                        HStack(spacing: 6) {
+                            if task.calendarKey != nil {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "calendar")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                    Text("日历")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                }
+                                .foregroundStyle(Theme.warning)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Theme.warningSoft, in: Capsule())
                                 .fixedSize(horizontal: true, vertical: false)
+                                .help("系统日历镜像（只读）")
+                            }
+                            if let due {
+                                Text(due.text)
+                                    .font(.system(size: 11.5).monospacedDigit())
+                                    .foregroundStyle(due.overdue && task.status != .done ? Theme.danger : Theme.muted)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
                 }
-                .frame(minHeight: 24)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -414,6 +420,7 @@ struct TodayView: View {
         .vitalHover(cornerRadius: 8, active: isInspecting)
         .contextMenu {
             Button("在右侧浮层编辑") {
+                VitalMarkdownEditorRegistry.commitActiveIME()
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 withAnimation(.easeOut(duration: 0.18)) {
                     store.openTaskInspector(task: task, in: .today)
@@ -429,13 +436,16 @@ struct TodayView: View {
             }
             VitalTaskRescheduleMenu(task: task, store: store)
             Button("在待办页查看") {
+                VitalMarkdownEditorRegistry.commitActiveIME()
                 store.closeTaskInspector()
                 store.activeSection = .todos
                 Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
             }
-            Divider()
-            Button("删除任务", role: .destructive) {
-                Task { await store.deleteTask(task) }
+            if task.habitId == nil && task.calendarKey == nil {
+                Divider()
+                Button("删除任务", role: .destructive) {
+                    Task { await store.deleteTask(task) }
+                }
             }
         }
     }
@@ -549,6 +559,7 @@ struct TodayView: View {
                     ForEach(todayEvents.prefix(5)) { ev in
                         let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == ev.taskId
                         Button {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
                             NSApp.keyWindow?.makeFirstResponder(nil)
                             Task { await store.openTaskInspector(taskId: ev.taskId, in: .today) }
                         } label: {

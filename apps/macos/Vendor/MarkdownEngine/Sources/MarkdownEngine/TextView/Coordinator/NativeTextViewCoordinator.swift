@@ -141,6 +141,14 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var needsDeferredServiceRestyle: Bool = false
     var needsDeferredImageLayout: Bool = false
     var needsDeferredRawModeRebuild: Bool = false
+    var pendingRawSourceMode: Bool? = nil
+    /// True while `NativeTextViewWrapper.dismantleNSView` is unmarking/flushing text so
+    /// `textDidChange` skips synchronous SwiftUI `@Binding` mutation during teardown.
+    var isDismantling: Bool = false
+    /// Tracks the last `isFocused` value requested from SwiftUI so repeated passes
+    /// don't reclaim focus and deferred `makeFirstResponder` calls supersede stale ones.
+    var lastRequestedFocus: Bool? = nil
+    var focusRequestGeneration: UInt64 = 0
     /// Memoized `configuration.extensionRegistry` (see didSet).
     var cachedExtensionRegistry: ExtensionRegistry = .empty
     /// Last `EmbeddedImageProvider.fingerprint()` value we've reflected in
@@ -492,6 +500,11 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
                 self?.handleOrderedListNotification(notification)
             })
         }
+        if let name = bus.applyTaskListRequest {
+            busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                self?.handleTaskListNotification(notification)
+            })
+        }
         if let name = bus.applyLinkRequest {
             busObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 self?.handleLinkNotification(notification)
@@ -600,11 +613,22 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
 
     /// Replays service/mode updates that were deferred while IME marked text was active.
     func flushDeferredIMEUpdatesIfNeeded(in textView: NSTextView) {
-        guard !textView.hasMarkedText() else { return }
+        guard !isDismantling, !textView.hasMarkedText() else { return }
         if needsDeferredRawModeRebuild {
             needsDeferredRawModeRebuild = false
             needsDeferredServiceRestyle = false
             needsDeferredImageLayout = false
+            if let nextMode = pendingRawSourceMode {
+                pendingRawSourceMode = nil
+                configuration.rawSourceMode = nextMode
+                (textView as? NativeTextView)?.configuration.rawSourceMode = nextMode
+                textView.breakUndoCoalescing()
+                undoManagers[documentId ?? "__default__"]?.removeAllActions()
+                didInitialFormatting = false
+                DispatchQueue.main.async { [weak self] in
+                    self?.isWikiLinkActive = false
+                }
+            }
             rebuildTextStorageAndStyle(textView, from: lastComputedStorage, invalidateLayout: true)
             didInitialFormatting = true
             if let nativeTextView = textView as? NativeTextView,

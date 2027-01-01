@@ -338,6 +338,7 @@ struct TodosView: View {
     private func listRowButton(id: String, title: String, icon: String, count: Int?, indent: CGFloat = 0) -> some View {
         let active = store.selectedListId == id
         return Button {
+            VitalMarkdownEditorRegistry.commitActiveIME()
             Task { await store.loadTasks(listId: id, reset: true) }
         } label: {
             HStack(spacing: 8) {
@@ -585,6 +586,7 @@ struct TodosView: View {
         let hasDraft = store.taskDrafts[task.id] != nil
         return HStack(alignment: .top, spacing: 10) {
             Button {
+                VitalMarkdownEditorRegistry.commitActiveIME()
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 Task { await store.toggleTaskCompletion(task) }
             } label: {
@@ -623,6 +625,20 @@ struct TodosView: View {
                 }
 
                 HStack(spacing: 8) {
+                    if task.calendarKey != nil {
+                        HStack(spacing: 3) {
+                            Image(systemName: "calendar")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text("日历")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(Theme.warning)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Theme.warningSoft, in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help("系统日历镜像（只读）")
+                    }
                     if let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone) {
                         Text(due.text)
                             .font(.system(size: 11.5).monospacedDigit())
@@ -652,6 +668,7 @@ struct TodosView: View {
                 .strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
         )
         .onTapGesture {
+            VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
             store.selectTask(task.id)
         }
@@ -673,7 +690,7 @@ struct TodosView: View {
                     }
                 }
             }
-            if task.habitId == nil {
+            if task.habitId == nil && task.calendarKey == nil {
                 Divider()
                 Button("删除任务", role: .destructive) {
                     Task { await store.deleteTask(task) }
@@ -1050,6 +1067,7 @@ struct TaskDetailEditor: View {
                     if isHabitInstance {
                         Divider()
                         Button {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
                             NSApp.keyWindow?.makeFirstResponder(nil)
                             store.closeTaskInspector()
                             store.activeSection = .habits
@@ -1068,7 +1086,7 @@ struct TaskDetailEditor: View {
                         }
                     }
 
-                    if !isHabitInstance {
+                    if !isHabitInstance && !isCalendarMirror {
                         Divider()
 
                         Button(role: .destructive) {
@@ -1109,6 +1127,7 @@ struct TaskDetailEditor: View {
             .background {
                 // Keep ⌘↵ always bound cleanly even when toolbar save pill is hidden
                 Button("") {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     Task { await saveChanges(enforceVersion: true, silent: false) }
                 }
@@ -1155,6 +1174,7 @@ struct TaskDetailEditor: View {
             if let parentId = task.parentId {
                 HStack(spacing: 6) {
                     Button {
+                        VitalMarkdownEditorRegistry.commitActiveIME()
                         NSApp.keyWindow?.makeFirstResponder(nil)
                         if let onSelectTask {
                             onSelectTask(parentId)
@@ -1357,6 +1377,7 @@ struct TaskDetailEditor: View {
                             Spacer()
                             HStack(spacing: 2) {
                                 Button {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
                                     NSApp.keyWindow?.makeFirstResponder(nil)
                                     notesRawSourceOverride = false
                                 } label: {
@@ -1371,6 +1392,7 @@ struct TaskDetailEditor: View {
                                 .help("切换模式会清空当前文档撤销记录")
 
                                 Button {
+                                    VitalMarkdownEditorRegistry.commitActiveIME()
                                     NSApp.keyWindow?.makeFirstResponder(nil)
                                     notesRawSourceOverride = true
                                 } label: {
@@ -1409,9 +1431,11 @@ struct TaskDetailEditor: View {
                                 set: { notesRawSourceOverride = $0 }
                             ),
                             onOpenEntity: { kind, id in
+                                VitalMarkdownEditorRegistry.commitActiveIME()
                                 openLinkedEntity(kind: kind, id: id)
                             },
                             onOpenVitalURL: { routePath in
+                                VitalMarkdownEditorRegistry.commitActiveIME()
                                 store.openFromNotificationURL(routePath)
                             },
                             resolveUploadURL: { attId in
@@ -1425,11 +1449,13 @@ struct TaskDetailEditor: View {
                                     ownerType: "task",
                                     ownerId: task.id
                                 )
-                            }
+                            },
+                            onUploadError: { store.showToast($0, isError: true) }
                         )
                         .onChange(of: notes) { _, _ in onFieldEdited() }
 
                         let linkedEntities = VitalWikiLinkResolver.extractEntities(from: notes)
+                        let linkedEntityKeys = linkedEntities.map(\.key)
                         if !linkedEntities.isEmpty {
                             let embeds = store.localReportEmbeds()
                             VitalFlowLayout(spacing: 6, lineSpacing: 6) {
@@ -1437,6 +1463,9 @@ struct TaskDetailEditor: View {
                                     let resolvedTitle: String = {
                                         if ref.kind == "task", let t = embeds.tasks[ref.id] { return t.title }
                                         if ref.kind == "inbox", let i = embeds.inbox[ref.id] { return i.title }
+                                        if let hydrated = store.resolvedEntityTitles[ref.key], !hydrated.isEmpty {
+                                            return hydrated
+                                        }
                                         return "\(ref.kind == "task" ? "任务" : "收集") #\(ref.id.prefix(8))"
                                     }()
                                     let icon: String = {
@@ -1446,6 +1475,7 @@ struct TaskDetailEditor: View {
                                         return "doc.text"
                                     }()
                                     Button {
+                                        VitalMarkdownEditorRegistry.commitActiveIME()
                                         NSApp.keyWindow?.makeFirstResponder(nil)
                                         openLinkedEntity(kind: ref.kind, id: ref.id)
                                     } label: {
@@ -1474,6 +1504,12 @@ struct TaskDetailEditor: View {
                                 }
                             }
                             .padding(.top, 2)
+                            .onAppear {
+                                store.hydrateEntityTitles(for: linkedEntities.map { (kind: $0.kind, id: $0.id) })
+                            }
+                            .onChange(of: linkedEntityKeys) { _, _ in
+                                store.hydrateEntityTitles(for: linkedEntities.map { (kind: $0.kind, id: $0.id) })
+                            }
                         }
                     }
 
@@ -1508,6 +1544,7 @@ struct TaskDetailEditor: View {
                                         }
                                         .buttonStyle(.plain)
                                         Button {
+                                            VitalMarkdownEditorRegistry.commitActiveIME()
                                             NSApp.keyWindow?.makeFirstResponder(nil)
                                             if let onSelectTask {
                                                 onSelectTask(sub.id)
@@ -2692,6 +2729,7 @@ struct TaskDetailEditor: View {
 
     private func toggleCompletionFromEditor() async {
         guard !isDisappeared else { return }
+        VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
         autoSaveTask?.cancel()
         if dirty {
@@ -2711,6 +2749,7 @@ struct TaskDetailEditor: View {
 
     private func saveChanges(enforceVersion: Bool, silent: Bool) async {
         if !silent {
+            VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
         }
         if saving {

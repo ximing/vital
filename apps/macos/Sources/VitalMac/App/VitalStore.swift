@@ -206,6 +206,7 @@ final class VitalStore: ObservableObject {
     @Published var selectedInboxMarkdown: String = ""
     @Published var loadingInboxBody: Bool = false
     @Published var uploadingInboxAsset: Bool = false
+    @Published var inboxDrafts: [String: InboxDraft] = [:]
 
     // MARK: - Habits
     @Published var habits: [VitalHabit] = []
@@ -224,6 +225,10 @@ final class VitalStore: ObservableObject {
     @Published var reportDrafts: [String: ReportDraft] = [:]
     @Published var reportConflictMessage: String?
     @Published var loadingReports: Bool = false
+
+    // MARK: - Lazy Entity Title Hydration
+    /// Bounded cache mapping `"\(kind):\(id)"` (e.g. `"task:<uuid>"`, `"inbox:<uuid>"`) to resolved display titles.
+    @Published var resolvedEntityTitles: [String: String] = [:]
 
     // MARK: - Search & Updates
     @Published var quickSearchResults: SearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
@@ -267,10 +272,21 @@ final class VitalStore: ObservableObject {
     private var searchGeneration: Int = 0
     private var deepLinkGeneration: Int = 0
     private var outcomeDetailGeneration: Int = 0
+    private var inspectorLoadGeneration: Int = 0
+    private var lastDeepLinkNavigationAt: Date?
     private var inFlightTaskIds = Set<String>()
     private var inFlightScheduleShiftIds = Set<String>()
     private var inFlightHabitIds = Set<String>()
-    private var inFlightDetachedFlushes: [String: Task<VitalTask?, Never>] = [:]
+    private var inFlightDetachedFlushes: [String: Task<Void, Never>] = [:]
+    private var resolvedEntityTitleOrder: [String] = []
+    private var resolvedTaskEmbeds: [String: ReportTaskEmbed] = [:]
+    private var resolvedInboxEmbeds: [String: ReportInboxEmbed] = [:]
+    private var entityTitleInFlight = Set<String>()
+    private var entityTitleMissing = Set<String>()
+    private var entityTitlePendingQueue: [(kind: String, id: String, key: String)] = []
+    private var entityTitleActiveTasks: [String: Task<Void, Never>] = [:]
+    private static let maxResolvedEntityTitles = 200
+    private static let maxConcurrentEntityTitleFetches = 4
     private var pinnedInPlaceTaskId: String?
     private var hasConnectedWebSocketOnce: Bool = false
     private var pullingSync: Bool = false
@@ -406,6 +422,8 @@ final class VitalStore: ObservableObject {
         }
     }
 
+    /// Tracks auto-saving drafts only (`taskDrafts` / `reportDrafts`); manual-save `inboxDrafts` persist
+    /// immediately on close via `flushDraftsSync()` and must not stall window close waiting for auto-save.
     var hasUnsavedWork: Bool {
         !taskDrafts.isEmpty || !reportDrafts.isEmpty
     }
@@ -453,6 +471,9 @@ final class VitalStore: ObservableObject {
         if !taskConflictByTaskId.isEmpty { taskConflictByTaskId = [:] }
         for work in inFlightDetachedFlushes.values { work.cancel() }
         inFlightDetachedFlushes.removeAll()
+        resetEntityTitleHydrationCache()
+        lastDeepLinkNavigationAt = nil
+        inspectorLoadGeneration += 1
         calendarService.resetSyncDigest()
         notificationEngine.reset()
 
@@ -501,6 +522,7 @@ final class VitalStore: ObservableObject {
         // Load isolated account drafts, offline queue, cached lists, calendar filter, and notification dedupe keys
         self.taskDrafts = accountStore.loadTaskDrafts(origin: newSession.origin, userId: newSession.user.id)
         self.reportDrafts = accountStore.loadReportDrafts(origin: newSession.origin, userId: newSession.user.id)
+        self.inboxDrafts = accountStore.loadInboxDrafts(origin: newSession.origin, userId: newSession.user.id)
         self.offlineQueue = accountStore.loadOfflineQueue(origin: newSession.origin, userId: newSession.user.id)
         self.lists = accountStore.loadCachedLists(origin: newSession.origin, userId: newSession.user.id)
         self.selectedCalendarIds = accountStore.loadSelectedCalendarIds(origin: newSession.origin, userId: newSession.user.id)
@@ -730,6 +752,9 @@ final class VitalStore: ObservableObject {
         inFlightHabitIds.removeAll()
         for work in inFlightDetachedFlushes.values { work.cancel() }
         inFlightDetachedFlushes.removeAll()
+        resetEntityTitleHydrationCache()
+        lastDeepLinkNavigationAt = nil
+        inspectorLoadGeneration += 1
         pinnedInPlaceTaskId = nil
         hasConnectedWebSocketOnce = false
         pullingSync = false
@@ -801,6 +826,7 @@ final class VitalStore: ObservableObject {
         reportOverview = nil
         taskDrafts = [:]
         reportDrafts = [:]
+        inboxDrafts = [:]
         offlineQueue = []
         selectedOutcomeDetail = nil
         let emptyQuick = SearchResults(tasks: [], outcomes: [], inbox: [])
@@ -962,6 +988,7 @@ final class VitalStore: ObservableObject {
 
     func handleWakeOrReconnect() {
         asleep = false
+        entityTitleMissing.removeAll()
         // Update online flag without auto-reconnecting so `resumeFromWake()` triggers a single clean WebSocket connect.
         syncSocket.setOnline(online, autoReconnect: false)
         guard isAuthenticated else { return }
@@ -988,6 +1015,11 @@ final class VitalStore: ObservableObject {
     func refreshIfStaleOnWindowReopen() {
         guard isAuthenticated else { return }
         refreshCalendarAuthState()
+        if let deepLinkAt = lastDeepLinkNavigationAt, Date().timeIntervalSince(deepLinkAt) < 3.0 {
+            // A deep-link / notification navigation just opened the window and owns its targeted fetch;
+            // skip spawning a concurrent stale refresh that would bump generation counters and clobber selection.
+            return
+        }
         if checkDayRolloverIfNeeded() { return }
         let stale = Date().timeIntervalSince(lastFullRefreshAt ?? .distantPast) > 30
         if stale || (activeSection == .reports && selectedReport == nil) || (activeSection == .todos && tasks.isEmpty) {
@@ -1009,6 +1041,9 @@ final class VitalStore: ObservableObject {
 
     /// Releases heavy secondary caches when the main window closes so background resident footprint stays low.
     func trimMemoryForClosedMainWindow() {
+        inboxDetailGeneration += 1
+        outcomeDetailGeneration += 1
+        loadingInboxBody = false
         selectedInboxMarkdown = ""
         selectedInboxDetail = nil
         selectedOutcomeDetail = nil
@@ -1262,6 +1297,7 @@ final class VitalStore: ObservableObject {
                 externalTaskPatches.removeValue(forKey: item.id)
                 taskConflictByTaskId.removeValue(forKey: item.id)
                 inFlightDetachedFlushes.removeValue(forKey: item.id)?.cancel()
+                removeResolvedEntityTitle(kind: "task", id: item.id, markMissing: true)
                 deletedIds.insert(item.id)
                 evictedIds.insert(item.id)
             } else if belongsToSelectedList(item, allowedListIds: allowedListIds) {
@@ -1316,6 +1352,7 @@ final class VitalStore: ObservableObject {
                         externalTaskPatches.removeValue(forKey: child.id)
                         taskConflictByTaskId.removeValue(forKey: child.id)
                         inFlightDetachedFlushes.removeValue(forKey: child.id)?.cancel()
+                        removeResolvedEntityTitle(kind: "task", id: child.id, markMissing: true)
                         deletedIds.insert(child.id)
                         evictedIds.insert(child.id)
                         changed = true
@@ -1446,8 +1483,16 @@ final class VitalStore: ObservableObject {
             let tagMatches = (inboxTagFilter == nil || item.tagIds.contains(inboxTagFilter!))
             if item.deletedAt != nil {
                 map.removeValue(forKey: item.id)
+                clearLocalInboxDraft(itemId: item.id)
+                removeResolvedEntityTitle(kind: "inbox", id: item.id, markMissing: true)
             } else if statusMatches && tagMatches {
                 map[item.id] = item
+                syncResolvedEntityTitle(
+                    kind: "inbox",
+                    id: item.id,
+                    title: item.title,
+                    inboxEmbed: ReportInboxEmbed(id: item.id, title: item.title, status: item.status, deletedAt: nil)
+                )
             } else {
                 map.removeValue(forKey: item.id)
             }
@@ -1930,6 +1975,7 @@ final class VitalStore: ObservableObject {
     }
 
     func openTaskInspector(task: VitalTask, in section: AppSection) {
+        inspectorLoadGeneration += 1
         let freshest = cachedTask(id: task.id)
         let resolved = (freshest != nil && freshest!.updatedAt > task.updatedAt) ? freshest! : task
         inspectorSection = section
@@ -1941,34 +1987,62 @@ final class VitalStore: ObservableObject {
     }
 
     func openTaskInspector(taskId: String, in section: AppSection) async {
-        if let cached = cachedTask(id: taskId) {
+        if let cached = cachedTask(id: taskId), cached.deletedAt == nil {
             openTaskInspector(task: cached, in: section)
             return
         }
         guard let api else { return }
         let gen = sessionGeneration
-        inspectorSection = section
-        todayInspectorTaskId = taskId
+        inspectorLoadGeneration += 1
+        let loadGen = inspectorLoadGeneration
+        let hadExistingDrawer = (todayInspectorTaskId != nil)
+        let previousTaskId = todayInspectorTaskId
+        let previousSection = inspectorSection
+
+        if !hadExistingDrawer {
+            inspectorSection = section
+            todayInspectorTaskId = taskId
+        }
         loadingTodayInspectorTask = true
         defer {
-            if todayInspectorTaskId == taskId {
+            if inspectorLoadGeneration == loadGen {
                 loadingTodayInspectorTask = false
             }
         }
         do {
             let fresh = try await api.getTask(id: taskId)
-            guard sessionGeneration == gen, todayInspectorTaskId == taskId else { return }
+            guard sessionGeneration == gen, inspectorLoadGeneration == loadGen else { return }
+            if fresh.deletedAt != nil {
+                if !hadExistingDrawer {
+                    todayInspectorTaskId = previousTaskId
+                    inspectorSection = previousSection
+                }
+                removeResolvedEntityTitle(kind: "task", id: taskId, markMissing: true)
+                showToast("任务不存在或已被删除", isError: true)
+                return
+            }
             cacheInspectorTask(fresh)
+            inspectorSection = section
+            todayInspectorTaskId = fresh.id
         } catch {
-            if sessionGeneration == gen, todayInspectorTaskId == taskId {
-                todayInspectorTaskId = nil
-                inspectorSection = nil
+            guard sessionGeneration == gen, inspectorLoadGeneration == loadGen else { return }
+            if !hadExistingDrawer {
+                todayInspectorTaskId = previousTaskId
+                inspectorSection = previousSection
+            }
+            if case VitalError.network = error {
                 showToast(error.localizedDescription, isError: true)
+            } else {
+                if case let VitalError.server(status, _, _) = error, status == 404 || status == 410 {
+                    removeResolvedEntityTitle(kind: "task", id: taskId, markMissing: true)
+                }
+                showToast("任务不存在或已被删除", isError: true)
             }
         }
     }
 
     func closeTaskInspector() {
+        inspectorLoadGeneration += 1
         todayInspectorTaskId = nil
         inspectorSection = nil
         loadingTodayInspectorTask = false
@@ -2890,9 +2964,9 @@ final class VitalStore: ObservableObject {
         guard !fields.isEmpty else { return }
         let previous = inFlightDetachedFlushes[taskId]
         let gen = sessionGeneration
-        let work = Task<VitalTask?, Never> { [weak self] in
-            _ = await previous?.value
-            guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return nil }
+        let work = Task<Void, Never> { [weak self] in
+            await previous?.value
+            guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return }
             let effectiveBaseline = self.cachedTask(id: taskId) ?? baseline
             let updated = await self.updateTask(
                 effectiveBaseline,
@@ -2904,7 +2978,7 @@ final class VitalStore: ObservableObject {
                 draftMode: .preserveEditorManaged,
                 keepSelectedInPlace: false
             )
-            guard self.sessionGeneration == gen else { return updated }
+            guard self.sessionGeneration == gen else { return }
             if let updated {
                 if let existingDraft = self.latestTaskDraft(taskId: taskId) {
                     if existingDraft.savedAt == snapshotSavedAt {
@@ -2936,11 +3010,10 @@ final class VitalStore: ObservableObject {
                     )
                 }
             }
-            return updated
         }
         inFlightDetachedFlushes[taskId] = work
         Task { @MainActor [weak self] in
-            _ = await work.value
+            await work.value
             if self?.inFlightDetachedFlushes[taskId] == work {
                 self?.inFlightDetachedFlushes.removeValue(forKey: taskId)
             }
@@ -3143,6 +3216,7 @@ final class VitalStore: ObservableObject {
                 externalTaskPatches.removeValue(forKey: rid)
                 taskConflictByTaskId.removeValue(forKey: rid)
                 inFlightDetachedFlushes.removeValue(forKey: rid)?.cancel()
+                removeResolvedEntityTitle(kind: "task", id: rid, markMissing: true)
             }
             if let dash = todayDashboard {
                 let remaining = dash.tasks.filter { !removedIds.contains($0.id) }
@@ -3186,6 +3260,7 @@ final class VitalStore: ObservableObject {
             let restored = try await api.restoreTask(id: id)
             guard sessionGeneration == gen else { return false }
             markLocalMutation()
+            entityTitleMissing.remove("task:\(restored.id)")
             let belongs = belongsToSelectedList(restored)
             let isChildOfVisibleParent = (restored.parentId != nil && tasks.contains(where: { $0.id == restored.parentId }))
             if belongs || isChildOfVisibleParent {
@@ -3245,6 +3320,12 @@ final class VitalStore: ObservableObject {
     }
 
     private func replaceTaskLocally(_ updated: VitalTask) {
+        syncResolvedEntityTitle(
+            kind: "task",
+            id: updated.id,
+            title: updated.title,
+            taskEmbed: ReportTaskEmbed(id: updated.id, title: updated.title, status: updated.status, deletedAt: updated.deletedAt)
+        )
         if let idx = tasks.firstIndex(where: { $0.id == updated.id }) {
             tasks[idx] = updated
         }
@@ -3979,6 +4060,29 @@ final class VitalStore: ObservableObject {
         }
     }
 
+    func loadInboxDraft(itemId: String) -> InboxDraft? {
+        guard let session else { return inboxDrafts[itemId] }
+        return accountStore.loadInboxDrafts(origin: session.origin, userId: session.user.id)[itemId] ?? inboxDrafts[itemId]
+    }
+
+    func saveLocalInboxDraft(_ draft: InboxDraft) {
+        if let session {
+            accountStore.saveInboxDraft(draft, origin: session.origin, userId: session.user.id, immediate: false)
+        }
+        if inboxDrafts[draft.itemId] != draft {
+            inboxDrafts[draft.itemId] = draft
+        }
+    }
+
+    func clearLocalInboxDraft(itemId: String) {
+        if inboxDrafts[itemId] != nil {
+            inboxDrafts.removeValue(forKey: itemId)
+        }
+        if let session {
+            accountStore.removeInboxDraft(itemId: itemId, origin: session.origin, userId: session.user.id)
+        }
+    }
+
     @discardableResult
     func updateInboxItem(_ item: InboxItem, fields: [String: Any]) async -> Bool {
         guard let api else { return false }
@@ -3995,43 +4099,59 @@ final class VitalStore: ObservableObject {
             let updated = try await api.patchInbox(id: item.id, body: body)
             guard sessionGeneration == gen else { return false }
             markLocalMutation()
+            if body["title"] != nil || body["markdown"] != nil {
+                clearLocalInboxDraft(itemId: item.id)
+            }
+            syncResolvedEntityTitle(
+                kind: "inbox",
+                id: updated.id,
+                title: updated.title,
+                inboxEmbed: ReportInboxEmbed(id: updated.id, title: updated.title, status: updated.status, deletedAt: updated.deletedAt)
+            )
             let nowUnread = (updated.status == "unread")
             if wasUnread && !nowUnread {
                 adjustInboxPending(delta: -1)
             } else if !wasUnread && nowUnread {
                 adjustInboxPending(delta: 1)
             }
-            if inboxFilter == .all || inboxFilter.rawValue == updated.status {
+            let statusMatches = (inboxFilter == .all || inboxFilter.rawValue == updated.status)
+            let tagMatches = (inboxTagFilter == nil || updated.tagIds.contains(inboxTagFilter!))
+            if statusMatches && tagMatches {
                 if let idx = inboxItems.firstIndex(where: { $0.id == item.id }) {
                     inboxItems[idx] = updated
                 }
                 if selectedInboxId == item.id {
                     selectedInboxDetail = updated
-                    if body["markdown"] != nil {
-                        // Reload server-normalized markdown so ProseMirror normalization
-                        // (e.g. checklist/table/media rewrites) is reflected instead of masked.
+                    if let submittedMarkdown = body["markdown"] as? String {
+                        // Update UI immediately so saving completes cleanly without blocking on a secondary GET
+                        // (and stays resilient if network drops right after PATCH), then refresh canonical server
+                        // markdown asynchronously in the background.
+                        selectedInboxMarkdown = submittedMarkdown
                         inboxDetailGeneration += 1
                         let dGen = inboxDetailGeneration
-                        let serverMd = try? await api.getInboxMarkdown(id: item.id)
-                        if sessionGeneration == gen, inboxDetailGeneration == dGen, selectedInboxId == item.id {
-                            if let serverMd {
-                                selectedInboxMarkdown = !serverMd.markdown.isEmpty
-                                    ? serverMd.markdown
-                                    : (updated.extractedText ?? "")
-                            } else if let md = body["markdown"] as? String {
-                                selectedInboxMarkdown = md
-                            }
+                        let itemId = item.id
+                        let fallbackExtracted = updated.extractedText ?? ""
+                        Task { [weak self] in
+                            guard let self else { return }
+                            guard let serverMd = try? await api.getInboxMarkdown(id: itemId) else { return }
+                            guard self.sessionGeneration == gen,
+                                  self.inboxDetailGeneration == dGen,
+                                  self.selectedInboxId == itemId else { return }
+                            self.selectedInboxMarkdown = !serverMd.markdown.isEmpty
+                                ? serverMd.markdown
+                                : fallbackExtracted
                         }
                     }
                 }
             } else {
-                // Item moved out of current status filter (e.g., archived from "unread")
+                // Item moved out of current status or tag filter (e.g., archived from "unread" or active tag removed)
                 inboxItems.removeAll { $0.id == item.id }
                 if selectedInboxId == item.id {
                     selectedInboxId = inboxItems.first?.id
                     if let next = selectedInboxId {
                         await selectInboxItem(next)
                     } else {
+                        inboxDetailGeneration += 1
                         selectedInboxDetail = nil
                         selectedInboxMarkdown = ""
                     }
@@ -4110,6 +4230,8 @@ final class VitalStore: ObservableObject {
             try await api.deleteInbox(id: item.id)
             guard sessionGeneration == gen else { return }
             markLocalMutation()
+            clearLocalInboxDraft(itemId: item.id)
+            removeResolvedEntityTitle(kind: "inbox", id: item.id, markMissing: true)
             if wasUnread { adjustInboxPending(delta: -1) }
             inboxItems.removeAll { $0.id == item.id }
             if selectedInboxId == item.id {
@@ -4732,8 +4854,8 @@ final class VitalStore: ObservableObject {
         }
     }
 
-    /// Builds local `ReportEmbeds` from cached tasks and inbox items so Markdown previews
-    /// resolve `[[task:...]]` and `[[inbox:...]]` titles without extra network round-trips.
+    /// Builds local `ReportEmbeds` from cached tasks, inbox items, and lazily hydrated entity titles
+    /// so Markdown previews resolve `[[task:...]]` and `[[inbox:...]]` titles without redundant round-trips.
     func localReportEmbeds() -> ReportEmbeds {
         var freshestTasks: [String: VitalTask] = [:]
         let sources: [[VitalTask]] = [
@@ -4753,8 +4875,11 @@ final class VitalStore: ObservableObject {
                 }
             }
         }
-        let taskMap = freshestTasks.mapValues { t in
+        var taskMap = freshestTasks.mapValues { t in
             ReportTaskEmbed(id: t.id, title: t.title, status: t.status, deletedAt: t.deletedAt)
+        }
+        for (id, embed) in resolvedTaskEmbeds where taskMap[id] == nil {
+            taskMap[id] = embed
         }
         var inboxMap: [String: ReportInboxEmbed] = [:]
         for item in inboxItems {
@@ -4773,7 +4898,186 @@ final class VitalStore: ObservableObject {
                 deletedAt: det.deletedAt
             )
         }
+        for (id, embed) in resolvedInboxEmbeds where inboxMap[id] == nil {
+            inboxMap[id] = embed
+        }
         return ReportEmbeds(tasks: taskMap, inbox: inboxMap)
+    }
+
+    /// Lazily resolves display titles for `[[task:<id>]]` and `[[inbox:<id>]]` links not yet present in
+    /// local caches, under a bounded concurrency cap (max 4 in-flight) and negative cache for missing IDs.
+    func hydrateEntityTitles(for entities: [(kind: String, id: String)]) {
+        guard api != nil, isAuthenticated, online, !entities.isEmpty else { return }
+        let local = localReportEmbeds()
+        var enqueued = false
+        for entity in entities {
+            let kind = entity.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let id = entity.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (kind == "task" || kind == "inbox"), !id.isEmpty else { continue }
+            let key = "\(kind):\(id)"
+            if kind == "task", local.tasks[id] != nil { continue }
+            if kind == "inbox", local.inbox[id] != nil { continue }
+            if resolvedEntityTitles[key] != nil
+                || entityTitleInFlight.contains(key)
+                || entityTitleMissing.contains(key)
+                || entityTitlePendingQueue.contains(where: { $0.key == key }) {
+                continue
+            }
+            entityTitlePendingQueue.append((kind: kind, id: id, key: key))
+            enqueued = true
+        }
+        if enqueued {
+            pumpEntityTitleHydrationQueue()
+        }
+    }
+
+    private func pumpEntityTitleHydrationQueue() {
+        guard let api, isAuthenticated, online else { return }
+        let gen = sessionGeneration
+        while entityTitleInFlight.count < Self.maxConcurrentEntityTitleFetches,
+              !entityTitlePendingQueue.isEmpty {
+            let next = entityTitlePendingQueue.removeFirst()
+            guard resolvedEntityTitles[next.key] == nil,
+                  !entityTitleInFlight.contains(next.key),
+                  !entityTitleMissing.contains(next.key) else {
+                continue
+            }
+            entityTitleInFlight.insert(next.key)
+            let work = Task<Void, Never> { [weak self] in
+                guard let self else { return }
+                defer {
+                    if self.sessionGeneration == gen {
+                        self.entityTitleInFlight.remove(next.key)
+                        self.entityTitleActiveTasks.removeValue(forKey: next.key)
+                        self.pumpEntityTitleHydrationQueue()
+                    }
+                }
+                do {
+                    if next.kind == "task" {
+                        let task = try await api.getTask(id: next.id)
+                        guard !Task.isCancelled, self.sessionGeneration == gen else { return }
+                        if task.deletedAt != nil {
+                            self.recordMissingEntityTitle(next.key)
+                        } else {
+                            self.storeResolvedEntityTitle(
+                                key: next.key,
+                                title: task.title,
+                                taskEmbed: ReportTaskEmbed(id: task.id, title: task.title, status: task.status, deletedAt: nil),
+                                inboxEmbed: nil
+                            )
+                        }
+                    } else if next.kind == "inbox" {
+                        let item = try await api.getInbox(id: next.id)
+                        guard !Task.isCancelled, self.sessionGeneration == gen else { return }
+                        if item.deletedAt != nil {
+                            self.recordMissingEntityTitle(next.key)
+                        } else {
+                            self.storeResolvedEntityTitle(
+                                key: next.key,
+                                title: item.title,
+                                taskEmbed: nil,
+                                inboxEmbed: ReportInboxEmbed(id: item.id, title: item.title, status: item.status, deletedAt: nil)
+                            )
+                        }
+                    }
+                } catch VitalError.cancelled {
+                    return
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled, self.sessionGeneration == gen else { return }
+                    self.recordMissingEntityTitle(next.key)
+                }
+            }
+            entityTitleActiveTasks[next.key] = work
+        }
+    }
+
+    private func storeResolvedEntityTitle(
+        key: String,
+        title: String,
+        taskEmbed: ReportTaskEmbed?,
+        inboxEmbed: ReportInboxEmbed?
+    ) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            recordMissingEntityTitle(key)
+            return
+        }
+        if resolvedEntityTitles[key] == nil {
+            resolvedEntityTitleOrder.append(key)
+        }
+        resolvedEntityTitles[key] = trimmed
+        if let taskEmbed {
+            resolvedTaskEmbeds[taskEmbed.id] = taskEmbed
+        }
+        if let inboxEmbed {
+            resolvedInboxEmbeds[inboxEmbed.id] = inboxEmbed
+        }
+        while resolvedEntityTitleOrder.count > Self.maxResolvedEntityTitles {
+            let evicted = resolvedEntityTitleOrder.removeFirst()
+            resolvedEntityTitles.removeValue(forKey: evicted)
+            if evicted.hasPrefix("task:") {
+                resolvedTaskEmbeds.removeValue(forKey: String(evicted.dropFirst(5)))
+            } else if evicted.hasPrefix("inbox:") {
+                resolvedInboxEmbeds.removeValue(forKey: String(evicted.dropFirst(6)))
+            }
+        }
+    }
+
+    private func syncResolvedEntityTitle(
+        kind: String,
+        id: String,
+        title: String,
+        taskEmbed: ReportTaskEmbed? = nil,
+        inboxEmbed: ReportInboxEmbed? = nil
+    ) {
+        let key = "\(kind):\(id)"
+        guard resolvedEntityTitles[key] != nil else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if resolvedEntityTitles[key] != trimmed {
+            resolvedEntityTitles[key] = trimmed
+        }
+        if let taskEmbed { resolvedTaskEmbeds[id] = taskEmbed }
+        if let inboxEmbed { resolvedInboxEmbeds[id] = inboxEmbed }
+    }
+
+    private func removeResolvedEntityTitle(kind: String, id: String, markMissing: Bool = false) {
+        let key = "\(kind):\(id)"
+        if resolvedEntityTitles.removeValue(forKey: key) != nil {
+            resolvedEntityTitleOrder.removeAll { $0 == key }
+        }
+        if kind == "task" {
+            resolvedTaskEmbeds.removeValue(forKey: id)
+        } else if kind == "inbox" {
+            resolvedInboxEmbeds.removeValue(forKey: id)
+        }
+        if markMissing {
+            recordMissingEntityTitle(key)
+        }
+    }
+
+    private func recordMissingEntityTitle(_ key: String) {
+        entityTitleMissing.insert(key)
+        if entityTitleMissing.count > 400 {
+            entityTitleMissing.removeAll()
+            entityTitleMissing.insert(key)
+        }
+    }
+
+    private func resetEntityTitleHydrationCache() {
+        for work in entityTitleActiveTasks.values { work.cancel() }
+        entityTitleActiveTasks.removeAll()
+        entityTitlePendingQueue.removeAll()
+        entityTitleInFlight.removeAll()
+        entityTitleMissing.removeAll()
+        resolvedEntityTitleOrder.removeAll()
+        resolvedTaskEmbeds.removeAll()
+        resolvedInboxEmbeds.removeAll()
+        if !resolvedEntityTitles.isEmpty {
+            resolvedEntityTitles = [:]
+        }
     }
 
     func loadReportReview(reportId: String) async {
@@ -4799,7 +5103,9 @@ final class VitalStore: ObservableObject {
             return nil
         }
         let gen = sessionGeneration
-        if reportConflictMessage != nil { reportConflictMessage = nil }
+        if (selectedReport == nil || selectedReport?.id == report.id) && reportConflictMessage != nil {
+            reportConflictMessage = nil
+        }
         do {
             let saved = try await api.patchReport(
                 id: report.id,
@@ -4809,7 +5115,9 @@ final class VitalStore: ObservableObject {
             )
             guard sessionGeneration == gen else { return nil }
             markLocalMutation()
-            selectedReport = saved
+            if selectedReport?.id == saved.id {
+                selectedReport = saved
+            }
             if let idx = reportList.firstIndex(where: { $0.id == saved.id }) {
                 reportList[idx].title = saved.title
                 reportList[idx].revision = saved.revision
@@ -4824,7 +5132,9 @@ final class VitalStore: ObservableObject {
             return saved
         } catch VitalError.conflict(let msg) {
             if sessionGeneration == gen {
-                reportConflictMessage = msg
+                if selectedReport == nil || selectedReport?.id == report.id {
+                    reportConflictMessage = msg
+                }
                 showToast("复盘已在其他设备修改，可复制本机内容或刷新合并", isError: true)
             }
             return nil
@@ -4911,13 +5221,126 @@ final class VitalStore: ObservableObject {
         return accountStore.loadReportDrafts(origin: session.origin, userId: session.user.id)[reportId] ?? reportDrafts[reportId]
     }
 
-    func saveReportDraft(reportId: String, title: String, bodyMd: String, baseRevision: Int, immediate: Bool = false) {
+    func saveReportDraft(
+        reportId: String,
+        title: String,
+        bodyMd: String,
+        baseRevision: Int,
+        immediate: Bool = false,
+        savedAt: Date = Date()
+    ) {
         guard let session else { return }
-        let draft = ReportDraft(reportId: reportId, title: title, bodyMd: bodyMd, baseRevision: baseRevision, savedAt: Date())
+        let draft = ReportDraft(reportId: reportId, title: title, bodyMd: bodyMd, baseRevision: baseRevision, savedAt: savedAt)
         accountStore.saveReportDraft(draft, origin: session.origin, userId: session.user.id, immediate: immediate)
-        // Only publish clean -> dirty transition to avoid tree-wide SwiftUI invalidation on every keystroke.
-        if reportDrafts[reportId] == nil {
+        // Only publish clean -> dirty transition to avoid tree-wide SwiftUI invalidation on every keystroke,
+        // unless saving an immediate snapshot (e.g., on disappear / detached flush).
+        if reportDrafts[reportId] == nil || immediate {
             reportDrafts[reportId] = draft
+        }
+    }
+
+    func flushDetachedReportEdit(
+        reportId: String,
+        periodType: String,
+        periodKey: String,
+        content: String,
+        baseUpdatedAt: String?
+    ) {
+        let flushKey = "report:\(reportId)"
+        inFlightDetachedFlushes.removeValue(forKey: flushKey)?.cancel()
+
+        let existingDraft = latestReportDraft(reportId: reportId)
+        let cachedSelected = (selectedReport?.id == reportId) ? selectedReport : nil
+        let cachedListItem = reportList.first(where: { $0.id == reportId })
+
+        let resolvedTitle: String = {
+            if let title = existingDraft?.title.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+            if let title = cachedSelected?.title.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+            if let title = cachedListItem?.title.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+            let fallbackKey = periodKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fallbackKey.isEmpty { return fallbackKey }
+            return ReportPeriodType(rawValue: periodType)?.label ?? "复盘"
+        }()
+
+        let resolvedBaseRevision: Int = {
+            if let rev = existingDraft?.baseRevision { return rev }
+            if let raw = baseUpdatedAt?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let parsedRev = Int(raw) {
+                return parsedRev
+            }
+            if let rev = cachedSelected?.revision { return rev }
+            if let rev = cachedListItem?.revision { return rev }
+            return 0
+        }()
+
+        let snapshotSavedAt = Date()
+        saveReportDraft(
+            reportId: reportId,
+            title: resolvedTitle,
+            bodyMd: content,
+            baseRevision: resolvedBaseRevision,
+            immediate: true,
+            savedAt: snapshotSavedAt
+        )
+
+        guard api != nil, online, isAuthenticated else { return }
+        let gen = sessionGeneration
+        let baselineReport = cachedSelected ?? VitalReport(
+            id: reportId,
+            type: cachedListItem?.type ?? ReportPeriodType(rawValue: periodType) ?? reportPeriodType,
+            periodStart: cachedListItem?.periodStart ?? periodKey,
+            periodEnd: cachedListItem?.periodEnd ?? periodKey,
+            title: resolvedTitle,
+            revision: resolvedBaseRevision,
+            snapshotAt: cachedListItem?.snapshotAt,
+            createdAt: cachedListItem?.createdAt ?? "",
+            updatedAt: cachedListItem?.updatedAt ?? baseUpdatedAt ?? "",
+            bodyMd: content,
+            embeds: nil
+        )
+
+        let work = Task<Void, Never> { [weak self] in
+            guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return }
+            let saved = await self.saveReport(
+                baselineReport,
+                title: resolvedTitle,
+                bodyMd: content,
+                baseRevision: resolvedBaseRevision,
+                silentToast: true,
+                clearDraft: false
+            )
+            guard self.sessionGeneration == gen else { return }
+            if let saved {
+                if let currentDraft = self.latestReportDraft(reportId: reportId) {
+                    if currentDraft.savedAt == snapshotSavedAt {
+                        self.clearReportDraft(reportId: reportId)
+                    } else if currentDraft.baseRevision == resolvedBaseRevision {
+                        self.saveReportDraft(
+                            reportId: reportId,
+                            title: currentDraft.title,
+                            bodyMd: currentDraft.bodyMd,
+                            baseRevision: saved.revision,
+                            immediate: true,
+                            savedAt: currentDraft.savedAt
+                        )
+                    }
+                } else {
+                    self.clearReportDraft(reportId: reportId)
+                }
+            }
+        }
+        inFlightDetachedFlushes[flushKey] = work
+        Task { @MainActor [weak self] in
+            await work.value
+            if self?.inFlightDetachedFlushes[flushKey] == work {
+                self?.inFlightDetachedFlushes.removeValue(forKey: flushKey)
+            }
         }
     }
 
@@ -5072,25 +5495,40 @@ final class VitalStore: ObservableObject {
     }
 
     func openFromNotificationURL(_ raw: String) {
+        lastDeepLinkNavigationAt = Date()
         let route = VitalProtocol.parseAppRoute(from: raw)
         switch route {
         case .today:
+            activeSection = .today
             onOpenMainWindow?(.today)
+            if isAuthenticated {
+                Task { await refreshToday() }
+            }
         case .outcome(let id):
+            activeSection = .today
             onOpenMainWindow?(.today)
-            Task { await openOutcomeDetail(id) }
+            if isAuthenticated {
+                Task { await openOutcomeDetail(id) }
+            }
         case .todos(let listId, let taskId):
+            activeSection = .todos
             onOpenMainWindow?(.todos)
+            guard isAuthenticated else { return }
             if let taskId {
                 Task { await openTaskDeepLink(listId: listId, taskId: taskId) }
             } else {
                 Task { await loadTasks(listId: listId ?? SmartListId.today.rawValue, reset: true) }
             }
         case .schedule:
+            activeSection = .schedule
             onOpenMainWindow?(.schedule)
-            Task { await refreshSchedule() }
+            if isAuthenticated {
+                Task { await refreshSchedule() }
+            }
         case .inbox(let itemId):
+            activeSection = .inbox
             onOpenMainWindow?(.inbox)
+            guard isAuthenticated else { return }
             Task {
                 if let itemId {
                     await openInboxItemDeepLink(itemId: itemId)
@@ -5099,10 +5537,15 @@ final class VitalStore: ObservableObject {
                 }
             }
         case .habits:
+            activeSection = .habits
             onOpenMainWindow?(.habits)
-            Task { await refreshHabits() }
+            if isAuthenticated {
+                Task { await refreshHabits() }
+            }
         case .reports(let reportId):
+            activeSection = .reports
             onOpenMainWindow?(.reports)
+            guard isAuthenticated else { return }
             Task {
                 if let reportId {
                     await openReport(id: reportId)

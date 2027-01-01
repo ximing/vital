@@ -69,6 +69,11 @@ extension NativeTextViewCoordinator {
         didMarkdownOrderedList(nil)
     }
 
+    @objc func handleTaskListNotification(_ notification: Notification) {
+        ensureFirstResponderIfNeeded()
+        didMarkdownTaskList(nil)
+    }
+
     @objc func handleLinkNotification(_ notification: Notification) {
         ensureFirstResponderIfNeeded()
         didMarkdownLink(notification)
@@ -90,18 +95,39 @@ extension NativeTextViewCoordinator {
     }
 
     @objc func handleInsertTextNotification(_ notification: Notification) {
-        guard let textToInsert = notification.userInfo?["text"] as? String,
-              !textToInsert.isEmpty,
-              let tv = textView else { return }
-        ensureFirstResponderIfNeeded()
+        guard let rawText = notification.userInfo?["text"] as? String,
+              !rawText.isEmpty,
+              let tv = textView,
+              tv.isEditable else { return }
+        let stealFocus = notification.userInfo?["stealFocus"] as? Bool ?? true
+        let appendIfUntouched = notification.userInfo?["appendIfUntouched"] as? Bool ?? false
+        let ensureNewline = notification.userInfo?["ensureNewline"] as? Bool ?? false
+
+        let wasFirstResponder = (tv.window?.firstResponder === tv)
+        if stealFocus {
+            ensureFirstResponderIfNeeded()
+        }
         if tv.hasMarkedText() {
             tv.unmarkText()
         }
+        let nsString = tv.string as NSString
+        let nsLen = nsString.length
         let range = tv.selectedRange()
-        let nsLen = (tv.string as NSString).length
-        let clampedLoc = min(max(range.location, 0), nsLen)
-        let clampedLen = min(max(range.length, 0), nsLen - clampedLoc)
-        let safeRange = NSRange(location: clampedLoc, length: clampedLen)
+        let safeRange: NSRange
+        if appendIfUntouched && !wasFirstResponder && range == NSRange(location: 0, length: 0) && nsLen > 0 {
+            safeRange = NSRange(location: nsLen, length: 0)
+        } else {
+            let clampedLoc = min(max(range.location, 0), nsLen)
+            let clampedLen = min(max(range.length, 0), nsLen - clampedLoc)
+            safeRange = NSRange(location: clampedLoc, length: clampedLen)
+        }
+        var textToInsert = rawText
+        if ensureNewline,
+           safeRange.location > 0,
+           !textToInsert.hasPrefix("\n"),
+           nsString.character(at: safeRange.location - 1) != 0x0A {
+            textToInsert = "\n" + textToInsert
+        }
         tv.breakUndoCoalescing()
         isProgrammaticEdit = true
         defer { isProgrammaticEdit = false }

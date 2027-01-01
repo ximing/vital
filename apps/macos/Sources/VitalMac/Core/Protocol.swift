@@ -111,8 +111,40 @@ enum VitalProtocol {
         return false
     }
 
+    /// Converts a `vital://` deep-link URL into a normalized app route path + query (e.g. `vital://todos?task=1` -> `/todos?task=1`).
+    static func routePath(fromVitalURL url: URL) -> String {
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let host = components?.encodedHost ?? url.host ?? ""
+        let rawPath = components?.percentEncodedPath ?? url.path
+        var path = ""
+        if !host.isEmpty {
+            path += "/\(host)"
+        }
+        if !rawPath.isEmpty {
+            path += rawPath.hasPrefix("/") ? rawPath : "/\(rawPath)"
+        }
+        if path.isEmpty {
+            path = "/"
+        }
+        if let query = components?.percentEncodedQuery ?? url.query, !query.isEmpty {
+            path += "?\(query)"
+        }
+        return path
+    }
+
+    /// Parses a `vital://` URL string into a normalized app route path + query, or `nil` if not a valid `vital://` URL.
+    static func routePath(fromVitalURLString raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("\(urlScheme)://"),
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == urlScheme else {
+            return nil
+        }
+        return routePath(fromVitalURL: url)
+    }
+
     /// Parse notification/deeplink app paths like `/todos/lists/<id>?task=<taskId>`,
-    /// `/today/threads/<id>`, or `/inbox/<id>`.
+    /// `/today/threads/<id>`, `/inbox/<id>`, or `vital://todos?task=<taskId>`.
     enum AppRoute: Equatable {
         case today
         case outcome(id: String)
@@ -125,32 +157,40 @@ enum VitalProtocol {
 
     static func parseAppRoute(from raw: String) -> AppRoute {
         var pathAndQuery = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: pathAndQuery), let scheme = url.scheme?.lowercased(),
-           (scheme == "http" || scheme == "https") {
-            pathAndQuery = url.path + (url.query.map { "?\($0)" } ?? "")
+        if let vitalPath = routePath(fromVitalURLString: pathAndQuery) {
+            pathAndQuery = vitalPath
+        } else if let url = URL(string: pathAndQuery), let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https") {
+            let urlComp = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let encodedPath = urlComp?.percentEncodedPath ?? url.path
+            let encodedQuery = urlComp?.percentEncodedQuery ?? url.query
+            pathAndQuery = encodedPath + (encodedQuery.map { $0.isEmpty ? "" : "?\($0)" } ?? "")
         }
         if !pathAndQuery.hasPrefix("/") { pathAndQuery = "/" + pathAndQuery }
         guard let comp = URLComponents(string: "https://vital.local" + pathAndQuery) else {
             return .today
         }
         let segments = comp.path.split(separator: "/").map(String.init)
-        let queryTask = comp.queryItems?.first(where: { $0.name == "task" })?.value
-        guard let first = segments.first else { return .today }
+        let queryTask = comp.queryItems?.first(where: { $0.name == "task" })?.value.flatMap { $0.isEmpty ? nil : $0 }
+        guard let first = segments.first?.lowercased() else { return .today }
         switch first {
         case "today":
-            if segments.count >= 3 && segments[1] == "threads" {
+            if segments.count >= 3 && segments[1].lowercased() == "threads" {
                 return .outcome(id: segments[2])
             }
             return .today
         case "todos":
-            if segments.count >= 3 && segments[1] == "lists" {
+            if segments.count >= 3 && segments[1].lowercased() == "lists" {
                 return .todos(listId: segments[2], taskId: queryTask)
             }
             return .todos(listId: nil, taskId: queryTask)
         case "schedule":
             return .schedule
         case "inbox":
-            return .inbox(itemId: segments.count >= 2 ? segments[1] : nil)
+            if segments.count >= 2 && segments[1].lowercased() != "jobs" {
+                return .inbox(itemId: segments[1])
+            }
+            return .inbox(itemId: nil)
         case "habits":
             return .habits
         case "reports":
