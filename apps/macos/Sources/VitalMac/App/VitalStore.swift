@@ -1426,6 +1426,17 @@ final class VitalStore: ObservableObject {
                     if let startAt = op.payload["startAt"], !startAt.isEmpty { body["startAt"] = startAt }
                     if let parentId = op.payload["parentId"], !parentId.isEmpty { body["parentId"] = parentId }
                     if let notes = op.payload["notes"], !notes.isEmpty { body["notes"] = notes }
+                    if let reminderMode = op.payload["reminderMode"], !reminderMode.isEmpty, reminderMode != "none" {
+                        body["reminderMode"] = reminderMode
+                        if reminderMode == "offset", let mins = Int(op.payload["reminderOffsetMinutes"] ?? "") {
+                            body["reminderOffsetMinutes"] = mins
+                        } else if reminderMode == "custom", let rAt = op.payload["reminderAt"], !rAt.isEmpty {
+                            body["reminderAt"] = rAt
+                        }
+                    }
+                    if let recKind = op.payload["recurrenceKind"], !recKind.isEmpty {
+                        body["recurrenceKind"] = recKind
+                    }
                     _ = try await api.createTask(body: body)
                 case .completeTask:
                     guard let tid = op.targetId else {
@@ -1969,7 +1980,11 @@ final class VitalStore: ObservableObject {
         isAllDay: Bool = true,
         priority: Int = Theme.defaultTaskPriority,
         notes: String = "",
-        parentId: String? = nil
+        parentId: String? = nil,
+        reminderMode: String? = nil,
+        reminderOffsetMinutes: Int? = nil,
+        reminderAt: Date? = nil,
+        recurrenceKind: String? = nil
     ) async -> VitalTask? {
         let res = await createTaskQuickWithResult(
             title: title,
@@ -1981,7 +1996,11 @@ final class VitalStore: ObservableObject {
             isAllDay: isAllDay,
             priority: priority,
             notes: notes,
-            parentId: parentId
+            parentId: parentId,
+            reminderMode: reminderMode,
+            reminderOffsetMinutes: reminderOffsetMinutes,
+            reminderAt: reminderAt,
+            recurrenceKind: recurrenceKind
         )
         if case let .created(task) = res { return task }
         return nil
@@ -1997,7 +2016,11 @@ final class VitalStore: ObservableObject {
         isAllDay: Bool = true,
         priority: Int = Theme.defaultTaskPriority,
         notes: String = "",
-        parentId: String? = nil
+        parentId: String? = nil,
+        reminderMode: String? = nil,
+        reminderOffsetMinutes: Int? = nil,
+        reminderAt: Date? = nil,
+        recurrenceKind: String? = nil
     ) async -> QuickTaskCreateResult {
         guard let api else { return .failed }
         let gen = sessionGeneration
@@ -2036,10 +2059,23 @@ final class VitalStore: ObservableObject {
                 if !notes.isEmpty { body["notes"] = notes }
                 if let parentId { body["parentId"] = parentId }
                 if let startAt { body["startAt"] = VitalDate.formatISO(startAt) }
+                let hasDue = (dueAt != nil || dueYmd != nil)
                 if let dueAt {
                     body["dueAt"] = VitalDate.formatISO(dueAt)
                 } else if let dueYmd {
                     body["dueYmd"] = dueYmd
+                }
+                if hasDue, let reminderMode, !reminderMode.isEmpty, reminderMode != "none" {
+                    body["reminderMode"] = reminderMode
+                    if reminderMode == "offset", let reminderOffsetMinutes {
+                        body["reminderOffsetMinutes"] = reminderOffsetMinutes
+                    } else if reminderMode == "custom", let reminderAt {
+                        body["reminderAt"] = VitalDate.formatISO(reminderAt)
+                    }
+                }
+                if hasDue, let recurrenceKind, !recurrenceKind.isEmpty,
+                   recurrenceKind != TaskScheduleState.customRecurrenceSentinel {
+                    body["recurrenceKind"] = recurrenceKind
                 }
                 created = try await api.createTask(body: body)
             }
@@ -2071,11 +2107,24 @@ final class VitalStore: ObservableObject {
                     "priority": "\(priority)",
                     "isAllDay": isAllDay ? "true" : "false",
                 ]
+                let hasDue = (dueAt != nil || dueYmd != nil)
                 if let dueAt { payload["dueAt"] = VitalDate.formatISO(dueAt) }
                 if let dueYmd { payload["dueYmd"] = dueYmd }
                 if let startAt { payload["startAt"] = VitalDate.formatISO(startAt) }
                 if let parentId { payload["parentId"] = parentId }
                 if !notes.isEmpty { payload["notes"] = notes }
+                if hasDue, let reminderMode, !reminderMode.isEmpty, reminderMode != "none" {
+                    payload["reminderMode"] = reminderMode
+                    if reminderMode == "offset", let reminderOffsetMinutes {
+                        payload["reminderOffsetMinutes"] = "\(reminderOffsetMinutes)"
+                    } else if reminderMode == "custom", let reminderAt {
+                        payload["reminderAt"] = VitalDate.formatISO(reminderAt)
+                    }
+                }
+                if hasDue, let recurrenceKind, !recurrenceKind.isEmpty,
+                   recurrenceKind != TaskScheduleState.customRecurrenceSentinel {
+                    payload["recurrenceKind"] = recurrenceKind
+                }
                 enqueueOffline(OfflineOperation(kind: .createTask, payload: payload, label: trimmed))
                 showToast("当前离线，任务已入队，联网后自动提交")
                 return .queuedOffline

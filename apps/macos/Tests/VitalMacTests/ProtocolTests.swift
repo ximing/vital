@@ -278,4 +278,41 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNotNil(SettingsView.validateNotificationTimeInputs(quietStart: "", quietEnd: "", allDayNotifyTime: ""))
         XCTAssertNotNil(SettingsView.validateNotificationTimeInputs(quietStart: "", quietEnd: "", allDayNotifyTime: "24:00"))
     }
+
+    func testVitalScheduleSummaryFormattingAndOverdue() {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let now = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 10, minute: 0))!
+        let yesterday = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 16, minute: 0))!
+        let todayAfternoon = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 16, minute: 30))!
+        let tomorrow = cal.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 9, minute: 0))!
+
+        // Empty schedule
+        let empty = TaskScheduleState()
+        XCTAssertEqual(VitalScheduleSummary.label(for: empty, now: now, timeZone: tz), "添加日期")
+        XCTAssertFalse(VitalScheduleSummary.isOverdue(empty, isDone: false, now: now, timeZone: tz))
+
+        // Today timed
+        let todayTimed = TaskScheduleState(hasDueDate: true, dueDate: todayAfternoon, isAllDay: false)
+        XCTAssertEqual(VitalScheduleSummary.label(for: todayTimed, now: now, timeZone: tz), "今天 \(VitalDate.shortTime(todayAfternoon))")
+        XCTAssertTrue(VitalScheduleSummary.isToday(todayTimed, now: now, timeZone: tz))
+        XCTAssertFalse(VitalScheduleSummary.isOverdue(todayTimed, isDone: false, now: now, timeZone: tz))
+
+        // Yesterday overdue unless done
+        let overdue = TaskScheduleState(hasDueDate: true, dueDate: yesterday, isAllDay: true)
+        XCTAssertEqual(VitalScheduleSummary.label(for: overdue, now: now, timeZone: tz), "昨天")
+        XCTAssertTrue(VitalScheduleSummary.isOverdue(overdue, isDone: false, now: now, timeZone: tz))
+        XCTAssertFalse(VitalScheduleSummary.isOverdue(overdue, isDone: true, now: now, timeZone: tz))
+
+        // Multi-day all-day range
+        let range = TaskScheduleState(hasDueDate: true, dueDate: tomorrow, hasStartDate: true, startDate: now, isAllDay: true)
+        XCTAssertEqual(VitalScheduleSummary.label(for: range, now: now, timeZone: tz), "今天 – 明天")
+
+        // Reminder & recurrence micro labels
+        XCTAssertEqual(VitalScheduleSummary.shortReminderLabel(mode: "offset", offsetMinutes: 15), "15分前")
+        XCTAssertEqual(VitalScheduleSummary.shortReminderLabel(mode: "offset", offsetMinutes: 1440), "1天前")
+        XCTAssertEqual(VitalScheduleSummary.shortRecurrenceLabel("weekly"), "每周")
+        XCTAssertNil(VitalScheduleSummary.shortReminderLabel(mode: "none", offsetMinutes: 15))
+    }
 }

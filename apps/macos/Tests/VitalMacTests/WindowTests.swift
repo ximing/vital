@@ -205,6 +205,8 @@ final class WindowTests: XCTestCase {
         try render(StickyAlertBodyView(state: alertState, onOpen: { _ in }, onSnooze: { _ in }, onCompleteTask: { _, _ in }, onDismiss: { _ in }, onDismissAll: {}), size: StickyAlertController.panelSize, dark: true, to: outDir?.appendingPathComponent("sticky-alert-dark.png"))
         try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 680), dark: false, to: outDir?.appendingPathComponent("settings-light.png"))
         try render(SettingsView(store: todayStore), size: CGSize(width: 560, height: 680), dark: true, to: outDir?.appendingPathComponent("settings-dark.png"))
+        try render(QuickCreateTaskSheet(store: todayStore), size: CGSize(width: 510, height: 152), dark: false, to: outDir?.appendingPathComponent("quick-create-light.png"))
+        try render(QuickCreateTaskSheet(store: todayStore), size: CGSize(width: 510, height: 152), dark: true, to: outDir?.appendingPathComponent("quick-create-dark.png"))
     }
 
     private func render<V: View>(_ view: V, size: CGSize, dark: Bool, to fileURL: URL?) throws {
