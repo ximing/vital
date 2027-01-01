@@ -81,8 +81,10 @@ struct HabitsView: View {
                     Image(systemName: done ? "checkmark.circle.fill" : "plus.circle.fill")
                         .font(.system(size: 22))
                         .foregroundStyle(done ? Theme.accent : Theme.muted)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
+                .vitalHover(cornerRadius: 6)
                 .disabled(!habit.active || done)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -131,11 +133,12 @@ struct HabitsView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .foregroundStyle(Theme.muted)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .vitalHover(cornerRadius: 6)
             }
 
             let gridCols = Array(repeating: GridItem(.flexible(minimum: 10, maximum: 20), spacing: 4), count: 7)
@@ -152,8 +155,7 @@ struct HabitsView: View {
         }
         .padding(16)
         .opacity(habit.active ? 1.0 : 0.72)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .vitalCard(cornerRadius: 14)
     }
 }
 

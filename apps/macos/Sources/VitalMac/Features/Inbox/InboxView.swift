@@ -286,7 +286,7 @@ struct InboxView: View {
                         Circle()
                             .fill(Theme.accent)
                             .frame(width: 6, height: 6)
-                            .padding(.top, 5)
+                            .padding(.top, 5.5)
                     }
                     Text(item.title)
                         .font(.system(size: 13.5, weight: active ? .semibold : .medium))
@@ -322,6 +322,7 @@ struct InboxView: View {
             }
             .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .vitalHover(cornerRadius: 10, active: active)
             .background(active ? Theme.selected : Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -377,27 +378,6 @@ struct InboxView: View {
                         .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    if item.status == "converted", let taskId = item.convertedTaskId {
-                        Button {
-                            NSApp.keyWindow?.makeFirstResponder(nil)
-                            Task { await store.openTaskInspector(taskId: taskId, in: .inbox) }
-                        } label: {
-                            Label("查看待办", systemImage: "arrow.up.forward.app")
-                        }
-                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    } else {
-                        Button {
-                            convertingItem = item
-                        } label: {
-                            Label("转待办", systemImage: "checklist")
-                        }
-                        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-
                     Button {
                         if editingMode {
                             requestExitEditing(switchToItemId: nil)
@@ -431,6 +411,27 @@ struct InboxView: View {
                     }
 
                     Spacer(minLength: 4)
+
+                    if item.status == "converted", let taskId = item.convertedTaskId {
+                        Button {
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                            Task { await store.openTaskInspector(taskId: taskId, in: .inbox) }
+                        } label: {
+                            Label("查看待办", systemImage: "arrow.up.forward.app")
+                        }
+                        .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        Button {
+                            convertingItem = item
+                        } label: {
+                            Label("转待办", systemImage: "checklist")
+                        }
+                        .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
 
                     Menu {
                         if compactBar {
@@ -474,6 +475,7 @@ struct InboxView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(Theme.muted)
                             .frame(width: 28, height: 26)
+                            .vitalHover(cornerRadius: 7)
                             .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .menuStyle(.button)
@@ -654,8 +656,10 @@ struct InboxView: View {
                                 }
                             }
                         }
-                        .padding(24)
-                        .frame(maxWidth: 780, alignment: .leading)
+                        .frame(maxWidth: 740, alignment: .leading)
+                        .padding(.horizontal, compactBar ? 20 : 32)
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
             }

@@ -418,7 +418,7 @@ struct VitalMarkdownEditor: View {
             paragraph: ParagraphStyle(spacingFactor: 0.28, lineHeightExtraSpacing: 2.5),
             overscroll: OverscrollPolicy(percent: 0, maxPoints: 0, minPoints: 0),
             scrollers: fitsContent ? .hidden : .vertical,
-            textInsets: TextInsets(horizontal: 6, vertical: 8),
+            textInsets: TextInsets(horizontal: 12, vertical: 10),
             readingWidth: nil,
             rendersTablesDuringLiveResize: false,
             spellChecking: SpellCheckingPolicy(
@@ -974,7 +974,7 @@ struct VitalMarkdownEditor: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(Theme.surfaceMuted.opacity(0.45))
+        .background(Theme.surfaceMuted.opacity(0.55))
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 10, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 10, style: .continuous))
     }
 
@@ -1022,7 +1022,7 @@ struct VitalMarkdownEditor: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(showReplaceRow ? Theme.accent : Theme.muted)
                         .frame(width: 18, height: 22)
-                        .contentShape(Rectangle())
+                        .vitalHover(cornerRadius: 5, active: showReplaceRow)
                 }
                 .buttonStyle(.plain)
                 .help(showReplaceRow ? "收起替换" : "展开替换")
@@ -1077,7 +1077,7 @@ struct VitalMarkdownEditor: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(findMatchCount > 0 ? Theme.ink : Theme.tertiary)
                         .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+                        .vitalHover(cornerRadius: 5)
                 }
                 .buttonStyle(.plain)
                 .disabled(findMatchCount == 0)
@@ -1090,7 +1090,7 @@ struct VitalMarkdownEditor: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(findMatchCount > 0 ? Theme.ink : Theme.tertiary)
                         .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+                        .vitalHover(cornerRadius: 5)
                 }
                 .buttonStyle(.plain)
                 .disabled(findMatchCount == 0)
@@ -1103,7 +1103,7 @@ struct VitalMarkdownEditor: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Theme.muted)
                         .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+                        .vitalHover(cornerRadius: 5)
                 }
                 .buttonStyle(.plain)
                 .help("关闭查找 (Esc)")
@@ -1157,13 +1157,14 @@ struct VitalMarkdownEditor: View {
             .padding(.horizontal, 2)
     }
 
-    private func toolbarButton(label: String, help: String, action: @escaping () -> Void) -> some View {
+    private func toolbarButton(label: String, active: Bool = false, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .foregroundStyle(Theme.muted)
-                .frame(minWidth: 22, minHeight: 22)
-                .contentShape(Rectangle())
+                .font(.system(size: 11, weight: active ? .bold : .semibold, design: .rounded))
+                .foregroundStyle(active ? Theme.accent : Theme.muted)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 24, minHeight: 22, maxHeight: 22)
+                .vitalHover(cornerRadius: 5, active: active)
         }
         .buttonStyle(.plain)
         .help(help)
@@ -1175,8 +1176,7 @@ struct VitalMarkdownEditor: View {
                 .font(.system(size: 11.5, weight: active ? .bold : .medium))
                 .foregroundStyle(active ? Theme.accent : Theme.muted)
                 .frame(width: 22, height: 22)
-                .background(active ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .contentShape(Rectangle())
+                .vitalHover(cornerRadius: 5, active: active)
         }
         .buttonStyle(.plain)
         .help(help)
@@ -1189,8 +1189,7 @@ struct VitalMarkdownEditor: View {
                 .foregroundStyle(selected ? Theme.accent : Theme.muted)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                .contentShape(Rectangle())
+                .vitalHover(cornerRadius: 4.5, active: selected)
         }
         .buttonStyle(.plain)
         .help("切换模式会清空当前文档撤销记录")

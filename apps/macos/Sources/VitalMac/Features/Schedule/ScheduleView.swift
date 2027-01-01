@@ -68,6 +68,7 @@ struct ScheduleView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Theme.ink)
                         .frame(width: 26, height: 26)
+                        .vitalHover(cornerRadius: 7)
                         .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -89,6 +90,7 @@ struct ScheduleView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Theme.ink)
                         .frame(width: 26, height: 26)
+                        .vitalHover(cornerRadius: 7)
                         .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -292,35 +294,47 @@ struct ScheduleView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 ZStack(alignment: .topLeading) {
-                    // Hour rows
+                    // Scroll anchors sit 12pt above each hour's gridline so `scrollTo("hour-H", anchor: .top)`
+                    // leaves clean top breathing room and never slices the top hour label in half.
                     VStack(spacing: 0) {
                         ForEach(0..<24, id: \.self) { hour in
-                            HStack(alignment: .top, spacing: 0) {
-                                Text(String(format: "%02d:00", hour))
-                                    .font(.system(size: 11).monospacedDigit())
-                                    .foregroundStyle(Theme.tertiary)
-                                    .frame(width: 56, alignment: .trailing)
-                                    .padding(.trailing, 8)
-                                    .offset(y: -6)
-                                VStack {
-                                    Divider().overlay(Theme.hairline)
-                                    Spacer()
-                                }
-                            }
-                            .frame(height: hourHeight)
-                            .id("hour-\(hour)")
+                            Color.clear
+                                .frame(width: 1, height: hourHeight)
+                                .id("hour-\(hour)")
                         }
                     }
+                    .allowsHitTesting(false)
 
-                    // Day columns with click-to-create slots and non-overlapping column blocks
-                    HStack(spacing: 0) {
-                        Color.clear.frame(width: 64)
-                        ForEach(visibleDays, id: \.self) { day in
-                            dayTimelineColumn(day)
+                    ZStack(alignment: .topLeading) {
+                        // Hour rows
+                        VStack(spacing: 0) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                HStack(alignment: .top, spacing: 0) {
+                                    Text(String(format: "%02d:00", hour))
+                                        .font(.system(size: 11).monospacedDigit())
+                                        .foregroundStyle(Theme.tertiary)
+                                        .frame(width: 56, alignment: .trailing)
+                                        .padding(.trailing, 8)
+                                        .offset(y: -6.5)
+                                    VStack {
+                                        Divider().overlay(Theme.hairline)
+                                        Spacer()
+                                    }
+                                }
+                                .frame(height: hourHeight)
+                            }
+                        }
+
+                        // Day columns with click-to-create slots and non-overlapping column blocks
+                        HStack(spacing: 0) {
+                            Color.clear.frame(width: 64)
+                            ForEach(visibleDays, id: \.self) { day in
+                                dayTimelineColumn(day)
+                            }
                         }
                     }
+                    .padding(.vertical, 12)
                 }
-                .padding(.vertical, 10)
             }
             .onAppear {
                 let currentHour = tzCalendar.component(.hour, from: Date())
@@ -387,6 +401,10 @@ struct ScheduleView: View {
                     let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == block.instance.taskId
                     let displayStart = isDraggingThis ? block.start.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.start
                     let displayEnd = isDraggingThis ? block.end.addingTimeInterval(TimeInterval(dragDeltaMinutes * 60)) : block.end
+                    let useCompactTime = (block.columnCount > 1) || (blockWidth < 95)
+                    let timeText = useCompactTime
+                        ? VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)
+                        : "\(VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)) – \(VitalDate.shortTime(displayEnd, timeZone: store.userTimeZone))"
 
                     Button {
                         openInstanceInDrawer(block.instance)
@@ -409,13 +427,14 @@ struct ScheduleView: View {
                                     .lineLimit(h < 36 ? 1 : 2)
                             }
                             if h >= 36 || isDraggingThis {
-                                Text("\(VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)) – \(VitalDate.shortTime(displayEnd, timeZone: store.userTimeZone))")
-                                    .font(.system(size: 10).monospacedDigit())
+                                Text(timeText)
+                                    .font(.system(size: 10.5).monospacedDigit())
                                     .foregroundStyle(isDraggingThis ? Theme.accent : Theme.muted)
                                     .lineLimit(1)
                             }
                         }
-                        .padding(.horizontal, 6)
+                        .padding(.leading, 7)
+                        .padding(.trailing, 5)
                         .padding(.vertical, 4)
                         .frame(width: blockWidth, height: max(22, h - 2), alignment: .topLeading)
                         .background(
@@ -522,14 +541,21 @@ struct ScheduleView: View {
                         if context.date >= dayStart && context.date < dayEnd {
                             let mins = context.date.timeIntervalSince(dayStart) / 60.0
                             let nowY = CGFloat(mins / 60.0) * hourHeight
-                            HStack(spacing: 0) {
-                                Circle().fill(Theme.danger).frame(width: 7, height: 7)
-                                Rectangle().fill(Theme.danger).frame(height: 1.5)
+                            ZStack(alignment: .leading) {
+                                Rectangle()
+                                    .fill(Theme.danger.opacity(0.85))
+                                    .frame(height: 1.5)
+                                Circle()
+                                    .fill(Theme.danger)
+                                    .frame(width: 7, height: 7)
+                                    .offset(x: -3)
                             }
+                            .frame(height: 7)
                             .allowsHitTesting(false)
-                            .offset(x: -3, y: nowY - 3)
+                            .offset(y: nowY - 3.5)
                         }
                     }
+                    .zIndex(3)
                 }
             }
             .coordinateSpace(name: "schedule-col")

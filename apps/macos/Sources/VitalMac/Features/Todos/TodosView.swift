@@ -283,6 +283,8 @@ struct TodosView: View {
                         Image(systemName: "plus")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.muted)
+                            .frame(width: 22, height: 22)
+                            .vitalHover(cornerRadius: 6)
                     }
                     .buttonStyle(.plain)
                     .help("新建清单")
@@ -357,8 +359,7 @@ struct TodosView: View {
             .padding(.leading, 10 + indent)
             .padding(.trailing, 10)
             .padding(.vertical, 7)
-            .background(active ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
+            .vitalHover(cornerRadius: 8, active: active)
         }
         .buttonStyle(.plain)
         .overlay(
@@ -396,8 +397,11 @@ struct TodosView: View {
                         sortByPriority.toggle()
                     } label: {
                         Label(sortByPriority ? "按优先级" : "默认排序", systemImage: "arrow.up.arrow.down")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11.5, weight: sortByPriority ? .semibold : .regular))
                             .foregroundStyle(sortByPriority ? Theme.accent : Theme.muted)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .vitalHover(cornerRadius: 7, active: sortByPriority)
                     }
                     .buttonStyle(.plain)
                 }
@@ -417,7 +421,7 @@ struct TodosView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.tertiary)
-                    TextField("筛选当前清单…（⌘F，↑↓ 切换，Space 完成）", text: $filterText)
+                    TextField("筛选当前清单… (⌘F)", text: $filterText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .focused($filterFieldFocused)
@@ -433,6 +437,7 @@ struct TodosView: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(Theme.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .help("筛选当前清单（⌘F 聚焦，↑↓ 切换，Space 完成）")
             }
             .padding(14)
 
@@ -640,12 +645,12 @@ struct TodosView: View {
         .id(task.id)
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(selected ? Theme.selected : Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .vitalHover(cornerRadius: 10, active: selected)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1)
         )
-        .contentShape(Rectangle())
         .onTapGesture {
             NSApp.keyWindow?.makeFirstResponder(nil)
             store.selectTask(task.id)
@@ -888,7 +893,7 @@ struct TaskDetailEditor: View {
                         }
                     }
                     .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .vitalHover(cornerRadius: 8)
                 }
                 .buttonStyle(.plain)
                 .disabled(saving)
@@ -946,8 +951,7 @@ struct TaskDetailEditor: View {
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(pinned ? Theme.accent : Theme.muted)
                             .frame(width: 28, height: 28)
-                            .background(pinned ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .contentShape(Rectangle())
+                            .vitalHover(cornerRadius: 8, active: pinned)
                     }
                     .buttonStyle(.plain)
                     .help(pinned ? "取消置顶" : "置顶任务")
@@ -1083,6 +1087,9 @@ struct TaskDetailEditor: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
+                .frame(width: 28, height: 28)
+                .fixedSize()
+                .vitalHover(cornerRadius: 8)
                 .help("更多任务操作")
 
                 if let onClose {
@@ -1091,8 +1098,7 @@ struct TaskDetailEditor: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.muted)
                             .frame(width: 28, height: 28)
-                            .background(Theme.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .contentShape(Rectangle())
+                            .vitalHover(cornerRadius: 8)
                     }
                     .buttonStyle(.plain)
                     .help("关闭详情 (Esc)")
@@ -1359,8 +1365,7 @@ struct TaskDetailEditor: View {
                                         .foregroundStyle(!notesRawMode ? Theme.accent : Theme.muted)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(!notesRawMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .contentShape(Rectangle())
+                                        .vitalHover(cornerRadius: 6, active: !notesRawMode)
                                 }
                                 .buttonStyle(.plain)
                                 .help("切换模式会清空当前文档撤销记录")
@@ -1374,8 +1379,7 @@ struct TaskDetailEditor: View {
                                         .foregroundStyle(notesRawMode ? Theme.accent : Theme.muted)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(notesRawMode ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .contentShape(Rectangle())
+                                        .vitalHover(cornerRadius: 6, active: notesRawMode)
                                 }
                                 .buttonStyle(.plain)
                                 .help("切换模式会清空当前文档撤销记录")
@@ -1590,8 +1594,9 @@ struct TaskDetailEditor: View {
                                         .foregroundStyle(Theme.tertiary)
                                 }
                             }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 5)
+                            .vitalHover(cornerRadius: 7)
                         }
                         .buttonStyle(.plain)
 

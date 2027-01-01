@@ -103,13 +103,13 @@ struct RootView: View {
 
             Divider().overlay(Theme.hairline).padding(.horizontal, 10).padding(.vertical, 6)
 
-            railItem(icon: "magnifyingglass", title: "命令面板 (⌘K)", active: false, badge: nil, collapsed: collapsed) {
+            railItem(icon: "magnifyingglass", title: "命令面板", shortcut: "⌘K", active: false, badge: nil, collapsed: collapsed) {
                 store.showCommandPalette = true
             }
-            railItem(icon: "plus.circle", title: "新建任务 (⌘N)", active: false, badge: nil, collapsed: collapsed) {
+            railItem(icon: "plus.circle", title: "新建任务", shortcut: "⌘N", active: false, badge: nil, collapsed: collapsed) {
                 store.showQuickCreateTask = true
             }
-            railItem(icon: "tray.and.arrow.down", title: "快速收集 (⌘⇧N)", active: false, badge: nil, collapsed: collapsed) {
+            railItem(icon: "tray.and.arrow.down", title: "快速收集", shortcut: "⌘⇧N", active: false, badge: nil, collapsed: collapsed) {
                 store.showQuickCreateInbox = true
             }
 
@@ -120,7 +120,7 @@ struct RootView: View {
                 if !store.offlineQueue.isEmpty {
                     railItem(
                         icon: "icloud.and.arrow.up",
-                        title: "待补传 (\(store.offlineQueue.count))",
+                        title: "待补传",
                         active: false,
                         badge: store.offlineQueue.count,
                         collapsed: collapsed
@@ -145,14 +145,14 @@ struct RootView: View {
                     }
                 }
 
-                railItem(icon: "gearshape", title: "设置 (⌘,)", active: false, badge: nil, collapsed: collapsed) {
+                railItem(icon: "gearshape", title: "设置", shortcut: "⌘,", active: false, badge: nil, collapsed: collapsed) {
                     store.onOpenSettings?()
                 }
             }
             .padding(.bottom, 12)
         }
         .frame(width: collapsed ? 56 : 186)
-        .background(Theme.surface)
+        .background(Theme.railSurface)
     }
 
     private func badgeFor(_ section: AppSection) -> Int? {
@@ -168,8 +168,21 @@ struct RootView: View {
         }
     }
 
-    private func railItem(icon: String, title: String, active: Bool, badge: Int?, collapsed: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func railItem(
+        icon: String,
+        title: String,
+        shortcut: String? = nil,
+        active: Bool,
+        badge: Int?,
+        collapsed: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let collapsedHelp: String = {
+            if let shortcut { return "\(title) (\(shortcut))" }
+            if let badge { return "\(title) (\(badge))" }
+            return title
+        }()
+        return Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 13.5, weight: active ? .semibold : .regular))
@@ -185,25 +198,35 @@ struct RootView: View {
                         Text("\(badge)")
                             .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundStyle(active ? Theme.accent : Theme.tertiary)
+                    } else if let shortcut {
+                        Text(shortcut)
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(Theme.tertiary)
                     }
                 }
             }
-            .padding(.horizontal, collapsed ? 0 : 11)
+            .padding(.leading, collapsed ? 0 : 12)
+            .padding(.trailing, collapsed ? 0 : 10)
             .frame(maxWidth: .infinity, minHeight: 33, alignment: collapsed ? .center : .leading)
-            .background(active ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .vitalHover(cornerRadius: 8, active: active)
             .overlay(alignment: .leading) {
                 if active && !collapsed {
-                    RoundedRectangle(cornerRadius: 2)
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                         .fill(Theme.accent)
-                        .frame(width: 3, height: 18)
-                        .padding(.leading, 2)
+                        .frame(width: 3, height: 16)
+                        .padding(.leading, 4)
+                }
+            }
+            .overlay {
+                if active && collapsed {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Theme.accent.opacity(0.28), lineWidth: 1)
                 }
             }
             .padding(.horizontal, 8)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(collapsed ? title : "")
+        .help(collapsed ? collapsedHelp : "")
     }
 
     @ViewBuilder

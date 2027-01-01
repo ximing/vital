@@ -218,57 +218,62 @@ struct DesktopWidgetBodyView: View {
                         .background(Theme.selected, in: Capsule())
                 }
                 Spacer()
-                if widget.isAuthenticated {
-                    Button {
-                        Task { await store.refreshWidgetAll() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help("刷新今日待办与日程")
-
-                    Button {
-                        if widget.composeMode {
-                            widget.composeMode = false
-                            widget.statusMessage = nil
-                            onExitCompose?()
-                        } else if let onEnterCompose {
-                            onEnterCompose()
-                        } else {
-                            widget.composeMode = true
-                            widget.statusMessage = nil
+                HStack(spacing: 4) {
+                    if widget.isAuthenticated {
+                        Button {
+                            Task { await store.refreshWidgetAll() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 26, height: 26)
                         }
-                    } label: {
-                        Image(systemName: widget.composeMode ? "checklist" : "plus")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: 24, height: 24)
-                            .background(Theme.selected, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(widget.composeMode ? "返回今日清单" : "快速新建任务或收集")
-                }
+                        .buttonStyle(.plain)
+                        .vitalHover(cornerRadius: 7)
+                        .help("刷新今日待办与日程")
 
-                Menu {
-                    Button("打开主窗口 (⌘0)") { store.onOpenMainWindow?(.today) }
-                    Button("刷新今日待办与日程") { Task { await store.refreshWidgetAll() } }
-                    Divider()
-                    Button("移回主屏默认位置") { onResetPosition?() }
-                    Button("隐藏桌面小组件 (⌥⌘W)") { store.showDesktopWidget = false }
-                    Divider()
-                    Button("退出 Vital") { NSApp.terminate(nil) }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 22, height: 22)
+                        Button {
+                            if widget.composeMode {
+                                widget.composeMode = false
+                                widget.statusMessage = nil
+                                onExitCompose?()
+                            } else if let onEnterCompose {
+                                onEnterCompose()
+                            } else {
+                                widget.composeMode = true
+                                widget.statusMessage = nil
+                            }
+                        } label: {
+                            Image(systemName: widget.composeMode ? "checklist" : "plus")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 26, height: 26)
+                                .vitalHover(cornerRadius: 7)
+                                .background(Theme.selected, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(widget.composeMode ? "返回今日清单" : "快速新建任务或收集")
+                    }
+
+                    Menu {
+                        Button("打开主窗口 (⌘0)") { store.onOpenMainWindow?(.today) }
+                        Button("刷新今日待办与日程") { Task { await store.refreshWidgetAll() } }
+                        Divider()
+                        Button("移回主屏默认位置") { onResetPosition?() }
+                        Button("隐藏桌面小组件 (⌥⌘W)") { store.showDesktopWidget = false }
+                        Divider()
+                        Button("退出 Vital") { NSApp.terminate(nil) }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 26, height: 26)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .vitalHover(cornerRadius: 7)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -357,18 +362,19 @@ struct DesktopWidgetBodyView: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     if let msg = widget.statusMessage {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.accent)
+                                .frame(width: 14)
                             Text(msg)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(Theme.accent)
                             Spacer()
                         }
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(Theme.selected, in: RoundedRectangle(cornerRadius: 7))
+                        .background(Theme.selected, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
 
                     if let next = widget.nextEvent {
@@ -379,10 +385,11 @@ struct DesktopWidgetBodyView: View {
                                 store.openFromNotificationURL("/todos/lists/\(next.listId)?task=\(next.taskId)")
                             }
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
                                 Image(systemName: "clock")
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 11.5))
                                     .foregroundStyle(Theme.warning)
+                                    .frame(width: 14)
                                 if let dt = VitalDate.parseISO(next.occurrenceAt) {
                                     Text(VitalDate.shortTime(dt))
                                         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
@@ -394,9 +401,10 @@ struct DesktopWidgetBodyView: View {
                                     .lineLimit(1)
                                 Spacer()
                             }
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 6)
-                            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 8))
+                            .vitalHover(cornerRadius: 8)
+                            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -410,7 +418,7 @@ struct DesktopWidgetBodyView: View {
                         Spacer()
                     } else {
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 ForEach(widget.todayTasks) { task in
                                     HStack(spacing: 8) {
                                         Button {
@@ -419,6 +427,7 @@ struct DesktopWidgetBodyView: View {
                                             Image(systemName: "circle")
                                                 .font(.system(size: 14))
                                                 .foregroundStyle(Theme.priorityColor(task.priority))
+                                                .frame(width: 14)
                                         }
                                         .buttonStyle(.plain)
 
@@ -441,12 +450,16 @@ struct DesktopWidgetBodyView: View {
                                         }
                                         .buttonStyle(.plain)
                                     }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .vitalHover(cornerRadius: 8)
                                 }
                             }
                         }
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             }
         }
         .frame(width: VitalWidgetPlacement.size.width, height: VitalWidgetPlacement.size.height)

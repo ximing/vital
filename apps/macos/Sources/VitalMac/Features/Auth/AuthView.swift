@@ -35,70 +35,82 @@ struct AuthView: View {
     var body: some View {
         HStack(spacing: 0) {
             // Left brand panel
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    VitalBrandMark(size: 38, cornerRadius: 10)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Vital")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(Theme.ink)
-                        Text("macOS 原生版")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(Theme.accent)
-                    }
-                }
-
-                Text("把待办、日程、收集与复盘\n装进轻巧常驻的原生工作台。")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                    .lineSpacing(5)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    featureRow("bolt.fill", "纯 SwiftUI + AppKit，零 WebView 低占用后台常驻")
-                    featureRow("calendar", "原生 EventKit 读取系统日历，跨午夜镜像保护")
-                    featureRow("bell.badge", "WebSocket 实时同步，系统通知与置顶强提醒")
-                    featureRow("lock.shield", "凭据仅存系统钥匙串，多账号本地草稿严格隔离")
-                }
-                .padding(.top, 8)
-
-                Spacer()
-
-                Button {
-                    showServerConfig.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "server.rack")
-                        Text("服务端：\(store.serverOriginInput)")
-                            .lineLimit(1)
-                        Image(systemName: showServerConfig ? "chevron.up" : "chevron.down")
-                    }
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted)
-                }
-                .buttonStyle(.plain)
-
-                if showServerConfig {
-                    VitalTextField(placeholder: "https://vital.aimo.plus", text: $store.serverOriginInput, fontSize: 12.5, monospaced: true) {
-                        Task {
-                            await store.probeOidcAvailability()
-                            if tab == .qr { startQrFlow() }
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(spacing: 12) {
+                        VitalBrandMark(size: 38, cornerRadius: 10)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Vital")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(Theme.ink)
+                            Text("macOS 原生版")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.accent)
                         }
                     }
-                    .onChange(of: store.serverOriginInput) { _, _ in
-                        probeTask?.cancel()
-                        probeTask = Task {
-                            try? await Task.sleep(nanoseconds: 450_000_000)
-                            guard !Task.isCancelled else { return }
-                            await store.probeOidcAvailability()
-                            if tab == .qr {
-                                startQrFlow()
+
+                    Text("把待办、日程、收集与复盘\n装进轻巧常驻的原生工作台。")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .lineSpacing(5)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        featureRow("bolt.fill", "纯 SwiftUI + AppKit，零 WebView 低占用后台常驻")
+                        featureRow("calendar", "原生 EventKit 读取系统日历，跨午夜镜像保护")
+                        featureRow("bell.badge", "WebSocket 实时同步，系统通知与置顶强提醒")
+                        featureRow("lock.shield", "凭据仅存系统钥匙串，多账号本地草稿严格隔离")
+                    }
+                    .padding(.top, 6)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Rectangle()
+                        .fill(Theme.hairline)
+                        .frame(height: 1)
+
+                    Button {
+                        showServerConfig.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "server.rack")
+                            Text("服务端：\(store.serverOriginInput)")
+                                .lineLimit(1)
+                            Image(systemName: showServerConfig ? "chevron.up" : "chevron.down")
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .vitalHover(cornerRadius: 7)
+                    }
+                    .buttonStyle(.plain)
+
+                    if showServerConfig {
+                        VitalTextField(placeholder: "https://vital.aimo.plus", text: $store.serverOriginInput, fontSize: 12.5, monospaced: true) {
+                            Task {
+                                await store.probeOidcAvailability()
+                                if tab == .qr { startQrFlow() }
+                            }
+                        }
+                        .onChange(of: store.serverOriginInput) { _, _ in
+                            probeTask?.cancel()
+                            probeTask = Task {
+                                try? await Task.sleep(nanoseconds: 450_000_000)
+                                guard !Task.isCancelled else { return }
+                                await store.probeOidcAvailability()
+                                if tab == .qr {
+                                    startQrFlow()
+                                }
                             }
                         }
                     }
                 }
             }
-            .padding(36)
-            .frame(maxWidth: 360, maxHeight: .infinity, alignment: .leading)
+            .padding(.horizontal, 36)
+            .padding(.vertical, 28)
+            .frame(width: 360)
+            .frame(maxHeight: .infinity, alignment: .leading)
             .background(Theme.surfaceMuted.opacity(0.55))
 
             Divider().overlay(Theme.hairline)
@@ -167,14 +179,19 @@ struct AuthView: View {
     }
 
     private func featureRow(_ icon: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 18)
+        HStack(alignment: .center, spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(Theme.selected)
+                    .frame(width: 28, height: 28)
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+            }
             Text(text)
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

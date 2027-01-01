@@ -174,7 +174,12 @@ struct ReportsView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .background(active ? Theme.selected : Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .vitalHover(cornerRadius: 8, active: active)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(active ? Theme.accent.opacity(0.32) : Theme.hairline, lineWidth: 1)
+                            )
                         }
                         .buttonStyle(.plain)
                     }
@@ -269,7 +274,9 @@ struct ReportsView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
+                        .vitalHover(cornerRadius: 8, active: false)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                     }
                 }
 
@@ -309,8 +316,9 @@ struct ReportsView: View {
                 .background(Theme.selected, in: RoundedRectangle(cornerRadius: 5))
         }
         .padding(7)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline, lineWidth: 1))
+        .vitalHover(cornerRadius: 8, active: false)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 }
 
@@ -386,12 +394,14 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.muted)
                             .frame(width: 28, height: 26)
-                            .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .menuStyle(.button)
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
+                    .frame(width: 28, height: 26)
                     .fixedSize()
+                    .vitalHover(cornerRadius: 8)
+                    .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .disabled(saving)
                 } else {
                     Button("填充汇总") { runFillSummary() }
@@ -430,9 +440,20 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                     }
                 } label: {
                     Image(systemName: "sidebar.right")
+                        .font(.system(size: 12.5, weight: reviewButtonActive ? .semibold : .medium))
                         .foregroundStyle(reviewButtonActive ? Theme.accent : Theme.muted)
+                        .frame(width: 30, height: 26)
+                        .vitalHover(cornerRadius: 8, active: reviewButtonActive)
+                        .background(
+                            reviewButtonActive ? Theme.selected : Theme.surfaceMuted,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(reviewButtonActive ? Theme.accent.opacity(0.35) : .clear, lineWidth: 1)
+                        )
                 }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .buttonStyle(.plain)
                 .help("切换本期回顾与引用面板")
                 .popover(isPresented: $showReviewPopover, arrowEdge: .bottom) {
                     if let review = store.selectedReportReview, review.reportId == report.id {

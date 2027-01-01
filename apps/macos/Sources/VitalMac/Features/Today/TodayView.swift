@@ -58,11 +58,11 @@ struct TodayView: View {
             let compactHeader = availableWidth < 860
             let sidebarWidth: CGFloat? = isStacked ? nil : (availableWidth < 820 ? 236 : 296)
             let mainLayout = isStacked
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 15) {
                     headerSection(openCount: buckets.openCount, compact: compactHeader)
                     VitalTaskQuickAddBar(
                         store: store,
@@ -78,7 +78,7 @@ struct TodayView: View {
 
                     // Main responsive desktop overview (preserves subview identity across breakpoints via AnyLayout)
                     mainLayout {
-                        VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 14) {
                             let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
                             if !queuedOfflineTasks.isEmpty {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -107,7 +107,7 @@ struct TodayView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                        VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 14) {
                             habitsStripCard
                             TodayEnergyCard(store: store)
                             todayCalendarCard
@@ -118,7 +118,8 @@ struct TodayView: View {
 
                     threadsGridSection
                 }
-                .padding(isStacked ? 18 : 24)
+                .padding(.horizontal, isStacked ? 18 : 24)
+                .padding(.vertical, isStacked ? 16 : 20)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -164,17 +165,22 @@ struct TodayView: View {
                 Button {
                     Task { await store.refreshToday() }
                 } label: {
-                    if store.loadingToday {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.muted)
+                    Group {
+                        if store.loadingToday {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.muted)
+                        }
                     }
+                    .frame(width: 28, height: 28)
+                    .vitalHover(cornerRadius: 8)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .help("刷新今日总览 (⌘R)")
-                .padding(.leading, 4)
             }
 
             if compact, let pulse = store.todayDashboard?.pulse {
@@ -230,14 +236,19 @@ struct TodayView: View {
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
 
         if let action {
-            Button(action: action) { content }
-                .buttonStyle(.plain)
+            Button(action: action) {
+                content
+                    .vitalHover(cornerRadius: 8)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
         } else {
             content
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
         }
     }
 
@@ -293,8 +304,7 @@ struct TodayView: View {
             }
         }
         .padding(14)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .vitalCard(cornerRadius: 14)
     }
 
     private func taskGroupCard(title: String, count: Int, accent: Color, items: [VitalTask]) -> some View {
@@ -311,26 +321,28 @@ struct TodayView: View {
                     .background(accent.opacity(0.12), in: Capsule())
                 Spacer()
             }
+            .padding(.horizontal, 8)
 
             if items.isEmpty {
                 Text("今日待办已清空，享受专注时间。")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 8)
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, task in
                         todayTaskRow(task)
                         if index < items.count - 1 {
-                            Divider().overlay(Theme.hairline).padding(.leading, 32)
+                            Divider().overlay(Theme.hairline).padding(.leading, 34).padding(.trailing, 8)
                         }
                     }
                 }
             }
         }
-        .padding(16)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 16)
+        .vitalCard(cornerRadius: 14)
     }
 
     private func todayTaskRow(_ task: VitalTask) -> some View {
@@ -382,9 +394,9 @@ struct TodayView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, isInspecting ? 8 : 0)
+        .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .background(isInspecting ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .vitalHover(cornerRadius: 8, active: isInspecting)
         .contextMenu {
             Button("在右侧浮层编辑") {
                 NSApp.keyWindow?.makeFirstResponder(nil)
@@ -428,57 +440,62 @@ struct TodayView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.accent)
             }
+            .padding(.horizontal, 8)
             if store.habits.isEmpty {
                 Text("暂无进行中的习惯")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 8)
             } else {
-                ForEach(store.habits.filter(\.active).prefix(6)) { habit in
-                    let target = habit.effectiveTarget
-                    let completed = habit.todayDone >= target
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await store.tickHabit(habit) }
-                        } label: {
-                            Image(systemName: completed ? "checkmark.circle.fill" : "plus.circle")
-                                .font(.system(size: 16))
+                VStack(spacing: 2) {
+                    ForEach(store.habits.filter(\.active).prefix(6)) { habit in
+                        let target = habit.effectiveTarget
+                        let completed = habit.todayDone >= target
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await store.tickHabit(habit) }
+                            } label: {
+                                Image(systemName: completed ? "checkmark.circle.fill" : "plus.circle")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(completed ? Theme.accent : Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(completed)
+
+                            Text(habit.name)
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(completed ? Theme.muted : Theme.ink)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(habit.todayDone)/\(target)")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundStyle(completed ? Theme.accent : Theme.muted)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(completed)
-
-                        Text(habit.name)
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(completed ? Theme.muted : Theme.ink)
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(habit.todayDone)/\(target)")
-                            .font(.system(size: 12, weight: .medium).monospacedDigit())
-                            .foregroundStyle(completed ? Theme.accent : Theme.muted)
-                    }
-                    .padding(.vertical, 3)
-                    .contentShape(Rectangle())
-                    .contextMenu {
-                        Button("今日打卡 +1") {
-                            Task { await store.tickHabit(habit) }
-                        }
-                        .disabled(completed)
-                        Button("撤销今日最近一次打卡") {
-                            Task { await store.undoHabitTick(habit) }
-                        }
-                        .disabled(habit.todayDone <= 0)
-                        Divider()
-                        Button("在习惯页管理") {
-                            store.activeSection = .habits
-                            Task { await store.refreshHabits() }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .vitalHover(cornerRadius: 8)
+                        .contextMenu {
+                            Button("今日打卡 +1") {
+                                Task { await store.tickHabit(habit) }
+                            }
+                            .disabled(completed)
+                            Button("撤销今日最近一次打卡") {
+                                Task { await store.undoHabitTick(habit) }
+                            }
+                            .disabled(habit.todayDone <= 0)
+                            Divider()
+                            Button("在习惯页管理") {
+                                store.activeSection = .habits
+                                Task { await store.refreshHabits() }
+                            }
                         }
                     }
                 }
             }
         }
-        .padding(16)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 16)
+        .vitalCard(cornerRadius: 14)
     }
 
     private var todayCalendarCard: some View {
@@ -506,51 +523,54 @@ struct TodayView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.accent)
             }
+            .padding(.horizontal, 8)
             if todayEvents.isEmpty {
                 Text("今日无时段日程")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 8)
             } else {
-                ForEach(todayEvents.prefix(5)) { ev in
-                    let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == ev.taskId
-                    Button {
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                        Task { await store.openTaskInspector(taskId: ev.taskId, in: .today) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(ev.calendarKey != nil ? Theme.warning : Theme.accent)
-                                .frame(width: 3, height: 24)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(ev.title)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(Theme.ink)
-                                    .lineLimit(1)
-                                if ev.isAllDay {
-                                    Text("全天")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Theme.muted)
-                                } else if let s = VitalDate.parseISO(ev.occurrenceAt) {
-                                    let eStr = VitalDate.parseISO(ev.endsAt).map { " - \(VitalDate.shortTime($0, timeZone: store.userTimeZone))" } ?? ""
-                                    Text("\(VitalDate.shortTime(s, timeZone: store.userTimeZone))\(eStr)")
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(Theme.muted)
+                VStack(spacing: 2) {
+                    ForEach(todayEvents.prefix(5)) { ev in
+                        let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == ev.taskId
+                        Button {
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                            Task { await store.openTaskInspector(taskId: ev.taskId, in: .today) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(ev.calendarKey != nil ? Theme.warning : Theme.accent)
+                                    .frame(width: 3, height: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(ev.title)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(Theme.ink)
+                                        .lineLimit(1)
+                                    if ev.isAllDay {
+                                        Text("全天")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Theme.muted)
+                                    } else if let s = VitalDate.parseISO(ev.occurrenceAt) {
+                                        let eStr = VitalDate.parseISO(ev.endsAt).map { " - \(VitalDate.shortTime($0, timeZone: store.userTimeZone))" } ?? ""
+                                        Text("\(VitalDate.shortTime(s, timeZone: store.userTimeZone))\(eStr)")
+                                            .font(.system(size: 11).monospacedDigit())
+                                            .foregroundStyle(Theme.muted)
+                                    }
                                 }
+                                Spacer()
                             }
-                            Spacer()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .vitalHover(cornerRadius: 8, active: isInspecting)
                         }
-                        .padding(.horizontal, isInspecting ? 6 : 0)
-                        .padding(.vertical, 3)
-                        .background(isInspecting ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
-        .padding(16)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 16)
+        .vitalCard(cornerRadius: 14)
     }
 
     /// Equal-height thread cards matching Vital Harmony & Web requirement (`maxHeight: .infinity`, footer pinned to bottom).
@@ -575,8 +595,7 @@ struct TodayView: View {
                     .foregroundStyle(Theme.muted)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .vitalCard(cornerRadius: 14)
             } else {
                 let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: 12, alignment: .top)]
                 LazyVGrid(columns: columns, spacing: 12) {
@@ -624,8 +643,8 @@ struct TodayView: View {
                             }
                             .padding(14)
                             .frame(maxWidth: .infinity, minHeight: 124, maxHeight: .infinity, alignment: .topLeading)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                            .vitalHover(cornerRadius: 14)
+                            .vitalCard(cornerRadius: 14)
                         }
                         .buttonStyle(.plain)
                     }
@@ -696,8 +715,7 @@ private struct TodayEnergyCard: View {
             }
         }
         .padding(16)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .vitalCard(cornerRadius: 14)
     }
 
     private func commit() {

@@ -58,15 +58,18 @@ enum Theme {
     static let nsSelected = dynamicNS(light: 0xEAF4EE, dark: 0x1C3529)
 
     static let canvas = dynamic(light: 0xF3F5F2, dark: 0x0F1210)
+    static let railSurface = dynamic(light: 0xFFFFFF, dark: 0x121614)
     static let surface = dynamic(light: 0xFFFFFF, dark: 0x161B18)
     static let surfaceMuted = dynamic(light: 0xE9EEE9, dark: 0x1E2521)
+    static let hoverFill = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.045, alphaDark: 0.06)
+    static let cardShadow = dynamic(light: 0x1B211D, dark: 0x000000, alphaLight: 0.045, alphaDark: 0.16)
     static let ink = dynamic(light: 0x1B211D, dark: 0xECEFEB)
     static let muted = dynamic(light: 0x4F5A52, dark: 0xABB5AC)
     static let tertiary = dynamic(light: 0x7A877D, dark: 0x768279)
     static let accent = dynamic(light: 0x186E47, dark: 0x5FD3A1)
     static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0B1D15)
     static let selected = dynamic(light: 0xEAF4EE, dark: 0x1C3529)
-    static let hairline = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.08, alphaDark: 0.10)
+    static let hairline = dynamic(light: 0x1B211D, dark: 0xECEFEB, alphaLight: 0.095, alphaDark: 0.10)
     static let danger = dynamic(light: 0xB93834, dark: 0xF5918A)
     static let dangerSoft = dynamic(light: 0xB93834, dark: 0xF5918A, alphaLight: 0.12, alphaDark: 0.16)
     static let warning = dynamic(light: 0xB4690E, dark: 0xF2B968)
@@ -130,19 +133,51 @@ struct VitalBrandMark: View {
     }
 }
 
+struct VitalHoverModifier: ViewModifier {
+    var cornerRadius: CGFloat = 7
+    var active: Bool = false
+    @State private var isHovering: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                (active ? Theme.selected : (isHovering ? Theme.hoverFill : .clear)),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .onHover { hovering in
+                if isHovering != hovering {
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        isHovering = hovering
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    /// Subtle macOS desktop hover highlight that preserves active selection styling.
+    func vitalHover(cornerRadius: CGFloat = 7, active: Bool = false) -> some View {
+        modifier(VitalHoverModifier(cornerRadius: cornerRadius, active: active))
+    }
+
+    /// Unified Mineral Garden elevated card surface with crisp hairline and subtle ambient depth.
+    func vitalCard(cornerRadius: CGFloat = 14) -> some View {
+        self
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: 1)
+            )
+            .shadow(color: Theme.cardShadow, radius: 6, x: 0, y: 2)
+    }
+}
+
 struct VitalPrimaryButtonStyle: ButtonStyle {
     var compact: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
-            .foregroundStyle(Theme.onAccent)
-            .padding(.horizontal, compact ? 11 : 14)
-            .padding(.vertical, compact ? 5.5 : 7.5)
-            .background(
-                Theme.accent.opacity(configuration.isPressed ? 0.82 : 1.0),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
+        VitalHoverButtonBody(configuration: configuration, compact: compact, kind: .primary)
     }
 }
 
@@ -150,15 +185,7 @@ struct VitalSecondaryButtonStyle: ButtonStyle {
     var compact: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: compact ? 12.5 : 13, weight: .medium))
-            .foregroundStyle(Theme.ink)
-            .padding(.horizontal, compact ? 10 : 12)
-            .padding(.vertical, compact ? 5 : 6.5)
-            .background(
-                Theme.surfaceMuted.opacity(configuration.isPressed ? 0.7 : 1.0),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
+        VitalHoverButtonBody(configuration: configuration, compact: compact, kind: .secondary)
     }
 }
 
@@ -166,14 +193,61 @@ struct VitalDangerButtonStyle: ButtonStyle {
     var compact: Bool = true
 
     func makeBody(configuration: Configuration) -> some View {
+        VitalHoverButtonBody(configuration: configuration, compact: compact, kind: .danger)
+    }
+}
+
+private struct VitalHoverButtonBody: View {
+    enum Kind { case primary, secondary, danger }
+    let configuration: ButtonStyle.Configuration
+    let compact: Bool
+    let kind: Kind
+    @State private var isHovering: Bool = false
+
+    private var font: Font {
+        switch kind {
+        case .primary: return .system(size: compact ? 12.5 : 13.5, weight: .semibold)
+        case .secondary: return .system(size: compact ? 12.5 : 13, weight: .medium)
+        case .danger: return .system(size: compact ? 12 : 13, weight: .medium)
+        }
+    }
+
+    private var foreground: Color {
+        switch kind {
+        case .primary: return Theme.onAccent
+        case .secondary: return Theme.ink
+        case .danger: return Theme.danger
+        }
+    }
+
+    private var background: Color {
+        switch kind {
+        case .primary:
+            return Theme.accent.opacity(configuration.isPressed ? 0.80 : (isHovering ? 0.90 : 1.0))
+        case .secondary:
+            return configuration.isPressed
+                ? Theme.surfaceMuted.opacity(0.68)
+                : (isHovering ? Theme.surfaceMuted.opacity(0.86) : Theme.surfaceMuted)
+        case .danger:
+            return Theme.dangerSoft.opacity(configuration.isPressed ? 0.65 : (isHovering ? 1.25 : 1.0))
+        }
+    }
+
+    var body: some View {
         configuration.label
-            .font(.system(size: compact ? 12 : 13, weight: .medium))
-            .foregroundStyle(Theme.danger)
-            .padding(.horizontal, compact ? 10 : 12)
-            .padding(.vertical, compact ? 5 : 6.5)
-            .background(
-                Theme.dangerSoft.opacity(configuration.isPressed ? 0.7 : 1.0),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .font(font)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, kind == .primary ? (compact ? 11 : 14) : (compact ? 10 : 12))
+            .padding(.vertical, kind == .primary ? (compact ? 5.5 : 7.5) : (compact ? 5 : 6.5))
+            .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isHovering && kind == .secondary ? Theme.hairline : .clear, lineWidth: 1)
             )
+            .onHover { hovering in
+                if isHovering != hovering {
+                    withAnimation(.easeOut(duration: 0.12)) { isHovering = hovering }
+                }
+            }
     }
 }

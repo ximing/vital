@@ -200,6 +200,7 @@ struct StickyAlertBodyView: View {
                             .frame(width: 22, height: 22)
                     }
                     .buttonStyle(.plain)
+                    .vitalHover(cornerRadius: 6)
                     .help("关闭提醒")
                 }
 
@@ -238,7 +239,7 @@ struct StickyAlertBodyView: View {
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Theme.accent.opacity(0.45), lineWidth: 1.5)
+                    .strokeBorder(Theme.accent.opacity(0.36), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.2), radius: 18, y: 8)
             .tint(Theme.accent)
