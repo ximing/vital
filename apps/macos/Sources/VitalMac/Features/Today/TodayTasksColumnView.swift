@@ -8,10 +8,10 @@ struct TodayTasksColumnView: View {
     var body: some View {
         let _ = store.overdueBoundaryTick
         let buckets = bucketsCache.buckets(
-            dashboardTasks: store.todayDashboard?.tasks ?? [],
-            tasksRevision: store.todayTasksRevision,
-            completedTasks: store.todayCompletedTasks,
-            completedRevision: store.todayCompletedTasksRevision,
+            dashboardTasks: store.todayStore.todayTasks,
+            tasksRevision: store.todayStore.todayTasksRevision,
+            completedTasks: store.todayStore.todayCompletedTasks,
+            completedRevision: store.todayStore.todayCompletedTasksRevision,
             timeZone: store.userTimeZone,
             dayKey: store.currentDayKey
         )

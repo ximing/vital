@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import MarkdownEngine
 import Network
 
 @main
@@ -190,6 +191,12 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate {
         }
         store.onBadgeChanged = { [weak self] count in
             self?.menuBarController.updateBadges(count: count)
+        }
+        store.sessionContext.onPurgeUICaches = {
+            RemoteImageCache.shared.clear()
+            MarkdownDocumentView.clearCache()
+            MarkdownEngineCaches.clearAll()
+            URLCache.shared.removeAllCachedResponses()
         }
     }
 

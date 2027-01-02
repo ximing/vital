@@ -75,7 +75,7 @@ private struct TodayHeaderView: View {
     let compact: Bool
 
     private var fallbackOpenCount: Int {
-        (store.todayDashboard?.tasks ?? []).reduce(into: 0) { count, task in
+        store.todayStore.todayTasks.reduce(into: 0) { count, task in
             if task.habitId == nil && (task.status == .todo || task.status == .doing) {
                 count += 1
             }
@@ -99,7 +99,7 @@ private struct TodayHeaderView: View {
 
                 Spacer(minLength: 8)
 
-                if !compact, let pulse = store.todayDashboard?.pulse {
+                if !compact, let pulse = store.todayStore.todayPulse {
                     HStack(spacing: 10) {
                         pulseChips(pulse: pulse)
                     }
@@ -108,7 +108,7 @@ private struct TodayHeaderView: View {
                 TodayRefreshButton(store: store)
             }
 
-            if compact, let pulse = store.todayDashboard?.pulse {
+            if compact, let pulse = store.todayStore.todayPulse {
                 VitalFlowLayout(spacing: 8, lineSpacing: 8) {
                     pulseChips(pulse: pulse)
                 }
@@ -118,7 +118,7 @@ private struct TodayHeaderView: View {
 
     @ViewBuilder
     private func pulseChips(pulse: TodayPulse) -> some View {
-        let openTotal = store.todayDashboard?.taskTotal ?? fallbackOpenCount
+        let openTotal = store.todayStore.todayTaskTotal ?? fallbackOpenCount
         pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(openTotal)") {
             store.activeSection = .todos
             Task { await store.loadTasks(listId: SmartListId.today.rawValue, reset: true) }
@@ -203,7 +203,7 @@ private struct TodayRefreshButton: View {
             Task { await store.refreshToday() }
         } label: {
             Group {
-                if store.loadingToday {
+                if store.todayStore.loadingToday {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: "arrow.clockwise")
@@ -233,7 +233,7 @@ private struct TodayNowRecommendationCardView: View {
     let store: VitalStore
 
     var body: some View {
-        if let now = store.todayDashboard?.now, !now.recommendations.isEmpty && !now.quiet {
+        if let now = store.todayStore.todayNow, !now.recommendations.isEmpty && !now.quiet {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Label("当下建议", systemImage: "scope")
@@ -392,7 +392,8 @@ private struct TodayThreadsGridView: View {
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
             }
 
-            if store.outcomes.isEmpty {
+            let activeOutcomes = store.todayStore.todayOutcomes
+            if activeOutcomes.isEmpty {
                 Text("还没有进行中的线程，可用来把相关待办、习惯和收集资料串联到一起。")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.muted)
@@ -402,7 +403,7 @@ private struct TodayThreadsGridView: View {
             } else {
                 let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: 12, alignment: .top)]
                 LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(store.outcomes) { outcome in
+                    ForEach(activeOutcomes) { outcome in
                         Button {
                             Task { await store.openOutcomeDetail(outcome.id) }
                         } label: {
@@ -477,7 +478,7 @@ private struct TodayEnergyCard: View {
                 .buttonStyle(VitalSecondaryButtonStyle(compact: true))
             }
 
-            if let latest = store.todayEnergyLogs.first {
+            if let latest = store.todayStore.todayEnergyLogs.first {
                 HStack(spacing: 8) {
                     Text("最近：\(latest.energy)/5")
                         .font(.system(size: 13, weight: .semibold))
