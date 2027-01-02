@@ -2,15 +2,6 @@ import CryptoKit
 import Darwin
 import Foundation
 
-struct InboxDraft: Codable, Equatable, Sendable {
-    let itemId: String
-    var title: String
-    var body: String
-    let baseTitle: String
-    let baseBody: String
-    var updatedAt: Date
-}
-
 /// A bad record must not hide the other records in a valid JSON collection.
 private struct Recoverable<Record: Decodable>: Decodable {
     let value: Record?
