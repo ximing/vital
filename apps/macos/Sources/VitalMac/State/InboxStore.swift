@@ -16,7 +16,14 @@ final class InboxStore {
 
     var inboxFilter: InboxFilterStatus = .unread
     var inboxTagFilter: String? = nil
-    var inboxItems: [InboxItem] = []
+    var inboxItems: [InboxItem] = [] {
+        didSet {
+            if oldValue != inboxItems {
+                inboxItemsRevision &+= 1
+            }
+        }
+    }
+    @ObservationIgnored private(set) var inboxItemsRevision: Int = 0
     var inboxNextCursor: String? = nil
     var loadingInbox: Bool = false
     var loadingMoreInbox: Bool = false

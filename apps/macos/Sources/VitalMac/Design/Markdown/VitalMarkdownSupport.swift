@@ -1,6 +1,7 @@
 import AppKit
 import MarkdownEngine
 import Observation
+import os
 
 // MARK: - Vital Wiki-Link Resolver (Lossless `[[task:<uuid>]]` / `[[inbox:<uuid>]]`)
 
@@ -97,6 +98,31 @@ enum VitalMarkdownEditorRegistry {
     private static var focusedEditorScopeId: UUID? = nil
     private static var focusedFindFieldScopeId: UUID? = nil
     private static var focusedReplaceFieldScopeId: UUID? = nil
+    private nonisolated static let registeredScopesLock = OSAllocatedUnfairLock(initialState: Set<UUID>())
+
+    private(set) static var deinitUnregisterCountForTesting: Int = 0
+
+    static func resetDeinitUnregisterCountForTesting() {
+        deinitUnregisterCountForTesting = 0
+    }
+
+    nonisolated static func isScopeRegistered(_ scopeId: UUID) -> Bool {
+        registeredScopesLock.withLock { $0.contains(scopeId) }
+    }
+
+    private static func syncRegisteredFlag(for scopeId: UUID) {
+        let isActive = openFindBarOrder.contains(scopeId)
+            || focusedEditorScopeId == scopeId
+            || focusedFindFieldScopeId == scopeId
+            || focusedReplaceFieldScopeId == scopeId
+        registeredScopesLock.withLock { set in
+            if isActive {
+                set.insert(scopeId)
+            } else {
+                set.remove(scopeId)
+            }
+        }
+    }
 
     static var hasOpenFindBar: Bool { !openFindBarOrder.isEmpty }
     static var isFindFieldFocused: Bool { focusedFindFieldScopeId != nil }
@@ -141,6 +167,7 @@ enum VitalMarkdownEditorRegistry {
     }
 
     static func setEditorFocused(_ focused: Bool, scopeId: UUID) {
+        let previous = focusedEditorScopeId
         if focused {
             focusedEditorScopeId = scopeId
             if openFindBarOrder.contains(scopeId) {
@@ -150,6 +177,10 @@ enum VitalMarkdownEditorRegistry {
         } else if focusedEditorScopeId == scopeId {
             focusedEditorScopeId = nil
         }
+        if let previous, previous != scopeId {
+            syncRegisteredFlag(for: previous)
+        }
+        syncRegisteredFlag(for: scopeId)
     }
 
     static func setFindBarOpen(_ open: Bool, scopeId: UUID) {
@@ -164,9 +195,11 @@ enum VitalMarkdownEditorRegistry {
                 focusedReplaceFieldScopeId = nil
             }
         }
+        syncRegisteredFlag(for: scopeId)
     }
 
     static func setFindFieldFocused(_ focused: Bool, scopeId: UUID) {
+        let previous = focusedFindFieldScopeId
         if focused {
             focusedFindFieldScopeId = scopeId
             if openFindBarOrder.contains(scopeId) {
@@ -176,9 +209,14 @@ enum VitalMarkdownEditorRegistry {
         } else if focusedFindFieldScopeId == scopeId {
             focusedFindFieldScopeId = nil
         }
+        if let previous, previous != scopeId {
+            syncRegisteredFlag(for: previous)
+        }
+        syncRegisteredFlag(for: scopeId)
     }
 
     static func setReplaceFieldFocused(_ focused: Bool, scopeId: UUID) {
+        let previous = focusedReplaceFieldScopeId
         if focused {
             focusedReplaceFieldScopeId = scopeId
             if openFindBarOrder.contains(scopeId) {
@@ -188,6 +226,10 @@ enum VitalMarkdownEditorRegistry {
         } else if focusedReplaceFieldScopeId == scopeId {
             focusedReplaceFieldScopeId = nil
         }
+        if let previous, previous != scopeId {
+            syncRegisteredFlag(for: previous)
+        }
+        syncRegisteredFlag(for: scopeId)
     }
 
     static func unregister(scopeId: UUID) {
@@ -201,6 +243,12 @@ enum VitalMarkdownEditorRegistry {
         if focusedReplaceFieldScopeId == scopeId {
             focusedReplaceFieldScopeId = nil
         }
+        registeredScopesLock.withLock { _ = $0.remove(scopeId) }
+    }
+
+    static func unregisterFromDeinit(scopeId: UUID) {
+        deinitUnregisterCountForTesting += 1
+        unregister(scopeId: scopeId)
     }
 
     static func commitActiveIME() {
@@ -220,78 +268,83 @@ enum VitalMarkdownEditorRegistry {
 @MainActor
 @Observable
 final class VitalMarkdownBusScope {
-    private final class UploadTaskBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var tasks: [UUID: Task<Void, Never>] = [:]
-
-        func register(_ task: Task<Void, Never>, id: UUID) {
-            lock.lock()
-            tasks[id] = task
-            lock.unlock()
-        }
-
-        func remove(id: UUID) {
-            lock.lock()
-            tasks.removeValue(forKey: id)
-            lock.unlock()
-        }
-
-        func cancelAll() {
-            lock.lock()
-            let active = Array(tasks.values)
-            tasks.removeAll()
-            lock.unlock()
-            for task in active {
-                task.cancel()
-            }
-        }
+    private struct LifecycleState: Sendable {
+        var didRegister: Bool = false
+        var uploadTasks: [UUID: Task<Void, Never>] = [:]
     }
 
     @ObservationIgnored let id = UUID()
-    @ObservationIgnored let bus: MarkdownEditorBus
-    @ObservationIgnored let applyTaskListName: Notification.Name
-    @ObservationIgnored let selectionFormattingName: Notification.Name
-    @ObservationIgnored let findResultsName: Notification.Name
+    @ObservationIgnored private var _cachedBus: MarkdownEditorBus? = nil
+    @ObservationIgnored private let lifecycleLock = OSAllocatedUnfairLock(initialState: LifecycleState())
 
     @ObservationIgnored var activeDocumentId: String = ""
     @ObservationIgnored var isDisappeared: Bool = false
     var activeUploads: Int = 0
 
-    @ObservationIgnored private let uploadBox = UploadTaskBox()
+    init() {}
 
-    init() {
-        let prefix = "plus.aimo.vital.md.\(id.uuidString)."
-        let applyTaskList = Notification.Name(prefix + "taskList")
-        let selFormatting = Notification.Name(prefix + "selFormatting")
-        let findRes = Notification.Name(prefix + "findResults")
-        self.applyTaskListName = applyTaskList
-        self.selectionFormattingName = selFormatting
-        self.findResultsName = findRes
+    nonisolated static func notificationName(_ suffix: String, scopeId: UUID) -> Notification.Name {
+        Notification.Name("plus.aimo.vital.md.\(scopeId.uuidString).\(suffix)")
+    }
 
+    var hasMaterializedBusForTesting: Bool {
+        _cachedBus != nil
+    }
+
+    nonisolated var didRegister: Bool {
+        lifecycleLock.withLock { $0.didRegister }
+    }
+
+    nonisolated var hasUploadTasks: Bool {
+        lifecycleLock.withLock { !$0.uploadTasks.isEmpty }
+    }
+
+    nonisolated func markRegistered() {
+        lifecycleLock.withLock { $0.didRegister = true }
+    }
+
+    var applyTaskListName: Notification.Name {
+        _cachedBus?.applyTaskListRequest ?? Self.notificationName("taskList", scopeId: id)
+    }
+
+    var selectionFormattingName: Notification.Name {
+        _cachedBus?.selectionFormattingDidChange ?? Self.notificationName("selFormatting", scopeId: id)
+    }
+
+    var findResultsName: Notification.Name {
+        _cachedBus?.findResults ?? Self.notificationName("findResults", scopeId: id)
+    }
+
+    var bus: MarkdownEditorBus {
+        if let cached = _cachedBus {
+            return cached
+        }
+        let scopeId = id
         var builtBus = MarkdownEditorBus()
-        builtBus.applyBoldRequest = Notification.Name(prefix + "bold")
-        builtBus.applyItalicRequest = Notification.Name(prefix + "italic")
-        builtBus.applyHeadingRequest = Notification.Name(prefix + "heading")
-        builtBus.applyHighlightRequest = Notification.Name(prefix + "highlight")
-        builtBus.applyStrikethroughRequest = Notification.Name(prefix + "strike")
-        builtBus.applyInlineCodeRequest = Notification.Name(prefix + "inlineCode")
-        builtBus.applyBlockquoteRequest = Notification.Name(prefix + "quote")
-        builtBus.applyUnorderedListRequest = Notification.Name(prefix + "ul")
-        builtBus.applyOrderedListRequest = Notification.Name(prefix + "ol")
-        builtBus.applyTaskListRequest = applyTaskList
-        builtBus.applyLinkRequest = Notification.Name(prefix + "link")
-        builtBus.applyCodeBlockRequest = Notification.Name(prefix + "codeBlock")
-        builtBus.applyHorizontalRuleRequest = Notification.Name(prefix + "hr")
-        builtBus.applyInsertTextRequest = Notification.Name(prefix + "insertText")
+        builtBus.applyBoldRequest = Self.notificationName("bold", scopeId: scopeId)
+        builtBus.applyItalicRequest = Self.notificationName("italic", scopeId: scopeId)
+        builtBus.applyHeadingRequest = Self.notificationName("heading", scopeId: scopeId)
+        builtBus.applyHighlightRequest = Self.notificationName("highlight", scopeId: scopeId)
+        builtBus.applyStrikethroughRequest = Self.notificationName("strike", scopeId: scopeId)
+        builtBus.applyInlineCodeRequest = Self.notificationName("inlineCode", scopeId: scopeId)
+        builtBus.applyBlockquoteRequest = Self.notificationName("quote", scopeId: scopeId)
+        builtBus.applyUnorderedListRequest = Self.notificationName("ul", scopeId: scopeId)
+        builtBus.applyOrderedListRequest = Self.notificationName("ol", scopeId: scopeId)
+        builtBus.applyTaskListRequest = Self.notificationName("taskList", scopeId: scopeId)
+        builtBus.applyLinkRequest = Self.notificationName("link", scopeId: scopeId)
+        builtBus.applyCodeBlockRequest = Self.notificationName("codeBlock", scopeId: scopeId)
+        builtBus.applyHorizontalRuleRequest = Self.notificationName("hr", scopeId: scopeId)
+        builtBus.applyInsertTextRequest = Self.notificationName("insertText", scopeId: scopeId)
         builtBus.selectionBoldDidChange = nil
         builtBus.selectionItalicDidChange = nil
-        builtBus.selectionFormattingDidChange = selFormatting
-        builtBus.findClearHighlights = Notification.Name(prefix + "findClear")
-        builtBus.findQuery = Notification.Name(prefix + "findQuery")
-        builtBus.findResults = findRes
-        builtBus.replaceCurrent = Notification.Name(prefix + "replaceCurrent")
-        builtBus.replaceAll = Notification.Name(prefix + "replaceAll")
-        self.bus = builtBus
+        builtBus.selectionFormattingDidChange = Self.notificationName("selFormatting", scopeId: scopeId)
+        builtBus.findClearHighlights = Self.notificationName("findClear", scopeId: scopeId)
+        builtBus.findQuery = Self.notificationName("findQuery", scopeId: scopeId)
+        builtBus.findResults = Self.notificationName("findResults", scopeId: scopeId)
+        builtBus.replaceCurrent = Self.notificationName("replaceCurrent", scopeId: scopeId)
+        builtBus.replaceAll = Self.notificationName("replaceAll", scopeId: scopeId)
+        _cachedBus = builtBus
+        return builtBus
     }
 
     func post(_ name: Notification.Name?, userInfo: [AnyHashable: Any]? = nil) {
@@ -301,31 +354,55 @@ final class VitalMarkdownBusScope {
 
     func startUploadTask(_ operation: @escaping @MainActor () async -> Void) {
         let taskId = UUID()
-        let box = uploadBox
+        let lock = lifecycleLock
         let task = Task { @MainActor in
-            defer { box.remove(id: taskId) }
+            defer {
+                lock.withLock { _ = $0.uploadTasks.removeValue(forKey: taskId) }
+            }
             await operation()
         }
-        box.register(task, id: taskId)
+        lock.withLock { $0.uploadTasks[taskId] = task }
     }
 
     nonisolated func registerUploadTask(_ task: Task<Void, Never>, id: UUID = UUID()) {
-        uploadBox.register(task, id: id)
+        lifecycleLock.withLock { $0.uploadTasks[id] = task }
     }
 
     nonisolated func removeUploadTask(id: UUID) {
-        uploadBox.remove(id: id)
+        lifecycleLock.withLock { _ = $0.uploadTasks.removeValue(forKey: id) }
     }
 
     nonisolated func cancelAllUploads() {
-        uploadBox.cancelAll()
+        let active = lifecycleLock.withLock { state -> [Task<Void, Never>] in
+            guard !state.uploadTasks.isEmpty else { return [] }
+            let tasks = Array(state.uploadTasks.values)
+            state.uploadTasks.removeAll()
+            return tasks
+        }
+        for task in active {
+            task.cancel()
+        }
     }
 
     deinit {
-        uploadBox.cancelAll()
+        let (shouldUnregisterFlag, pendingTasks) = lifecycleLock.withLock { state -> (Bool, [Task<Void, Never>]) in
+            let tasks: [Task<Void, Never>]
+            if state.uploadTasks.isEmpty {
+                tasks = []
+            } else {
+                tasks = Array(state.uploadTasks.values)
+                state.uploadTasks.removeAll()
+            }
+            return (state.didRegister, tasks)
+        }
+        for task in pendingTasks {
+            task.cancel()
+        }
         let scopeId = id
-        Task { @MainActor in
-            VitalMarkdownEditorRegistry.unregister(scopeId: scopeId)
+        if shouldUnregisterFlag || VitalMarkdownEditorRegistry.isScopeRegistered(scopeId) {
+            Task { @MainActor in
+                VitalMarkdownEditorRegistry.unregisterFromDeinit(scopeId: scopeId)
+            }
         }
     }
 }

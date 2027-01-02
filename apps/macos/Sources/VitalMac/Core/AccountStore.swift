@@ -109,6 +109,7 @@ final class AccountStore: @unchecked Sendable {
         do {
             data = try Data(contentsOf: url)
         } catch CocoaError.fileReadNoSuchFile {
+            needsBackup.remove(url)
             return nil
         } catch {
             needsBackup.insert(url)
@@ -116,7 +117,9 @@ final class AccountStore: @unchecked Sendable {
             return nil
         }
         do {
-            return try Self.makeDecoder().decode(type, from: data)
+            let decoded = try Self.makeDecoder().decode(type, from: data)
+            needsBackup.remove(url)
+            return decoded
         } catch {
             needsBackup.insert(url)
             report(.incompatible, at: url)
@@ -496,29 +499,49 @@ final class AccountStore: @unchecked Sendable {
         case unrestricted, restricted(Set<String>), unavailable
     }
 
+    private func cachedCalendarSelectionFastPath(for key: String, url: URL) -> CalendarSelectionState? {
+        guard let cached = lock.withLock({ calendarSelectionCache[key] }) else { return nil }
+        switch cached {
+        case .restricted:
+            return cached
+        case .unrestricted:
+            // Fast-path only when the selection file genuinely does not exist (ENOENT).
+            // Any existing file or stat/permission error (e.g. EACCES) must re-probe on ioQueue.
+            let missing = url.path.withCString { path -> Bool in
+                Darwin.access(path, F_OK) != 0 && errno == ENOENT
+            }
+            return missing ? cached : nil
+        case .unavailable:
+            // Never short-circuit `.unavailable` from cache so repaired or removed files recover cleanly.
+            return nil
+        }
+    }
+
     func calendarSelection(origin: String, userId: String) -> CalendarSelectionState {
         let key = accountKey(origin: origin, userId: userId)
         let url = selectedCalendarsURL(origin: origin, userId: userId)
-        if let cached = lock.withLock({ calendarSelectionCache[key] }) {
-            // If no selection file existed when cached, verify it still does not exist
-            // so externally created/corrupted files are never silently treated as unrestricted.
-            if cached != .unrestricted || Darwin.access(url.path, F_OK) != 0 {
-                return cached
-            }
+        if let cached = cachedCalendarSelectionFastPath(for: key, url: url) {
+            return cached
         }
         return ioQueue.sync {
-            if let cached = lock.withLock({ calendarSelectionCache[key] }),
-               cached != .unrestricted || Darwin.access(url.path, F_OK) != 0 {
+            if let cached = cachedCalendarSelectionFastPath(for: key, url: url) {
                 return cached
             }
+            let writeRev = lock.withLock { calendarSelectionWriteRevision[key] }
             let state: CalendarSelectionState
             if let ids = readUserData([String].self, from: url, recover: { _ in nil }) {
+                needsBackup.remove(url)
                 state = .restricted(Set(ids))
             } else {
                 state = needsBackup.contains(url) ? .unavailable : .unrestricted
             }
-            lock.withLock { calendarSelectionCache[key] = state }
-            return state
+            return lock.withLock {
+                if calendarSelectionWriteRevision[key] == writeRev {
+                    calendarSelectionCache[key] = state
+                    return state
+                }
+                return calendarSelectionCache[key] ?? state
+            }
         }
     }
 

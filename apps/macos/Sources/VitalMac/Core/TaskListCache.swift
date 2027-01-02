@@ -31,7 +31,7 @@ struct TodayTaskBuckets: Equatable {
 
     var openCount: Int { overdue.count + regular.count }
 
-    /// Returns the earliest open timed-task `dueAt` strictly after `now` for boundary-driven UI refreshes.
+    /// Returns the earliest open timed-task `dueAt` at or after `now` for boundary-driven UI refreshes.
     static func earliestOverdueBoundary(
         in tasks: [VitalTask],
         now: Date = Date(),
@@ -40,7 +40,7 @@ struct TodayTaskBuckets: Equatable {
         _ = timeZone
         var earliest: Date?
         for task in tasks where (task.status == .todo || task.status == .doing) && task.deletedAt == nil && !task.isAllDay {
-            guard let dueDate = VitalDate.parseISO(task.dueAt), dueDate > now else { continue }
+            guard let dueDate = VitalDate.parseISO(task.dueAt), dueDate >= now else { continue }
             if let existing = earliest {
                 if dueDate < existing { earliest = dueDate }
             } else {

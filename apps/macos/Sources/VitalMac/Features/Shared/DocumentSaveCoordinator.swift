@@ -122,9 +122,11 @@ final class DocumentSaveCoordinator {
         showErrorToast: Bool? = nil
     ) {
         if pendingSaveAfterInFlight {
+            let existingWantsErrorToast = (pendingSaveShowErrorToast == true) || (pendingSaveShowErrorToast == nil && !pendingSaveSilent)
+            let incomingWantsErrorToast = (showErrorToast == true) || (showErrorToast == nil && !silent)
             pendingSaveEnforceVersion = pendingSaveEnforceVersion && enforceVersion
             pendingSaveSilent = pendingSaveSilent && silent
-            if showErrorToast == true {
+            if existingWantsErrorToast || incomingWantsErrorToast {
                 pendingSaveShowErrorToast = true
             } else if pendingSaveShowErrorToast == nil {
                 pendingSaveShowErrorToast = showErrorToast

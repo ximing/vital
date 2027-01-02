@@ -71,6 +71,7 @@ final class SessionContext {
     var wsState: SyncSocketState = .disconnected
     var currentDayKey: String = VitalDate.ymd()
     var overdueBoundaryTick: Int = 0
+    var sessionGeneration: Int = 0
 
     var isAuthenticated: Bool { session != nil }
     var hasActiveWebAuthSession: Bool { oidcAuthenticator.hasActiveWebAuthSession }
@@ -80,7 +81,6 @@ final class SessionContext {
 
     @ObservationIgnored let transport: URLSession
     @ObservationIgnored var api: VitalAPI?
-    @ObservationIgnored var sessionGeneration: Int = 0
     @ObservationIgnored var sessionPersistedToKeychain: Bool = false
     @ObservationIgnored var windowVisible: Bool = false
     @ObservationIgnored var asleep: Bool = false

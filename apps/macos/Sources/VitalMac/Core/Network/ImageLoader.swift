@@ -9,7 +9,7 @@ import ImageIO
 /// - maximum 5 HTTP redirect hops,
 /// - SSRF / private-network blocking (loopback, link-local, RFC1918, IPv6 ULA, `.local`) for external images,
 /// - hard 16 MB byte limit in both `didReceive response:` and chunked `didReceive data:`,
-/// - decompression-bomb protection (`<= 8192` px per side and `<= 33_554_432` total pixels before any full-image decode fallback),
+/// - decompression-bomb protection (`<= 32_768` px per side and `<= 67_108_864` total pixels for downsampled thumbnail decode; `<= 8192` px per side and `<= 33_554_432` total pixels before any full-image decode fallback),
 /// - immediate cancellation on Swift `Task` cancellation.
 final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let shared = BoundedImageDownloader()
@@ -17,6 +17,8 @@ final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked
     static let maxRedirects = 5
     static let maxDecodedDimension = 8192
     static let maxDecodedPixels = 33_554_432
+    static let maxThumbnailDimension = 32_768
+    static let maxThumbnailPixels = 67_108_864
 
     private final class ActiveDownload {
         let maxBytes: Int
@@ -299,23 +301,32 @@ final class BoundedImageDownloader: NSObject, URLSessionDataDelegate, @unchecked
             return nil
         }
         // Inspect header pixel dimensions before decoding to defend against decompression bombs.
+        // Allow higher source bounds (e.g. 48MP photos 8064x6048, tall scrolling screenshots 1170x10000)
+        // for downsampled thumbnail decode while keeping stricter bounds on the full-image fallback.
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let width = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue
         let height = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
         let dimensionsWithinBounds: Bool
         if let w = width, let h = height {
             guard w > 0, h > 0,
-                  w <= maxDecodedDimension,
-                  h <= maxDecodedDimension,
-                  Int64(w) * Int64(h) <= Int64(maxDecodedPixels) else {
+                  w <= maxThumbnailDimension,
+                  h <= maxThumbnailDimension else {
                 return nil
             }
-            dimensionsWithinBounds = true
+            let totalPixels = Int64(w) * Int64(h)
+            guard totalPixels <= Int64(maxThumbnailPixels) else {
+                return nil
+            }
+            dimensionsWithinBounds = (
+                w <= maxDecodedDimension
+                    && h <= maxDecodedDimension
+                    && totalPixels <= Int64(maxDecodedPixels)
+            )
         } else {
             dimensionsWithinBounds = false
         }
 
-        let clampedMaxPixel = max(64, Int(maxPixelSize.rounded()))
+        let clampedMaxPixel = min(maxDecodedDimension, max(64, Int(maxPixelSize.rounded())))
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

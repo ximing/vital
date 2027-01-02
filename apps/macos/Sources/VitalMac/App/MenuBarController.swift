@@ -1,5 +1,12 @@
 import AppKit
 
+struct ServiceCapturePayload: Equatable, Sendable {
+    let text: String?
+    let fileURLs: [URL]
+    let pngData: Data?
+    let tiffData: Data?
+}
+
 /// Owns the macOS status bar item, dynamic menu construction, Dock/StatusBar badge deduplication,
 /// and the macOS System Services right-click capture provider (`NSServices`).
 @MainActor
@@ -9,6 +16,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onOpenSettings: @MainActor () -> Void
     private let onNewTask: @MainActor () -> Void
     private let onNewInbox: @MainActor () -> Void
+
+    var isLaunchFinished: () -> Bool = { true }
+    var onColdLaunchServiceCapture: ((ServiceCapturePayload) -> Void)?
 
     private var statusItem: NSStatusItem?
     private(set) var lastBadgeCount: Int?
@@ -238,22 +248,47 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let webURLString = allURLs.first(where: { !$0.isFileURL && ($0.scheme == "http" || $0.scheme == "https") })?.absoluteString
         let text = pboard.string(forType: .string) ?? webURLString
 
+        var pngData: Data? = nil
+        var tiffData: Data? = nil
         if fileURLs.isEmpty {
             if let png = pboard.data(forType: .png), png.count <= 25 * 1024 * 1024 {
+                pngData = png
+            } else if let tiff = pboard.data(forType: .tiff), tiff.count <= 40 * 1024 * 1024 {
+                tiffData = tiff
+            }
+        }
+
+        let payload = ServiceCapturePayload(
+            text: text,
+            fileURLs: fileURLs,
+            pngData: pngData,
+            tiffData: tiffData
+        )
+        if !isLaunchFinished() {
+            onColdLaunchServiceCapture?(payload)
+            return
+        }
+        executeServiceCapture(payload)
+    }
+
+    func executeServiceCapture(_ payload: ServiceCapturePayload) {
+        if payload.fileURLs.isEmpty {
+            if let png = payload.pngData, png.count <= 25 * 1024 * 1024 {
                 onOpenMainWindow(.inbox)
                 if store.isAuthenticated {
                     store.handleSystemServiceCapture(
-                        text: text,
+                        text: payload.text,
                         fileURLs: [],
                         imageData: (png, "image/png", "service-\(Int(Date().timeIntervalSince1970)).png")
                     )
                 }
                 return
-            } else if let tiff = pboard.data(forType: .tiff), tiff.count <= 40 * 1024 * 1024 {
+            } else if let tiff = payload.tiffData, tiff.count <= 40 * 1024 * 1024 {
                 onOpenMainWindow(.inbox)
                 if store.isAuthenticated {
                     let store = self.store
                     let gen = store.sessionGeneration
+                    let text = payload.text
                     Task.detached(priority: .userInitiated) {
                         guard let rep = NSBitmapImageRep(data: tiff),
                               let png = rep.representation(using: .png, properties: [:]),
@@ -280,7 +315,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         onOpenMainWindow(.inbox)
         if store.isAuthenticated {
-            store.handleSystemServiceCapture(text: text, fileURLs: fileURLs, imageData: nil)
+            store.handleSystemServiceCapture(text: payload.text, fileURLs: payload.fileURLs, imageData: nil)
         }
     }
 }

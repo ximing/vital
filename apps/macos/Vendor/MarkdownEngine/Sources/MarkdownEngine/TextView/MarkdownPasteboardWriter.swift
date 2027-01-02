@@ -182,6 +182,8 @@ enum MarkdownPasteboardWriter {
             let para = makeParagraphStyle(spacingAfter: 8)
             let out = NSMutableAttributedString()
             appendRTFInlines(inlines, ns: ns, env: env, font: env.bodyFont, linkable: true, into: out)
+            trimTrailingNewlines(out)
+            guard out.length > 0 else { return nil }
             applyParagraphStyle(para, to: out)
             return out
 

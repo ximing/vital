@@ -41,9 +41,9 @@ struct CommandPaletteView: View {
         let fullSearchHits: [SearchHit]
         let tasksRevision: Int
         let todayTasksRevision: Int
-        let inboxCount: Int
-        let reportCount: Int
-        let outcomeCount: Int
+        let inboxItemsRevision: Int
+        let reportListRevision: Int
+        let outcomesRevision: Int
     }
 
     private static func staticCommands() -> [Row] {
@@ -167,7 +167,7 @@ struct CommandPaletteView: View {
         let seenReportIds = Set(store.fullSearchHits.compactMap(\.report?.id))
         var localTasks: [VitalTask] = []
         localTasks.reserveCapacity(8)
-        for t in (store.todayDashboard?.tasks ?? []) + store.tasks {
+        for t in store.todayStore.todayTasks + store.tasks {
             guard !seenTaskIds.contains(t.id) else { continue }
             guard t.title.localizedCaseInsensitiveContains(trimmed) || t.notes.localizedCaseInsensitiveContains(trimmed) else { continue }
             seenTaskIds.insert(t.id)
@@ -224,9 +224,12 @@ struct CommandPaletteView: View {
     }
 
     var body: some View {
-        // Subscribe to observed task arrays so `@ObservationIgnored` revision counters always refresh `rowsCacheKey`.
+        // Subscribe to observed arrays so `@ObservationIgnored` revision counters always refresh `rowsCacheKey`.
         let _ = store.tasks
-        let _ = store.todayDashboard
+        let _ = store.todayStore.todayTasks
+        let _ = store.inboxItems
+        let _ = store.reportList
+        let _ = store.outcomes
         let rowsCacheKey = RowsCacheKey(
             query: query,
             online: store.online,
@@ -234,9 +237,9 @@ struct CommandPaletteView: View {
             fullSearchHits: store.fullSearchHits,
             tasksRevision: store.tasksRevision,
             todayTasksRevision: store.todayTasksRevision,
-            inboxCount: store.inboxItems.count,
-            reportCount: store.reportList.count,
-            outcomeCount: store.outcomes.count
+            inboxItemsRevision: store.inboxStore.inboxItemsRevision,
+            reportListRevision: store.reportsStore.reportListRevision,
+            outcomesRevision: store.taskStore.outcomesRevision
         )
         let rows = cachedRows
         let clampedIndex = rows.isEmpty ? 0 : max(0, min(selectedIndex, rows.count - 1))

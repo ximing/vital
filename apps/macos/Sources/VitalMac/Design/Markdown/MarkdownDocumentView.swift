@@ -17,7 +17,7 @@ struct MarkdownDocumentView: View {
 
     @State private var blockMemo = BlockMemo()
 
-    private struct Block: Identifiable {
+    struct Block: Identifiable {
         enum Kind {
             case heading(Int, AttributedString)
             case quote(AttributedString)
@@ -26,7 +26,7 @@ struct MarkdownDocumentView: View {
             case checklist(Bool, AttributedString)
             case table(headers: [AttributedString], rows: [[AttributedString]])
             case code(String)
-            case image(alt: String, url: String?, attachmentId: String?)
+            case image(alt: String, url: String?, attachmentId: String?, linkURL: String? = nil)
             case entity(kind: String, id: String)
             case paragraph(AttributedString)
             case divider
@@ -35,13 +35,20 @@ struct MarkdownDocumentView: View {
         let kind: Kind
     }
 
+    private static let linkedImageLineRegex = try? NSRegularExpression(
+        pattern: #"^\[!\[([^\]]*)\]\(((?:https?://|/api/v1/uploads/)[^)\s]+)(?:\s+"[^"]*")?\)\]\(((?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)$"#,
+        options: []
+    )
+
     private static let imageLineRegex = try? NSRegularExpression(
         pattern: #"^!\[([^\]]*)\]\(((?:https?://|/api/v1/uploads/)[^)\s]+)(?:\s+"[^"]*")?\)$"#,
         options: []
     )
 
+    /// Matches linked images `[![alt](imgURL)](linkURL)` BEFORE bare inline images `![alt](imgURL)`
+    /// so linked badges/screenshots become clickable image blocks instead of broken `[` + image + `](...)`.
     private static let inlineImageRegex = try? NSRegularExpression(
-        pattern: #"!\[([^\]]*)\]\(((?:https?://|/api/v1/uploads/)[^)\s]+)(?:\s+"[^"]*")?\)"#,
+        pattern: #"\[!\[([^\]]*)\]\(((?:https?://|/api/v1/uploads/)[^)\s]+)(?:\s+"[^"]*")?\)\]\(((?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)|!\[([^\]]*)\]\(((?:https?://|/api/v1/uploads/)[^)\s]+)(?:\s+"[^"]*")?\)"#,
         options: []
     )
 
@@ -175,6 +182,115 @@ struct MarkdownDocumentView: View {
         cachedBlocks(for: markdown).count
     }
 
+    static func parseBlocksForTesting(from markdown: String) -> [Block] {
+        parseBlocks(from: markdown)
+    }
+
+    private static func sanitizedImageLinkURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              isAllowedMarkdownLink(url) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Lightweight CommonMark-aware tracker for unclosed inline emphasis spans (`**`, `*`, `__`, `_`, `~~`)
+    /// so inline images inside an open emphasis span never split delimiters across separate `Text` blocks.
+    private struct EmphasisDelimiterTracker {
+        private var boldStar = false
+        private var italicStar = false
+        private var boldUnderscore = false
+        private var italicUnderscore = false
+        private var strikethrough = false
+        private var lastChar: Character? = nil
+
+        var hasOpenEmphasis: Bool {
+            boldStar || italicStar || boldUnderscore || italicUnderscore || strikethrough
+        }
+
+        mutating func reset() {
+            boldStar = false
+            italicStar = false
+            boldUnderscore = false
+            italicUnderscore = false
+            strikethrough = false
+            lastChar = nil
+        }
+
+        mutating func recordOpaqueToken(endingWith char: Character = ")") {
+            lastChar = char
+        }
+
+        mutating func consume(_ text: String, followedBy nextTokenFirstChar: Character? = nil) {
+            let chars = Array(text)
+            let count = chars.count
+            guard count > 0 else { return }
+            var i = 0
+            while i < count {
+                let ch = chars[i]
+                if ch == "\\" {
+                    i += 2
+                    continue
+                }
+                if ch == "*" || ch == "_" || ch == "~" {
+                    var end = i
+                    while end < count && chars[end] == ch { end += 1 }
+                    let runLen = end - i
+                    let prev: Character? = i > 0 ? chars[i - 1] : lastChar
+                    let next: Character? = end < count ? chars[end] : nextTokenFirstChar
+                    let prevIsSpace = prev == nil || prev!.isWhitespace || prev!.isNewline
+                    let nextIsSpace = next == nil || next!.isWhitespace || next!.isNewline
+
+                    if ch == "*" {
+                        let canOpen = !nextIsSpace
+                        let canClose = !prevIsSpace
+                        if canOpen || canClose {
+                            if (runLen / 2) % 2 == 1 {
+                                Self.toggle(&boldStar, canOpen: canOpen, canClose: canClose)
+                            }
+                            if runLen % 2 == 1 {
+                                Self.toggle(&italicStar, canOpen: canOpen, canClose: canClose)
+                            }
+                        }
+                    } else if ch == "_" {
+                        let prevAlnum = prev.map { $0.isLetter || $0.isNumber } ?? false
+                        let nextAlnum = next.map { $0.isLetter || $0.isNumber } ?? false
+                        let canOpen = !nextIsSpace && !prevAlnum
+                        let canClose = !prevIsSpace && !nextAlnum
+                        if canOpen || canClose {
+                            if (runLen / 2) % 2 == 1 {
+                                Self.toggle(&boldUnderscore, canOpen: canOpen, canClose: canClose)
+                            }
+                            if runLen % 2 == 1 {
+                                Self.toggle(&italicUnderscore, canOpen: canOpen, canClose: canClose)
+                            }
+                        }
+                    } else if ch == "~", runLen == 2 {
+                        let canOpen = !nextIsSpace
+                        let canClose = !prevIsSpace
+                        if canOpen || canClose {
+                            Self.toggle(&strikethrough, canOpen: canOpen, canClose: canClose)
+                        }
+                    }
+                    i = end
+                    continue
+                }
+                i += 1
+            }
+            lastChar = chars.last
+        }
+
+        private static func toggle(_ flag: inout Bool, canOpen: Bool, canClose: Bool) {
+            if flag {
+                if canClose { flag = false }
+            } else {
+                if canOpen { flag = true }
+            }
+        }
+    }
+
     /// Whitelists safe URL targets for rendered Markdown links: `http://`, `https://`, `mailto:`,
     /// `vital://`, and relative `/api/v1/uploads/<uuid>`. Strips all other schemes (`file://`,
     /// `smb://`, `javascript:`, `shortcuts://`, `ssh://`, etc.).
@@ -299,6 +415,7 @@ struct MarkdownDocumentView: View {
             }
 
             var pendingText = ""
+            var emphasis = EmphasisDelimiterTracker()
             func flushPendingText() {
                 let trimmedText = pendingText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedText.isEmpty {
@@ -306,39 +423,70 @@ struct MarkdownDocumentView: View {
                     blockId += 1
                 }
                 pendingText = ""
+                emphasis.reset()
             }
 
             for seg in VitalEntitySyntax.splitCodeAndText(in: cleaned) {
                 switch seg {
                 case .code(let codeStr):
                     pendingText.append(codeStr)
+                    emphasis.recordOpaqueToken(endingWith: "`")
                 case .text(let plain):
                     guard plain.contains("![") else {
                         pendingText.append(plain)
+                        emphasis.consume(plain)
                         continue
                     }
                     let ns = plain as NSString
                     let matches = re.matches(in: plain, range: NSRange(location: 0, length: ns.length))
                     guard !matches.isEmpty else {
                         pendingText.append(plain)
+                        emphasis.consume(plain)
                         continue
                     }
                     var cursor = 0
-                    for match in matches where match.numberOfRanges == 3 {
+                    for match in matches where match.numberOfRanges == 6 {
                         let matchRange = match.range
+                        let matchStartChar: Character = (match.range(at: 2).location != NSNotFound) ? "[" : "!"
                         if matchRange.location > cursor {
-                            pendingText.append(ns.substring(with: NSRange(location: cursor, length: matchRange.location - cursor)))
+                            let prefixChunk = ns.substring(with: NSRange(location: cursor, length: matchRange.location - cursor))
+                            pendingText.append(prefixChunk)
+                            emphasis.consume(prefixChunk, followedBy: matchStartChar)
+                        }
+                        if emphasis.hasOpenEmphasis {
+                            // Keep images nested inside an open emphasis span in the same Text block
+                            // so closing delimiters (`**`, `*`, `_`, `~~`) are never orphaned as literal text.
+                            pendingText.append(ns.substring(with: matchRange))
+                            emphasis.recordOpaqueToken(endingWith: ")")
+                            cursor = matchRange.location + matchRange.length
+                            continue
                         }
                         flushPendingText()
-                        let alt = ns.substring(with: match.range(at: 1))
-                        let rawURL = ns.substring(with: match.range(at: 2))
+                        let alt: String
+                        let rawURL: String
+                        let safeLinkURL: String?
+                        if match.range(at: 2).location != NSNotFound && match.range(at: 3).location != NSNotFound {
+                            alt = ns.substring(with: match.range(at: 1))
+                            rawURL = ns.substring(with: match.range(at: 2))
+                            safeLinkURL = sanitizedImageLinkURL(ns.substring(with: match.range(at: 3)))
+                        } else if match.range(at: 5).location != NSNotFound {
+                            alt = ns.substring(with: match.range(at: 4))
+                            rawURL = ns.substring(with: match.range(at: 5))
+                            safeLinkURL = nil
+                        } else {
+                            pendingText.append(ns.substring(with: matchRange))
+                            cursor = matchRange.location + matchRange.length
+                            continue
+                        }
                         let attId = VitalEntitySyntax.uploadId(from: rawURL)
-                        result.append(Block(id: blockId, kind: .image(alt: alt, url: attId == nil ? rawURL : nil, attachmentId: attId)))
+                        result.append(Block(id: blockId, kind: .image(alt: alt, url: attId == nil ? rawURL : nil, attachmentId: attId, linkURL: safeLinkURL)))
                         blockId += 1
                         cursor = matchRange.location + matchRange.length
                     }
                     if cursor < ns.length {
-                        pendingText.append(ns.substring(from: cursor))
+                        let tailChunk = ns.substring(from: cursor)
+                        pendingText.append(tailChunk)
+                        emphasis.consume(tailChunk)
                     }
                 }
             }
@@ -392,8 +540,16 @@ struct MarkdownDocumentView: View {
                 continue
             }
             if let imgMatch = matchImageLine(trimmed) {
-                let attId = VitalEntitySyntax.uploadId(from: imgMatch.1)
-                result.append(Block(id: blockId, kind: .image(alt: imgMatch.0, url: attId == nil ? imgMatch.1 : nil, attachmentId: attId)))
+                let attId = VitalEntitySyntax.uploadId(from: imgMatch.imageURL)
+                result.append(Block(
+                    id: blockId,
+                    kind: .image(
+                        alt: imgMatch.alt,
+                        url: attId == nil ? imgMatch.imageURL : nil,
+                        attachmentId: attId,
+                        linkURL: imgMatch.linkURL
+                    )
+                ))
                 blockId += 1
                 idx += 1
                 continue
@@ -471,12 +627,21 @@ struct MarkdownDocumentView: View {
         return result
     }
 
-    private static func matchImageLine(_ line: String) -> (String, String)? {
-        guard let re = imageLineRegex else { return nil }
+    private static func matchImageLine(_ line: String) -> (alt: String, imageURL: String, linkURL: String?)? {
         let ns = line as NSString
-        guard let match = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+        let fullRange = NSRange(location: 0, length: ns.length)
+        if let linkedRe = linkedImageLineRegex,
+           let match = linkedRe.firstMatch(in: line, range: fullRange),
+           match.numberOfRanges == 4 {
+            let alt = ns.substring(with: match.range(at: 1))
+            let imgURL = ns.substring(with: match.range(at: 2))
+            let safeLinkURL = sanitizedImageLinkURL(ns.substring(with: match.range(at: 3)))
+            return (alt, imgURL, safeLinkURL)
+        }
+        guard let re = imageLineRegex,
+              let match = re.firstMatch(in: line, range: fullRange),
               match.numberOfRanges == 3 else { return nil }
-        return (ns.substring(with: match.range(at: 1)), ns.substring(with: match.range(at: 2)))
+        return (ns.substring(with: match.range(at: 1)), ns.substring(with: match.range(at: 2)), nil)
     }
 
     private func resolvedAssetURLString(attachmentId: String?) -> String? {
@@ -608,21 +773,15 @@ struct MarkdownDocumentView: View {
                     }
                 case .entity(let kind, let id):
                     entityChip(kind: kind, id: id)
-                case .image(let alt, let directURL, let attId):
+                case .image(let alt, let directURL, let attId, let linkURL):
                     let urlStr = directURL ?? resolvedAssetURLString(attachmentId: attId)
-                    VStack(alignment: .leading, spacing: 4) {
-                        CachedRemoteImageView(
-                            urlString: urlStr,
-                            attachmentId: attId,
-                            altText: alt,
-                            resolveRefreshURL: resolveUploadURL
-                        )
-                        if !alt.isEmpty {
-                            Text(alt)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Theme.tertiary)
-                        }
-                    }
+                    MarkdownImageBlockView(
+                        urlString: urlStr,
+                        attachmentId: attId,
+                        altText: alt,
+                        linkURL: linkURL,
+                        resolveUploadURL: resolveUploadURL
+                    )
                 case .code(let code):
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(code)
@@ -694,5 +853,45 @@ struct MarkdownDocumentView: View {
             .background(Theme.selected, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct MarkdownImageBlockView: View {
+    let urlString: String?
+    let attachmentId: String?
+    let altText: String
+    let linkURL: String?
+    var resolveUploadURL: ((String) async -> URL?)? = nil
+
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let content = VStack(alignment: .leading, spacing: 4) {
+            CachedRemoteImageView(
+                urlString: urlString,
+                attachmentId: attachmentId,
+                altText: altText,
+                resolveRefreshURL: resolveUploadURL
+            )
+            if !altText.isEmpty {
+                Text(altText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.tertiary)
+            }
+        }
+
+        if let linkURL,
+           let destination = URL(string: linkURL),
+           MarkdownDocumentView.isAllowedMarkdownLink(destination) {
+            Button {
+                openURL(destination)
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .help(linkURL)
+        } else {
+            content
+        }
     }
 }

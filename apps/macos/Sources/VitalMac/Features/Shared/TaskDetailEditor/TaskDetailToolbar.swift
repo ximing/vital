@@ -179,6 +179,7 @@ struct TaskDetailToolbar: View {
                     Spacer()
                     Button("拉取最新", action: onReloadLatest)
                         .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                        .disabled(saveCoordinator.saving)
                     Button("覆盖保存", action: onForceOverrideSave)
                         .buttonStyle(VitalDangerButtonStyle(compact: true))
                 }

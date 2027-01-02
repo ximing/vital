@@ -9,7 +9,14 @@ final class ReportsStore {
 
     var reportPeriodType: ReportPeriodType = .daily
     var reportAnchorDate: Date = Date()
-    var reportList: [ReportListItem] = []
+    var reportList: [ReportListItem] = [] {
+        didSet {
+            if oldValue != reportList {
+                reportListRevision &+= 1
+            }
+        }
+    }
+    @ObservationIgnored private(set) var reportListRevision: Int = 0
     var reportsNextCursor: String? = nil
     var loadingMoreReports: Bool = false
     var selectedReport: VitalReport? = nil

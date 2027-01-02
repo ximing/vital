@@ -191,22 +191,24 @@ struct ReportEditorPane<ReviewContent: View>: View {
                     }
                     .buttonStyle(VitalSecondaryButtonStyle(compact: true))
                     Button("加载服务端版") {
+                        guard !saveCoordinator.saving, !saveCoordinator.isDisappeared else { return }
                         saveCoordinator.commitActiveIME(resignFirstResponder: true)
+                        saveCoordinator.cancelAutoSave()
+                        saveCoordinator.saving = true
                         Task {
-                            saveCoordinator.cancelAutoSave()
-                            saveCoordinator.saving = true
                             defer { if !saveCoordinator.isDisappeared { saveCoordinator.saving = false } }
                             if let fresh = await store.openReport(id: report.id) {
-                                guard saveCoordinator.isSessionValid(store.sessionGeneration), fresh.id == report.id else { return }
+                                guard !saveCoordinator.isDisappeared,
+                                      saveCoordinator.isSessionValid(store.sessionGeneration),
+                                      fresh.id == report.id else { return }
                                 store.clearReportDraft(reportId: fresh.id)
                                 store.setReportConflict(nil, for: fresh.id)
-                                if !saveCoordinator.isDisappeared {
-                                    loadReport(fresh)
-                                }
+                                loadReport(fresh)
                             }
                         }
                     }
                     .buttonStyle(VitalDangerButtonStyle(compact: true))
+                    .disabled(saveCoordinator.saving)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -433,6 +435,7 @@ struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func loadReport(_ src: VitalReport) {
+        saveCoordinator.resetPendingSave()
         saveCoordinator.performHydration {
             if let draft = store.latestReportDraft(reportId: src.id) {
                 baseRevision = draft.baseRevision

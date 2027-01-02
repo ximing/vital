@@ -8,9 +8,11 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
     static let reminderCategoryId = "vital.reminder"
 
     var activeAccountScope: String?
+    var launchRestorePending: Bool = false
     var onOpenURL: ((String) -> Void)?
     var onTriggerStickyAlert: ((StickyAlertItem) -> Void)?
 
+    private var pendingLaunchTap: (url: String, scope: String?)? = nil
     private var shownOrder: [String] = []
     private var shownSet = Set<String>()
     private var recentTaskAlertAt: [String: Date] = [:]
@@ -40,6 +42,8 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
 
     func reset() {
         activeAccountScope = nil
+        launchRestorePending = false
+        pendingLaunchTap = nil
         shownOrder.removeAll()
         shownSet.removeAll()
         recentTaskAlertAt.removeAll()
@@ -276,6 +280,27 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    func handleReceivedNotificationTap(url: String, scope: String?) {
+        if launchRestorePending && activeAccountScope == nil {
+            pendingLaunchTap = (url: url, scope: scope)
+            return
+        }
+        if let scope, scope != activeAccountScope {
+            return
+        }
+        onOpenURL?(url)
+    }
+
+    func flushPendingNotificationTap() -> String? {
+        launchRestorePending = false
+        guard let pending = pendingLaunchTap else { return nil }
+        pendingLaunchTap = nil
+        if let scope = pending.scope, scope != activeAccountScope {
+            return nil
+        }
+        return pending.url
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
@@ -284,10 +309,7 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         let url = (userInfo["url"] as? String) ?? "/today"
         let notifScope = userInfo["accountScope"] as? String
         await MainActor.run {
-            if let notifScope, notifScope != self.activeAccountScope {
-                return
-            }
-            self.onOpenURL?(url)
+            self.handleReceivedNotificationTap(url: url, scope: notifScope)
         }
     }
 

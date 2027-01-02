@@ -7,6 +7,11 @@ struct TaskLinkedEntitiesChipsView: View {
     let store: VitalStore
     let onOpenEntity: (String, String) -> Void
 
+    private struct HydrationKey: Equatable {
+        let online: Bool
+        let notes: String
+    }
+
     @State private var linkedEntities: [VitalWikiLinkResolver.EntityReference] = []
 
     var body: some View {
@@ -54,7 +59,7 @@ struct TaskLinkedEntitiesChipsView: View {
                 .padding(.top, 2)
             }
         }
-        .task(id: notes) {
+        .task(id: HydrationKey(online: store.online, notes: notes)) {
             if !notes.contains("[[") {
                 if !linkedEntities.isEmpty {
                     linkedEntities = []
@@ -66,9 +71,9 @@ struct TaskLinkedEntitiesChipsView: View {
             let extracted = VitalWikiLinkResolver.extractEntities(from: notes)
             if extracted != linkedEntities {
                 linkedEntities = extracted
-                if !extracted.isEmpty {
-                    store.hydrateEntityTitles(for: extracted.map { (kind: $0.kind, id: $0.id) })
-                }
+            }
+            if store.online && !extracted.isEmpty {
+                store.hydrateEntityTitles(for: extracted.map { (kind: $0.kind, id: $0.id) })
             }
         }
     }

@@ -10,6 +10,7 @@ struct TaskDetailEditor: View {
     var onClose: (() -> Void)? = nil
 
     @State private var form = TaskDetailFormState()
+    @State private var syncedForm = TaskDetailFormState()
     @State private var baseUpdatedAt: String = ""
     @State private var saveCoordinator = DocumentSaveCoordinator()
     @State private var proposalsController = TaskAgentProposalsController()
@@ -331,6 +332,7 @@ struct TaskDetailEditor: View {
             return
         }
         saveCoordinator.performHydration({
+            var clearedDirty = false
             if contiguous {
                 baseUpdatedAt = notice.updatedAt
                 if let clearedAt = notice.clearsDirtyIfMatchesSavedAt,
@@ -340,11 +342,17 @@ struct TaskDetailEditor: View {
                     if saveCoordinator.lastDraftSavedAt == clearedAt {
                         saveCoordinator.lastDraftSavedAt = nil
                     }
+                    clearedDirty = true
                 }
             } else if saveCoordinator.dirty && store.taskConflict(for: task.id) == nil {
                 store.setTaskConflict("任务已在其他设备更新，可拉取最新或覆盖保存", for: task.id)
             }
             form.applyExternalPatch(from: latest, changedFields: notice.changedFields)
+            if clearedDirty || !saveCoordinator.dirty {
+                syncedForm = form
+            } else {
+                syncedForm.applyExternalPatch(from: latest, changedFields: notice.changedFields)
+            }
         }, onAlwaysFinish: { [store, taskId = task.id, noticeNonce] in
             store.consumeExternalTaskPatch(taskId: taskId, nonce: noticeNonce)
         })
@@ -362,22 +370,33 @@ struct TaskDetailEditor: View {
 
         var rebasedExpectedAt: String? = nil
         var rebasedNotice: VitalStore.ExternalTaskPatchNotice? = nil
+        var effectiveForm = form
+        var fieldsToFlush = fields
         if let notice = store.externalTaskPatches[task.id],
            notice.updatedAt != baseUpdatedAt {
-            let normalizedExternal = Self.normalizedFieldGroups(notice.changedFields)
-            let normalizedLocal = Self.normalizedFieldGroups(Set(fields.keys))
-            if !baseUpdatedAt.isEmpty,
-               notice.previousUpdatedAt == baseUpdatedAt,
-               normalizedExternal.isDisjoint(with: normalizedLocal) {
+            if let rebased = Self.rebaseExternalPatch(
+                form: form,
+                syncedForm: syncedForm,
+                baseline: baseline,
+                baseUpdatedAt: baseUpdatedAt,
+                notice: notice,
+                timeZone: store.userTimeZone
+            ) {
                 rebasedExpectedAt = notice.updatedAt
                 rebasedNotice = notice
+                effectiveForm = rebased.rebasedForm
+                fieldsToFlush = rebased.fieldsToFlush
             } else {
                 return
             }
         }
         if !saveCoordinator.saving && store.taskConflict(for: task.id) == nil {
             let expectedAt = rebasedExpectedAt ?? (baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt)
-            var snapshot = currentDraftSnapshot(baseUpdatedAtOverride: expectedAt)
+            var snapshot = effectiveForm.draftSnapshot(
+                baseline: baseline,
+                baseUpdatedAt: expectedAt,
+                timeZone: store.userTimeZone
+            )
             if let notice = rebasedNotice,
                let existing = store.latestTaskDraft(taskId: task.id),
                existing.baseUpdatedAt == notice.updatedAt {
@@ -385,12 +404,12 @@ struct TaskDetailEditor: View {
             }
             saveCoordinator.lastDraftSavedAt = snapshot.savedAt
             store.saveTaskDraft(snapshot, immediate: true)
-            let cleanTitle = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanTitle.isEmpty && !fields.isEmpty {
+            let cleanTitle = effectiveForm.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTitle.isEmpty && !fieldsToFlush.isEmpty {
                 store.flushDetachedTaskEdit(
                     taskId: baseline.id,
                     baseline: baseline,
-                    fields: fields,
+                    fields: fieldsToFlush,
                     expectedUpdatedAt: expectedAt,
                     snapshotSavedAt: snapshot.savedAt
                 )
@@ -402,7 +421,11 @@ struct TaskDetailEditor: View {
             store.saveTaskDraft(existing, immediate: true)
         } else {
             let expectedAt = rebasedExpectedAt ?? (baseUpdatedAt.isEmpty ? baseline.updatedAt : baseUpdatedAt)
-            var snapshot = currentDraftSnapshot(baseUpdatedAtOverride: expectedAt)
+            var snapshot = effectiveForm.draftSnapshot(
+                baseline: baseline,
+                baseUpdatedAt: expectedAt,
+                timeZone: store.userTimeZone
+            )
             if let notice = rebasedNotice,
                let existing = store.latestTaskDraft(taskId: task.id),
                existing.baseUpdatedAt == notice.updatedAt {
@@ -457,16 +480,19 @@ struct TaskDetailEditor: View {
     }
 
     private func loadFrom(_ source: VitalTask) {
+        saveCoordinator.resetPendingSave()
         let existingPatchNonce = store.externalTaskPatches[source.id]?.nonce
         saveCoordinator.performHydration({
             let draft = store.latestTaskDraft(taskId: source.id)
             form.load(from: source, draft: draft, timeZone: store.userTimeZone)
             if let draft {
+                syncedForm.load(from: source, draft: nil, timeZone: store.userTimeZone)
                 baseUpdatedAt = draft.baseUpdatedAt
                 saveCoordinator.lastDraftSavedAt = draft.savedAt
                 saveCoordinator.recoveredDraft = true
                 saveCoordinator.dirty = true
             } else {
+                syncedForm = form
                 baseUpdatedAt = source.updatedAt
                 saveCoordinator.lastDraftSavedAt = nil
                 saveCoordinator.recoveredDraft = false
@@ -480,7 +506,9 @@ struct TaskDetailEditor: View {
     }
 
     private func onFieldEdited() {
-        guard !saveCoordinator.isHydrating, saveCoordinator.isSessionValid(store.sessionGeneration) else { return }
+        guard !saveCoordinator.isHydrating,
+              !saveCoordinator.isDisappeared,
+              saveCoordinator.isSessionValid(store.sessionGeneration) else { return }
         saveCoordinator.markEdited()
         saveCoordinator.dirty = true
         let snap = currentDraftSnapshot()
@@ -507,7 +535,113 @@ struct TaskDetailEditor: View {
         TaskDiffBuilder.diffFields(from: form.diffInput(), against: currentServerTask, timeZone: store.userTimeZone)
     }
 
-    private static func normalizedFieldGroups(_ keys: Set<String>) -> Set<String> {
+    /// Compares two `TaskDetailFormState` snapshots across every field tracked by `TaskDiffBuilder`.
+    static func changedFieldKeys(
+        from old: TaskDetailFormState,
+        to new: TaskDetailFormState,
+        timeZone: TimeZone = .current
+    ) -> Set<String> {
+        var changed = Set<String>()
+        if old.title != new.title { changed.insert("title") }
+        if old.notes != new.notes { changed.insert("notes") }
+        if old.status != new.status { changed.insert("status") }
+        if old.priority != new.priority { changed.insert("priority") }
+        if old.pinned != new.pinned { changed.insert("pinned") }
+        if old.delegable != new.delegable { changed.insert("delegable") }
+        let oldMilestone = old.outcomeId.isEmpty ? false : old.isMilestone
+        let newMilestone = new.outcomeId.isEmpty ? false : new.isMilestone
+        if old.isMilestone != new.isMilestone || oldMilestone != newMilestone {
+            changed.insert("isMilestone")
+        }
+        if old.estimateMinutes != new.estimateMinutes { changed.insert("estimateMinutes") }
+        if old.listId != new.listId { changed.insert("listId") }
+        if old.outcomeId != new.outcomeId { changed.insert("outcomeId") }
+        if old.selectedTagIds != new.selectedTagIds { changed.insert("tagIds") }
+
+        let oldHasDate = old.hasDueDate || old.hasStartDate
+        let newHasDate = new.hasDueDate || new.hasStartDate
+        let allDayChanged = (oldHasDate || newHasDate) && (old.isAllDay != new.isAllDay)
+        if allDayChanged {
+            changed.insert("isAllDay")
+        }
+
+        let dueChanged: Bool = {
+            if old.hasDueDate != new.hasDueDate { return true }
+            if !new.hasDueDate { return false }
+            if old.isAllDay != new.isAllDay { return true }
+            if new.isAllDay {
+                return VitalDate.ymd(old.dueDate, timeZone: timeZone) != VitalDate.ymd(new.dueDate, timeZone: timeZone)
+            }
+            return !VitalDate.sameMinute(old.dueDate, new.dueDate, timeZone: timeZone)
+        }()
+        if dueChanged {
+            changed.insert("dueAt")
+        }
+
+        let startChanged: Bool = {
+            if old.hasStartDate != new.hasStartDate { return true }
+            if !new.hasStartDate { return false }
+            if allDayChanged { return true }
+            if new.isAllDay {
+                return VitalDate.ymd(old.startDate, timeZone: timeZone) != VitalDate.ymd(new.startDate, timeZone: timeZone)
+            }
+            return !VitalDate.sameMinute(old.startDate, new.startDate, timeZone: timeZone)
+        }()
+        if startChanged {
+            changed.insert("startAt")
+        }
+
+        let oldReminder = old.hasDueDate ? old.reminderMode : "none"
+        let newReminder = new.hasDueDate ? new.reminderMode : "none"
+        if oldReminder != newReminder {
+            changed.insert("reminderMode")
+            if oldReminder == "offset" || newReminder == "offset" {
+                changed.insert("reminderOffsetMinutes")
+            }
+            if oldReminder == "custom" || newReminder == "custom" {
+                changed.insert("reminderAt")
+            }
+        } else if newReminder == "offset" && old.reminderOffsetMinutes != new.reminderOffsetMinutes {
+            changed.insert("reminderMode")
+            changed.insert("reminderOffsetMinutes")
+        } else if newReminder == "custom" && !VitalDate.sameMinute(old.customReminderDate, new.customReminderDate, timeZone: timeZone) {
+            changed.insert("reminderMode")
+            changed.insert("reminderAt")
+        }
+
+        let oldRecurrence = old.hasDueDate ? old.recurrenceKind : ""
+        let newRecurrence = new.hasDueDate ? new.recurrenceKind : ""
+        if oldRecurrence != newRecurrence {
+            changed.insert("recurrenceKind")
+        }
+
+        return changed
+    }
+
+    static func rebaseExternalPatch(
+        form: TaskDetailFormState,
+        syncedForm: TaskDetailFormState,
+        baseline: VitalTask,
+        baseUpdatedAt: String,
+        notice: VitalStore.ExternalTaskPatchNotice,
+        timeZone: TimeZone = .current
+    ) -> (rebasedForm: TaskDetailFormState, fieldsToFlush: [String: Any])? {
+        guard !baseUpdatedAt.isEmpty, notice.previousUpdatedAt == baseUpdatedAt else { return nil }
+        let normalizedExternal = normalizedFieldGroups(notice.changedFields)
+        let localEditedKeys = changedFieldKeys(from: syncedForm, to: form, timeZone: timeZone)
+        let normalizedLocal = normalizedFieldGroups(localEditedKeys)
+        guard normalizedExternal.isDisjoint(with: normalizedLocal) else { return nil }
+        var rebasedForm = form
+        rebasedForm.applyExternalPatch(from: baseline, changedFields: notice.changedFields)
+        let fieldsToFlush = TaskDiffBuilder.diffFields(
+            from: rebasedForm.diffInput(),
+            against: baseline,
+            timeZone: timeZone
+        )
+        return (rebasedForm, fieldsToFlush)
+    }
+
+    static func normalizedFieldGroups(_ keys: Set<String>) -> Set<String> {
         var result = Set<String>()
         result.reserveCapacity(keys.count)
         for key in keys {
@@ -538,9 +672,20 @@ struct TaskDetailEditor: View {
         }
     }
 
-    private func syncUnmodifiedFields(from updated: VitalTask, excluding sentKeys: Set<String>) {
+    private func syncUnmodifiedFields(
+        from updated: VitalTask,
+        excluding excludedKeys: Set<String>,
+        syncedBaseline: TaskDetailFormState? = nil,
+        sentKeys: Set<String>? = nil
+    ) {
         saveCoordinator.performHydration {
-            form.syncUnmodifiedFields(from: updated, excluding: sentKeys)
+            form.syncUnmodifiedFields(from: updated, excluding: excludedKeys)
+            if var nextSynced = syncedBaseline {
+                nextSynced.syncUnmodifiedFields(from: updated, excluding: sentKeys ?? excludedKeys)
+                syncedForm = nextSynced
+            } else {
+                syncedForm = form
+            }
         }
     }
 
@@ -557,12 +702,19 @@ struct TaskDetailEditor: View {
     }
 
     private func reloadLatestFromConflict() {
+        guard !saveCoordinator.saving, !saveCoordinator.isDisappeared else { return }
         saveCoordinator.commitActiveIME(resignFirstResponder: true)
+        saveCoordinator.cancelAutoSave()
+        saveCoordinator.saving = true
         Task {
-            saveCoordinator.cancelAutoSave()
-            saveCoordinator.saving = true
-            defer { saveCoordinator.saving = false }
+            defer {
+                if !saveCoordinator.isDisappeared {
+                    saveCoordinator.saving = false
+                }
+            }
             if let fresh = await store.reloadSingleTask(id: task.id) {
+                guard !saveCoordinator.isDisappeared,
+                      saveCoordinator.isSessionValid(store.sessionGeneration) else { return }
                 loadFrom(fresh)
             }
         }
@@ -611,6 +763,7 @@ struct TaskDetailEditor: View {
         guard !fields.isEmpty else {
             let wasDirty = saveCoordinator.dirty
             let savedAtBefore = saveCoordinator.lastDraftSavedAt
+            syncedForm = form
             saveCoordinator.markClean()
             if savedAtBefore == nil || store.latestTaskDraft(taskId: baseline.id)?.savedAt == savedAtBefore {
                 store.clearTaskDraft(taskId: baseline.id)
@@ -622,6 +775,7 @@ struct TaskDetailEditor: View {
         }
         let sentVersion = saveCoordinator.editVersion
         let savedAtBefore = saveCoordinator.lastDraftSavedAt
+        let formBeforeSave = form
         saveCoordinator.saving = true
         let updated = await store.updateTask(
             baseline,
@@ -643,9 +797,23 @@ struct TaskDetailEditor: View {
                     }
                 } else if store.latestTaskDraft(taskId: baseline.id)?.savedAt == saveCoordinator.lastDraftSavedAt,
                           store.taskConflict(for: baseline.id) == nil {
-                    let remainingFields = buildDiffFields()
-                    if !cleanTitle.isEmpty && !remainingFields.isEmpty {
-                        let rebasedSnap = currentDraftSnapshot(baseUpdatedAtOverride: updated.updatedAt)
+                    let latestTitle = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var effectiveForm = form
+                    if !enforceVersion {
+                        let inFlightEdited = Self.changedFieldKeys(from: formBeforeSave, to: form, timeZone: store.userTimeZone)
+                        effectiveForm.syncUnmodifiedFields(from: updated, excluding: Set(fields.keys).union(inFlightEdited))
+                    }
+                    let remainingFields = TaskDiffBuilder.diffFields(
+                        from: effectiveForm.diffInput(),
+                        against: updated,
+                        timeZone: store.userTimeZone
+                    )
+                    if !latestTitle.isEmpty && !remainingFields.isEmpty {
+                        let rebasedSnap = effectiveForm.draftSnapshot(
+                            baseline: updated,
+                            baseUpdatedAt: updated.updatedAt,
+                            timeZone: store.userTimeZone
+                        )
                         store.saveTaskDraft(rebasedSnap, immediate: true)
                         store.flushDetachedTaskEdit(
                             taskId: baseline.id,
@@ -673,9 +841,23 @@ struct TaskDetailEditor: View {
                 // On force-override save, pull back any remote fields we didn't overwrite so future edits won't clobber them.
                 if !enforceVersion {
                     syncUnmodifiedFields(from: updated, excluding: Set(fields.keys))
+                } else {
+                    syncedForm = form
                 }
             } else {
                 // Newer edits or an explicit follow-up save arrived while PATCH was in flight — preserve them & flush promptly!
+                if !enforceVersion {
+                    let sentKeys = Set(fields.keys)
+                    let inFlightEdited = Self.changedFieldKeys(from: formBeforeSave, to: form, timeZone: store.userTimeZone)
+                    syncUnmodifiedFields(
+                        from: updated,
+                        excluding: sentKeys.union(inFlightEdited),
+                        syncedBaseline: formBeforeSave,
+                        sentKeys: sentKeys
+                    )
+                } else {
+                    syncedForm = formBeforeSave
+                }
                 let pending = saveCoordinator.takePendingSave()
                 let snap = currentDraftSnapshot()
                 saveCoordinator.lastDraftSavedAt = snap.savedAt

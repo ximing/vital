@@ -43,13 +43,30 @@ final class TaskStore {
     typealias TaskPresence = VitalTaskPresence
     typealias UndoAction = VitalUndoAction
 
+    struct UndoEntry: Sendable {
+        let id: UUID
+        let action: UndoAction
+
+        init(id: UUID = UUID(), action: UndoAction) {
+            self.id = id
+            self.action = action
+        }
+    }
+
     @ObservationIgnored private let context: SessionContext
 
     // MARK: - Observed Domain State
 
     var lists: [VitalList] = []
     var tags: [VitalTag] = []
-    var outcomes: [VitalOutcome] = []
+    var outcomes: [VitalOutcome] = [] {
+        didSet {
+            if oldValue != outcomes {
+                outcomesRevision &+= 1
+            }
+        }
+    }
+    @ObservationIgnored private(set) var outcomesRevision: Int = 0
     var taskCounts: [String: Int] = [:]
     var selectedListId: String = SmartListId.today.rawValue
     var selectedTagId: String? = nil
@@ -83,13 +100,14 @@ final class TaskStore {
     @ObservationIgnored private var inFlightTaskIds = Set<String>()
     @ObservationIgnored private var inFlightScheduleShiftIds = Set<String>()
     @ObservationIgnored private var inFlightDetachedFlushes: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private(set) var undoStack: [UndoAction] = []
+    @ObservationIgnored private(set) var undoStack: [UndoEntry] = []
+    @ObservationIgnored private var isUndoing: Bool = false
 
-    private var lastUndo: UndoAction? {
-        get { undoStack.last }
+    var lastUndo: UndoAction? {
+        get { undoStack.last?.action }
         set {
             if let action = newValue {
-                undoStack.append(action)
+                undoStack.append(UndoEntry(action: action))
                 if undoStack.count > 20 {
                     undoStack.removeFirst(undoStack.count - 20)
                 }
@@ -900,9 +918,16 @@ final class TaskStore {
     }
 
     func undoLastAction() async -> Bool {
-        guard let api = context.api, let undo = undoStack.last else { return false }
+        guard !isUndoing else { return false }
+        guard let api = context.api, let entry = undoStack.last else { return false }
         let gen = context.sessionGeneration
-        switch undo {
+        isUndoing = true
+        defer {
+            if context.isCurrentSession(gen) {
+                isUndoing = false
+            }
+        }
+        switch entry.action {
         case .completeTask(let taskId, let completionId, let title, let completedUpdatedAt):
             let before = tasks.first(where: { $0.id == taskId })
                 ?? lookupTodayTask?(taskId)
@@ -910,7 +935,7 @@ final class TaskStore {
             do {
                 let restored = try await api.uncompleteTask(id: taskId, completionId: completionId)
                 guard context.isCurrentSession(gen) else { return false }
-                _ = undoStack.popLast()
+                undoStack.removeAll { $0.id == entry.id }
                 context.markLocalMutation()
                 syncDraftWithExternalMutation(
                     previousUpdatedAt: before?.updatedAt ?? completedUpdatedAt,
@@ -941,7 +966,10 @@ final class TaskStore {
             }
         case .deleteTask(let taskId, _):
             let ok = await restoreDeletedTask(id: taskId)
-            if ok { _ = undoStack.popLast() }
+            guard context.isCurrentSession(gen) else { return false }
+            if ok {
+                undoStack.removeAll { $0.id == entry.id }
+            }
             return ok
         }
     }
@@ -1807,6 +1835,7 @@ final class TaskStore {
         tasksGeneration += 1
         deepLinkGeneration += 1
         undoStack.removeAll()
+        isUndoing = false
         visibleOrderedTaskIds = []
         inFlightTaskIds.removeAll()
         inFlightScheduleShiftIds.removeAll()

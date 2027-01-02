@@ -291,7 +291,7 @@ struct TodosTaskListColumnView: View {
         .onChange(of: store.selectedTaskId) { _, _ in
             revealCompletedIfSelected(closed: groups.closed)
         }
-        .onChange(of: groups.closed.count) { _, _ in
+        .onChange(of: groups.closed.map(\.id)) { _, _ in
             revealCompletedIfSelected(closed: groups.closed)
         }
     }

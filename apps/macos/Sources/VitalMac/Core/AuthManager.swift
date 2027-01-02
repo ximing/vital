@@ -101,7 +101,8 @@ enum PKCEHelper {
 
 @MainActor
 final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private static let verifierTTL: TimeInterval = 95
+    // Matches server COOKIE_TTL_SECONDS (600s) + handoff grant (90s) + clock skew (5s).
+    static let verifierTTL: TimeInterval = 695
 
     private var activeSession: ASWebAuthenticationSession?
     private(set) var lastVerifier: String?
@@ -136,6 +137,12 @@ final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextP
         lastVerifier = nil
         lastOrigin = nil
         lastAttemptStartedAt = nil
+    }
+
+    func seedPendingAttemptForTesting(verifier: String, origin: String, startedAt: Date) {
+        lastVerifier = verifier
+        lastOrigin = origin
+        lastAttemptStartedAt = startedAt
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

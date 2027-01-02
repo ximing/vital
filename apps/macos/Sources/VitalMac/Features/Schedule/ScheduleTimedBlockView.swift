@@ -17,8 +17,19 @@ struct ScheduleTimedBlockView: View {
     @State private var isDragging: Bool = false
     @State private var localDragDeltaMinutes: Int = 0
 
-    var body: some View {
+    static func dragDeltaBounds(topMinutes: Double) -> (minDelta: Int, maxDelta: Int) {
+        let minDelta = -Int(floor(topMinutes / 15.0)) * 15
+        let maxDelta = max(0, Int(floor((24.0 * 60.0 - topMinutes - 15.0) / 15.0)) * 15)
+        return (minDelta, maxDelta)
+    }
+
+    static func visualTopY(topMinutes: Double, dragDeltaMinutes: Int, hourHeight: CGFloat) -> CGFloat {
         let maxColumnY = hourHeight * 24
+        let rawY = CGFloat(topMinutes / 60.0) * hourHeight + CGFloat(dragDeltaMinutes) / 60.0 * hourHeight
+        return max(0, min(maxColumnY - 22, rawY))
+    }
+
+    var body: some View {
         let colWidth = usableWidth / CGFloat(block.columnCount)
         let xOffset = 4 + CGFloat(block.column) * colWidth
         let blockWidth = max(28, colWidth - (block.columnCount > 1 ? 3 : 0))
@@ -26,9 +37,11 @@ struct ScheduleTimedBlockView: View {
         let durationMinutes = max(25.0, block.endMinutes - topMinutes)
         let isDraggingThis = isDragging
         let h = CGFloat(durationMinutes / 60.0) * hourHeight
-        let dragOffsetY = isDraggingThis ? CGFloat(localDragDeltaMinutes) / 60.0 * hourHeight : 0
-        let rawY = CGFloat(topMinutes / 60.0) * hourHeight + dragOffsetY
-        let y = max(0, min(maxColumnY - max(22, h - 2), rawY))
+        let y = Self.visualTopY(
+            topMinutes: topMinutes,
+            dragDeltaMinutes: isDraggingThis ? localDragDeltaMinutes : 0,
+            hourHeight: hourHeight
+        )
         let isCalendarMirror = (block.instance.calendarKey != nil)
         let isHabitBlock = (block.instance.habitId != nil)
         let isDone = (block.instance.status == .done)
@@ -101,10 +114,8 @@ struct ScheduleTimedBlockView: View {
                     guard !isCalendarMirror && !isHabitBlock else { return }
                     let rawMins = Double(val.translation.height / hourHeight) * 60.0
                     let snapped = Int((rawMins / 15.0).rounded()) * 15
-                    let minDelta = -Int(floor(topMinutes / 15.0)) * 15
-                    let maxStart = max(0.0, 24.0 * 60.0 - durationMinutes)
-                    let maxDelta = max(0, Int(floor((maxStart - topMinutes) / 15.0)) * 15)
-                    let clamped = max(minDelta, min(maxDelta, snapped))
+                    let bounds = Self.dragDeltaBounds(topMinutes: topMinutes)
+                    let clamped = max(bounds.minDelta, min(bounds.maxDelta, snapped))
                     if !isDragging || clamped != localDragDeltaMinutes {
                         isDragging = true
                         localDragDeltaMinutes = clamped

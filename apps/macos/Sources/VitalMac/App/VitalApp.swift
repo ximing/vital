@@ -49,14 +49,18 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate {
     private var wakeDelayTask: Task<Void, Never>?
     private var didFinishLaunching: Bool = false
     private var pendingColdLaunchRoutePath: String?
+    private var pendingColdLaunchServiceCapture: ServiceCapturePayload? = nil
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        store.sessionContext.notificationEngine.launchRestorePending = true
         let appleEvent = NSAppleEventManager.shared().currentAppleEvent
         let launchedAtLogin = appleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
             == keyAELaunchedAsLogInItem
         let backgroundFlag = CommandLine.arguments.contains("--background")
 
         NSApp.setActivationPolicy(.regular)
+        menuBarController.isLaunchFinished = { [weak self] in self?.didFinishLaunching ?? true }
+        menuBarController.onColdLaunchServiceCapture = { [weak self] in self?.pendingColdLaunchServiceCapture = $0 }
         menuBarController.registerSystemServices()
         applyAppearance(store.appearance)
         menuBarController.installMainMenu()
@@ -76,8 +80,10 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             await self.store.restoreSessionOnLaunch()
             self.didFinishLaunching = true
+            let pendingNotifURL = self.store.sessionContext.notificationEngine.flushPendingNotificationTap()
             if let route = self.pendingColdLaunchRoutePath {
                 self.pendingColdLaunchRoutePath = nil
+                self.pendingColdLaunchServiceCapture = nil
                 if self.store.isAuthenticated {
                     let targetSection = Self.section(for: route)
                     self.windowLifecycle.presentMainWindow(section: targetSection, skipStaleRefresh: true)
@@ -85,6 +91,13 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     self.windowLifecycle.presentMainWindow(section: .today)
                 }
+            } else if let payload = self.pendingColdLaunchServiceCapture {
+                self.pendingColdLaunchServiceCapture = nil
+                self.menuBarController.executeServiceCapture(payload)
+            } else if let url = pendingNotifURL, self.store.isAuthenticated {
+                let targetSection = Self.section(for: url)
+                self.windowLifecycle.presentMainWindow(section: targetSection, skipStaleRefresh: true)
+                self.store.openFromNotificationURL(url)
             } else {
                 let quietStart = (launchedAtLogin || backgroundFlag)
                     && (self.store.showDesktopWidget || self.store.showMenuBarIcon)

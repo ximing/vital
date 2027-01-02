@@ -323,7 +323,7 @@ final class SyncCoordinator {
             recomputeTrackedOverdueBoundary(now: now)
             return
         }
-        if let boundary = nextTrackedOverdueBoundary, now >= boundary {
+        if let boundary = nextTrackedOverdueBoundary, now > boundary {
             context.overdueBoundaryTick &+= 1
             recomputeTrackedOverdueBoundary(now: now)
         }

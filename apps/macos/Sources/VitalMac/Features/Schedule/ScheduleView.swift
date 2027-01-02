@@ -202,7 +202,9 @@ struct ScheduleView: View {
             }
             .coordinateSpace(name: "schedule-col")
         }
-        .frame(maxWidth: .infinity, minHeight: hourHeight * 24)
+        .frame(maxWidth: .infinity)
+        .frame(height: hourHeight * 24)
+        .clipped()
     }
 
     private func shiftInstance(_ block: ScheduleBlockPlacement, bySeconds: TimeInterval) {

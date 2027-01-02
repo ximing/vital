@@ -235,22 +235,195 @@ struct VitalGraphicalCalendarPicker: NSViewRepresentable {
     let onSelect: (Date) -> Void
 
     final class TrackingDatePicker: NSDatePicker {
+        enum HeaderNavigationAction: Equatable, Sendable {
+            case previousMonth
+            case resetToSelectedMonth
+            case nextMonth
+        }
+
+        private nonisolated static let horizontalInset: CGFloat = 4
+        private nonisolated static let headerHeight: CGFloat = 38.5
+        private nonisolated static let bottomInset: CGFloat = 3
+        private nonisolated static let navBarHeight: CGFloat = 22
+        nonisolated static let cellHitTolerance: CGFloat = 2
+
         var onSameDayGridClick: ((Date) -> Void)?
         var didSendActionDuringClick = false
+        private(set) var displayedMonthStart: Date?
+
+        override var dateValue: Date {
+            didSet {
+                syncDisplayedMonthToDateValue()
+            }
+        }
+
+        var effectiveCalendar: Calendar {
+            if var cal = self.calendar {
+                if let tz = self.timeZone {
+                    cal.timeZone = tz
+                }
+                return cal
+            }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = self.timeZone ?? .current
+            return cal
+        }
+
+        nonisolated static func monthStart(for date: Date, calendar: Calendar) -> Date {
+            if let start = calendar.dateInterval(of: .month, for: date)?.start {
+                return start
+            }
+            let comps = calendar.dateComponents([.year, .month], from: date)
+            return calendar.date(from: comps) ?? date
+        }
+
+        nonisolated static func isSameMonth(_ lhs: Date, _ rhs: Date, calendar: Calendar) -> Bool {
+            let a = calendar.dateComponents([.era, .year, .month], from: lhs)
+            let b = calendar.dateComponents([.era, .year, .month], from: rhs)
+            return a.era == b.era && a.year == b.year && a.month == b.month
+        }
+
+        nonisolated static func daysGridRect(in bounds: CGRect, isFlipped: Bool) -> CGRect {
+            let width = max(0, bounds.width - horizontalInset * 2)
+            let height = max(0, bounds.height - headerHeight - bottomInset)
+            let y = isFlipped ? (bounds.minY + headerHeight) : (bounds.minY + bottomInset)
+            return CGRect(x: bounds.minX + horizontalInset, y: y, width: width, height: height)
+        }
+
+        /// Pure geometric 7-column × 6-row cell rect for `date` inside the graphical calendar day grid.
+        nonisolated static func dayCellRect(
+            for date: Date,
+            in daysRect: CGRect,
+            isFlipped: Bool,
+            calendar: Calendar
+        ) -> CGRect? {
+            guard daysRect.width > 0, daysRect.height > 0 else { return nil }
+            let day = calendar.component(.day, from: date)
+            guard day >= 1 else { return nil }
+            let firstOfMonth = monthStart(for: date, calendar: calendar)
+            let firstWeekdayOfMonth = calendar.component(.weekday, from: firstOfMonth)
+            let leadingSlots = (firstWeekdayOfMonth - calendar.firstWeekday + 7) % 7
+            let slotIndex = leadingSlots + (day - 1)
+            let row = slotIndex / 7
+            let col = slotIndex % 7
+            guard (0..<6).contains(row), (0..<7).contains(col) else { return nil }
+
+            let cellWidth = daysRect.width / 7.0
+            let cellHeight = daysRect.height / 6.0
+            let x = daysRect.minX + CGFloat(col) * cellWidth
+            let y = isFlipped
+                ? (daysRect.minY + CGFloat(row) * cellHeight)
+                : (daysRect.maxY - CGFloat(row + 1) * cellHeight)
+            return CGRect(x: x, y: y, width: cellWidth, height: cellHeight)
+        }
+
+        /// Validates that both mouse-down and mouse-up landed inside `date`'s exact day cell
+        /// (with a small ±tolerance clamped to `daysRect`) while the calendar is showing `date`'s month.
+        nonisolated static func isSameDayCellClick(
+            downPoint: CGPoint,
+            upPoint: CGPoint,
+            date: Date,
+            displayedMonthStart: Date,
+            daysRect: CGRect,
+            isFlipped: Bool,
+            calendar: Calendar,
+            tolerance: CGFloat = cellHitTolerance
+        ) -> Bool {
+            guard isSameMonth(displayedMonthStart, date, calendar: calendar),
+                  let cellRect = dayCellRect(for: date, in: daysRect, isFlipped: isFlipped, calendar: calendar) else {
+                return false
+            }
+            let hitRect = cellRect.insetBy(dx: -tolerance, dy: -tolerance).intersection(daysRect)
+            guard !hitRect.isNull, !hitRect.isEmpty else { return false }
+            return hitRect.contains(downPoint) && hitRect.contains(upPoint)
+        }
+
+        /// Detects clicks on AppKit's top-right `<` / `•` / `>` month-navigation header controls.
+        nonisolated static func headerNavigationAction(
+            for point: CGPoint,
+            in bounds: CGRect,
+            isFlipped: Bool
+        ) -> HeaderNavigationAction? {
+            let navMinY = isFlipped ? bounds.minY : (bounds.maxY - navBarHeight)
+            let navRect = CGRect(x: bounds.minX, y: navMinY, width: bounds.width, height: navBarHeight)
+            guard navRect.contains(point) else { return nil }
+            let prevRect = CGRect(x: bounds.maxX - 45.5, y: navMinY, width: 14.5, height: navBarHeight)
+            let resetRect = CGRect(x: bounds.maxX - 31.0, y: navMinY, width: 14.5, height: navBarHeight)
+            let nextRect = CGRect(x: bounds.maxX - 16.5, y: navMinY, width: 16.5, height: navBarHeight)
+            if prevRect.contains(point) { return .previousMonth }
+            if resetRect.contains(point) { return .resetToSelectedMonth }
+            if nextRect.contains(point) { return .nextMonth }
+            return nil
+        }
+
+        func syncDisplayedMonthToDateValue() {
+            displayedMonthStart = Self.monthStart(for: dateValue, calendar: effectiveCalendar)
+        }
+
+        func applyHeaderNavigation(_ action: HeaderNavigationAction, calendar: Calendar? = nil) {
+            let cal = calendar ?? effectiveCalendar
+            let current = displayedMonthStart ?? Self.monthStart(for: dateValue, calendar: cal)
+            switch action {
+            case .previousMonth:
+                if let prev = cal.date(byAdding: .month, value: -1, to: current) {
+                    displayedMonthStart = Self.monthStart(for: prev, calendar: cal)
+                }
+            case .nextMonth:
+                if let next = cal.date(byAdding: .month, value: 1, to: current) {
+                    displayedMonthStart = Self.monthStart(for: next, calendar: cal)
+                }
+            case .resetToSelectedMonth:
+                displayedMonthStart = Self.monthStart(for: dateValue, calendar: cal)
+            }
+        }
 
         override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
             didSendActionDuringClick = true
+            syncDisplayedMonthToDateValue()
             return super.sendAction(action, to: target)
         }
 
         override func mouseDown(with event: NSEvent) {
-            let localPoint = convert(event.locationInWindow, from: nil)
+            let downPoint = convert(event.locationInWindow, from: nil)
             let before = dateValue
+            let cal = effectiveCalendar
+            if displayedMonthStart == nil {
+                displayedMonthStart = Self.monthStart(for: before, calendar: cal)
+            }
             didSendActionDuringClick = false
             super.mouseDown(with: event)
-            // Exclude top month-navigation + weekday header (~38pt) so browsing months does not trigger selection.
-            let isInDayGrid = isFlipped ? (localPoint.y >= 38) : (localPoint.y <= bounds.height - 38)
-            if isInDayGrid && !didSendActionDuringClick && dateValue == before {
+
+            guard let upEvent = window?.currentEvent, upEvent.type == .leftMouseUp else {
+                if didSendActionDuringClick || dateValue != before {
+                    syncDisplayedMonthToDateValue()
+                }
+                return
+            }
+            let upPoint = convert(upEvent.locationInWindow, from: nil)
+
+            guard !didSendActionDuringClick && dateValue == before else {
+                syncDisplayedMonthToDateValue()
+                return
+            }
+
+            if let downNav = Self.headerNavigationAction(for: downPoint, in: bounds, isFlipped: isFlipped),
+               let upNav = Self.headerNavigationAction(for: upPoint, in: bounds, isFlipped: isFlipped),
+               downNav == upNav {
+                applyHeaderNavigation(downNav, calendar: cal)
+                return
+            }
+
+            let currentDisplayedMonth = displayedMonthStart ?? Self.monthStart(for: before, calendar: cal)
+            let daysRect = Self.daysGridRect(in: bounds, isFlipped: isFlipped)
+            if Self.isSameDayCellClick(
+                downPoint: downPoint,
+                upPoint: upPoint,
+                date: dateValue,
+                displayedMonthStart: currentDisplayedMonth,
+                daysRect: daysRect,
+                isFlipped: isFlipped,
+                calendar: cal
+            ) {
                 onSameDayGridClick?(dateValue)
             }
         }
@@ -283,6 +456,7 @@ struct VitalGraphicalCalendarPicker: NSViewRepresentable {
         picker.calendar = VitalDatePopoverHelper.tzCalendar(for: timeZone)
         picker.timeZone = timeZone
         picker.dateValue = date
+        picker.syncDisplayedMonthToDateValue()
         picker.target = context.coordinator
         picker.action = #selector(Coordinator.dateChanged(_:))
         picker.onSameDayGridClick = { [weak coordinator = context.coordinator] selected in
@@ -296,12 +470,18 @@ struct VitalGraphicalCalendarPicker: NSViewRepresentable {
         nsView.onSameDayGridClick = { [weak coordinator = context.coordinator] selected in
             coordinator?.onSelect(selected)
         }
+        var needsMonthSync = false
         if nsView.timeZone != timeZone {
             nsView.calendar = VitalDatePopoverHelper.tzCalendar(for: timeZone)
             nsView.timeZone = timeZone
+            needsMonthSync = true
         }
         if nsView.dateValue != date {
             nsView.dateValue = date
+            needsMonthSync = true
+        }
+        if needsMonthSync {
+            nsView.syncDisplayedMonthToDateValue()
         }
     }
 
