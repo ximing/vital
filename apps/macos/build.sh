@@ -34,9 +34,16 @@ EOF
   jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
   # Build and cache vendored MarkdownEngine static library (rebuilt only when its sources, toolchain, or target change).
-  me_sources="$(find Vendor/MarkdownEngine/Sources/MarkdownEngine -name '*.swift' | sort)"
+  me_sources=()
+  while IFS= read -r -d '' file; do
+    me_sources+=("$file")
+  done < <(find Vendor/MarkdownEngine/Sources/MarkdownEngine -name '*.swift' -print0 | LC_ALL=C sort -z)
+  if [[ "${#me_sources[@]}" -eq 0 ]]; then
+    echo "未找到 MarkdownEngine 源文件" >&2
+    exit 1
+  fi
   swiftc_ver="$(swiftc --version 2>&1 | head -n1)"
-  me_hash="$(printf '%s\n%s\n%s\n%s\n' "$arch" "$sdk_path" "$swiftc_ver" "$(echo "$me_sources" | xargs shasum -a 256)" | shasum -a 256 | awk '{print $1}')"
+  me_hash="$(printf '%s\n%s\n%s\n%s\n' "$arch" "$sdk_path" "$swiftc_ver" "$(shasum -a 256 "${me_sources[@]}")" | shasum -a 256 | awk '{print $1}')"
   me_lib=".build/direct/libMarkdownEngine-${me_hash}.a"
   me_mod=".build/direct/me_modules/MarkdownEngine.swiftmodule"
   me_stamp=".build/direct/me_modules/.hash"
@@ -46,21 +53,30 @@ EOF
     swiftc -O -j "$jobs" -swift-version 5 -parse-as-library \
       -target "${arch}-apple-macosx14.0" \
       -sdk "$sdk_path" \
-      "${vfs_args[@]}" \
+      "${vfs_args[@]+"${vfs_args[@]}"}" \
       -module-cache-path "$modcache" \
       -module-name MarkdownEngine \
       -emit-library -static \
       -emit-module -emit-module-path "$me_mod" \
       -framework AppKit -framework SwiftUI \
       -o "$me_lib" \
-      $me_sources
+      "${me_sources[@]}"
     printf '%s' "$me_hash" > "$me_stamp"
+  fi
+
+  vital_sources=()
+  while IFS= read -r -d '' file; do
+    vital_sources+=("$file")
+  done < <(find Sources/VitalMac -name '*.swift' -print0 | LC_ALL=C sort -z)
+  if [[ "${#vital_sources[@]}" -eq 0 ]]; then
+    echo "未找到 VitalMac 源文件" >&2
+    exit 1
   fi
 
   swiftc -O -j "$jobs" -swift-version 5 -parse-as-library \
     -target "${arch}-apple-macosx14.0" \
     -sdk "$sdk_path" \
-    "${vfs_args[@]}" \
+    "${vfs_args[@]+"${vfs_args[@]}"}" \
     -module-cache-path "$modcache" \
     -I .build/direct/me_modules \
     -Xlinker -ObjC \
@@ -69,12 +85,16 @@ EOF
     -framework Security -framework CryptoKit -framework EventKit -framework UserNotifications \
     -framework CoreImage -framework ServiceManagement -framework Network -framework Carbon \
     -o .build/direct/VitalMac \
-    $(find Sources/VitalMac -name '*.swift' | sort) \
+    "${vital_sources[@]}" \
     "$me_lib"
   bin_path=".build/direct/VitalMac"
 fi
 
 app_name="${VITAL_APP_NAME:-Vital.app}"
+if [[ -z "$app_name" || "$app_name" == *"/"* || "$app_name" == *".."* || "$app_name" == "." ]]; then
+  echo "无效的 VITAL_APP_NAME: $app_name" >&2
+  exit 1
+fi
 app=".build/$app_name"
 icons=".build/AppIcon.iconset"
 rm -rf "$app" "$icons"
@@ -87,6 +107,10 @@ if [[ -z "$app_version" && -f "../desktop/src-tauri/tauri.conf.json" ]]; then
   app_version="$(python3 -c 'import json; print(json.load(open("../desktop/src-tauri/tauri.conf.json"))["version"])' 2>/dev/null || true)"
 fi
 if [[ -n "$app_version" ]]; then
+  if [[ ! "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)?$ ]]; then
+    echo "无效的 VITAL_APP_VERSION: $app_version" >&2
+    exit 1
+  fi
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${app_version}" "$app/Contents/Info.plist"
 fi
 

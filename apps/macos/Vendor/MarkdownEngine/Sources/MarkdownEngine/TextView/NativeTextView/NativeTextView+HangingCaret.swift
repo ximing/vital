@@ -38,7 +38,7 @@ extension NativeTextView {
     func hangingCaret(at location: Int, affinity: NSSelectionAffinity) -> HangingCaret? {
         guard let ts = textStorage, let tlm = textLayoutManager,
               let tcs = tlm.textContentManager as? NSTextContentStorage else { return nil }
-        let ns = ts.string as NSString
+        let ns = ts.mutableString
         // Only a hanging space puts the caret past the margin; every other caret leaves here.
         guard location > 0, location <= ns.length,
               Self.isHangingWhitespace(ns.character(at: location - 1)),

@@ -1,5 +1,6 @@
 import AppKit
 import MarkdownEngine
+import Observation
 import SwiftUI
 
 // MARK: - Vital Wiki-Link Resolver (Lossless `[[task:<uuid>]]` / `[[inbox:<uuid>]]`)
@@ -7,219 +8,20 @@ import SwiftUI
 /// Resolves Vital's native entity references (`[[task:<uuid>]]` / `[[inbox:<uuid>]]`) without rewriting
 /// storage syntax into `[[Name|id]]` (returning empty `id` preserves exact server/Web storage format).
 struct VitalWikiLinkResolver: WikiLinkResolver {
-    struct EntityReference: Hashable {
-        let kind: String
-        let id: String
-        var key: String { "\(kind):\(id)" }
-    }
-
-    private static let entityRegex = try? NSRegularExpression(
-        pattern: #"^(task|inbox):([0-9a-fA-F-]{36})$"#,
-        options: []
-    )
-
-    private static let inlineEntityRegex = try? NSRegularExpression(
-        pattern: #"\[\[(task|inbox):([0-9a-fA-F-]{36})\]\]"#,
-        options: []
-    )
+    typealias EntityReference = VitalEntitySyntax.EntityRef
 
     static func parseEntity(_ raw: String) -> (kind: String, id: String)? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let re = entityRegex else { return nil }
-        let ns = trimmed as NSString
-        guard let match = re.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges == 3 else { return nil }
-        return (ns.substring(with: match.range(at: 1)), ns.substring(with: match.range(at: 2)))
+        VitalEntitySyntax.parseEntity(raw)
     }
 
-    /// Strips CommonMark fenced code blocks (``` / ~~~) and inline backtick code spans in O(n) time
-    /// so entity tokens inside code examples never produce clickable chips.
     static func stripCodeBlocksAndSpans(from text: String) -> String {
-        guard text.contains("`") || text.contains("~") else { return text }
-        let bytes = Array(text.utf8)
-        let n = bytes.count
-
-        let backtick: UInt8 = 0x60 // `
-        let tilde: UInt8 = 0x7E    // ~
-        let space: UInt8 = 0x20    // ' '
-        let tab: UInt8 = 0x09      // '\t'
-        let lf: UInt8 = 0x0A       // '\n'
-        let cr: UInt8 = 0x0D       // '\r'
-        let backslash: UInt8 = 0x5C // '\'
-
-        // Phase 1: Filter out fenced code blocks line-by-line while preserving line boundaries.
-        var nonFenced: [UInt8] = []
-        nonFenced.reserveCapacity(n)
-        var inFence = false
-        var fenceChar: UInt8 = 0
-        var fenceLen = 0
-
-        var lineStart = 0
-        while lineStart < n {
-            var lineEnd = lineStart
-            while lineEnd < n && bytes[lineEnd] != lf {
-                lineEnd += 1
-            }
-            let contentEnd = (lineEnd > lineStart && bytes[lineEnd - 1] == cr) ? (lineEnd - 1) : lineEnd
-            let nextLineStart = (lineEnd < n) ? (lineEnd + 1) : n
-
-            var p = lineStart
-            var leadingSpaces = 0
-            while p < contentEnd && bytes[p] == space && leadingSpaces < 4 {
-                p += 1
-                leadingSpaces += 1
-            }
-
-            if inFence {
-                if leadingSpaces <= 3 && p < contentEnd && bytes[p] == fenceChar {
-                    var q = p
-                    while q < contentEnd && bytes[q] == fenceChar { q += 1 }
-                    if (q - p) >= fenceLen {
-                        var r = q
-                        while r < contentEnd && (bytes[r] == space || bytes[r] == tab) { r += 1 }
-                        if r == contentEnd {
-                            inFence = false
-                            nonFenced.append(lf)
-                            lineStart = nextLineStart
-                            continue
-                        }
-                    }
-                }
-                nonFenced.append(lf)
-                lineStart = nextLineStart
-                continue
-            }
-
-            if leadingSpaces <= 3 && p < contentEnd && (bytes[p] == backtick || bytes[p] == tilde) {
-                let ch = bytes[p]
-                var q = p
-                while q < contentEnd && bytes[q] == ch { q += 1 }
-                let runLen = q - p
-                if runLen >= 3 {
-                    var infoHasBacktick = false
-                    if ch == backtick {
-                        var r = q
-                        while r < contentEnd {
-                            if bytes[r] == backtick {
-                                infoHasBacktick = true
-                                break
-                            }
-                            r += 1
-                        }
-                    }
-                    if !infoHasBacktick {
-                        inFence = true
-                        fenceChar = ch
-                        fenceLen = runLen
-                        nonFenced.append(lf)
-                        lineStart = nextLineStart
-                        continue
-                    }
-                }
-            }
-
-            nonFenced.append(contentsOf: bytes[lineStart..<contentEnd])
-            if lineEnd < n {
-                nonFenced.append(lf)
-            }
-            lineStart = nextLineStart
-        }
-
-        // Phase 2: Strip inline backtick code spans in O(n) within paragraph boundaries.
-        let m = nonFenced.count
-        var out: [UInt8] = []
-        out.reserveCapacity(m)
-        var i = 0
-        var unmatchedLengths = Set<Int>()
-
-        func isBlankLineStart(at index: Int) -> Bool {
-            var j = index
-            while j < m && (nonFenced[j] == space || nonFenced[j] == tab) { j += 1 }
-            return j < m && nonFenced[j] == lf
-        }
-
-        while i < m {
-            let b = nonFenced[i]
-            if b == lf {
-                out.append(b)
-                i += 1
-                if isBlankLineStart(at: i) {
-                    unmatchedLengths.removeAll(keepingCapacity: true)
-                }
-                continue
-            }
-            if b == backslash && i + 1 < m && (nonFenced[i + 1] == backslash || nonFenced[i + 1] == backtick) {
-                out.append(b)
-                out.append(nonFenced[i + 1])
-                i += 2
-                continue
-            }
-            if b == backtick {
-                var runEnd = i
-                while runEnd < m && nonFenced[runEnd] == backtick { runEnd += 1 }
-                let k = runEnd - i
-
-                var closingEnd: Int? = nil
-                if !unmatchedLengths.contains(k) {
-                    var scan = runEnd
-                    while scan < m {
-                        if nonFenced[scan] == lf && isBlankLineStart(at: scan + 1) {
-                            break
-                        }
-                        if nonFenced[scan] == backtick {
-                            var closeEnd = scan
-                            while closeEnd < m && nonFenced[closeEnd] == backtick { closeEnd += 1 }
-                            if (closeEnd - scan) == k {
-                                closingEnd = closeEnd
-                                break
-                            }
-                            scan = closeEnd
-                        } else {
-                            scan += 1
-                        }
-                    }
-                    if closingEnd == nil {
-                        unmatchedLengths.insert(k)
-                    }
-                }
-
-                if let end = closingEnd {
-                    out.append(space)
-                    i = end
-                } else {
-                    out.append(contentsOf: nonFenced[i..<runEnd])
-                    i = runEnd
-                }
-                continue
-            }
-            out.append(b)
-            i += 1
-        }
-
-        return String(decoding: out, as: UTF8.self)
+        VitalEntitySyntax.stripCodeBlocksAndSpans(from: text)
     }
 
     /// Extracts deduplicated `[[task:<uuid>]]` / `[[inbox:<uuid>]]` references in first-seen order,
     /// ignoring fenced code blocks and inline code spans.
     static func extractEntities(from text: String) -> [EntityReference] {
-        guard !text.isEmpty, text.contains("[["), let re = inlineEntityRegex else { return [] }
-        let filtered = stripCodeBlocksAndSpans(from: text)
-        guard filtered.contains("[[") else { return [] }
-        let ns = filtered as NSString
-        let matches = re.matches(in: filtered, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return [] }
-        var seen = Set<String>()
-        var result: [EntityReference] = []
-        result.reserveCapacity(matches.count)
-        for match in matches where match.numberOfRanges == 3 {
-            let kind = ns.substring(with: match.range(at: 1)).lowercased()
-            let id = ns.substring(with: match.range(at: 2)).lowercased()
-            let ref = EntityReference(kind: kind, id: id)
-            if seen.insert(ref.key).inserted {
-                result.append(ref)
-            }
-        }
-        return result
+        VitalEntitySyntax.extractEntityRefs(from: text)
     }
 
     func resolve(displayName: String, range: NSRange) -> WikiLinkResolution? {
@@ -236,8 +38,9 @@ struct VitalWikiLinkResolver: WikiLinkResolver {
 /// Pins the current document's loaded images in a bounded per-editor cache (960px decode) so notes
 /// with many photos never thrash `RemoteImageCache` in an infinite download-and-restyle loop.
 @MainActor
-final class VitalMarkdownImageBridge: ObservableObject {
-    @Published private(set) var revision: Int = 0
+@Observable
+final class VitalMarkdownImageBridge {
+    private(set) var revision: Int = 0
 
     private nonisolated static let editorImageMaxPixelSize: CGFloat = 960
     private nonisolated static let maxPinnedImages = 32
@@ -424,25 +227,15 @@ final class VitalMarkdownImageBridge: ObservableObject {
         }
     }
 
-    private let state = LockBox()
-    private var latestResolveUploadURL: ((String) async -> URL?)?
+    @ObservationIgnored private let state = LockBox()
+    @ObservationIgnored private var latestResolveUploadURL: ((String) async -> URL?)?
 
     var pinnedCount: Int {
         state.pinnedCount
     }
 
-    private nonisolated static let uploadPathRegex = try? NSRegularExpression(
-        pattern: #"^/api/v1/uploads/([0-9a-fA-F-]{36})$"#,
-        options: []
-    )
-
     nonisolated static func uploadAttachmentId(from urlString: String) -> String? {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let re = uploadPathRegex else { return nil }
-        let ns = trimmed as NSString
-        guard let match = re.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges == 2 else { return nil }
-        return ns.substring(with: match.range(at: 1))
+        VitalEntitySyntax.uploadId(from: urlString)
     }
 
     nonisolated static func cacheKey(for rawURL: String) -> (key: String, attachmentId: String?)? {
@@ -451,7 +244,8 @@ final class VitalMarkdownImageBridge: ObservableObject {
         if let attId = uploadAttachmentId(from: trimmed) {
             return ("att:\(attId)", attId)
         }
-        if VitalProtocol.externalSafeURL(trimmed) != nil {
+        if let url = VitalProtocol.externalSafeURL(trimmed),
+           BoundedImageDownloader.isAllowedImageURL(url) {
             return (trimmed, nil)
         }
         return nil
@@ -500,6 +294,7 @@ final class VitalMarkdownImageBridge: ObservableObject {
                         return
                     }
                     let resolver = self?.latestResolveUploadURL ?? resolveUploadURL
+                    let isFirstPartyUpload = (resolved.attachmentId != nil)
                     let targetURL: URL?
                     if let attachmentId = resolved.attachmentId, let resolver {
                         targetURL = await resolver(attachmentId)
@@ -514,9 +309,11 @@ final class VitalMarkdownImageBridge: ObservableObject {
                         }
                         return
                     }
-                    guard let cg = await BoundedImageDownloader.shared.fetchAndDecodeCGImage(
+                    guard let image = await BoundedImageDownloader.fetchAndDecodeImage(
                         url: url,
-                        maxPixelSize: Self.editorImageMaxPixelSize
+                        maxPixelSize: Self.editorImageMaxPixelSize,
+                        allowPrivateNetwork: isFirstPartyUpload,
+                        allowLoopbackHTTP: isFirstPartyUpload
                     ),
                           !Task.isCancelled,
                           RemoteImageCache.shared.currentGeneration() == expectedGen else {
@@ -525,7 +322,6 @@ final class VitalMarkdownImageBridge: ObservableObject {
                         }
                         return
                     }
-                    let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                     let stored = RemoteImageCache.shared.store(
                         image,
                         for: resolved.key,
@@ -727,19 +523,47 @@ enum VitalMarkdownEditorRegistry {
 
 /// Gives each `VitalMarkdownEditor` instance isolated notification names so formatting actions
 /// in one editor (e.g., side drawer vs main pane) never cross-fire into another open editor.
-final class VitalMarkdownBusScope: ObservableObject {
-    let id = UUID()
-    let bus: MarkdownEditorBus
-    let applyTaskListName: Notification.Name
-    let selectionFormattingName: Notification.Name
-    let findResultsName: Notification.Name
+@MainActor
+@Observable
+final class VitalMarkdownBusScope {
+    private final class UploadTaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tasks: [UUID: Task<Void, Never>] = [:]
 
-    @MainActor var activeDocumentId: String = ""
-    @MainActor var isDisappeared: Bool = false
-    @MainActor @Published var activeUploads: Int = 0
+        func register(_ task: Task<Void, Never>, id: UUID) {
+            lock.lock()
+            tasks[id] = task
+            lock.unlock()
+        }
 
-    private let uploadLock = NSLock()
-    private var uploadTasks: [UUID: Task<Void, Never>] = [:]
+        func remove(id: UUID) {
+            lock.lock()
+            tasks.removeValue(forKey: id)
+            lock.unlock()
+        }
+
+        func cancelAll() {
+            lock.lock()
+            let active = Array(tasks.values)
+            tasks.removeAll()
+            lock.unlock()
+            for task in active {
+                task.cancel()
+            }
+        }
+    }
+
+    @ObservationIgnored let id = UUID()
+    @ObservationIgnored let bus: MarkdownEditorBus
+    @ObservationIgnored let applyTaskListName: Notification.Name
+    @ObservationIgnored let selectionFormattingName: Notification.Name
+    @ObservationIgnored let findResultsName: Notification.Name
+
+    @ObservationIgnored var activeDocumentId: String = ""
+    @ObservationIgnored var isDisappeared: Bool = false
+    var activeUploads: Int = 0
+
+    @ObservationIgnored private let uploadBox = UploadTaskBox()
 
     init() {
         let prefix = "plus.aimo.vital.md.\(id.uuidString)."
@@ -781,42 +605,30 @@ final class VitalMarkdownBusScope: ObservableObject {
         NotificationCenter.default.post(name: name, object: nil, userInfo: userInfo)
     }
 
-    @MainActor
     func startUploadTask(_ operation: @escaping @MainActor () async -> Void) {
         let taskId = UUID()
-        uploadLock.lock()
-        let task = Task { @MainActor [weak self] in
-            defer { self?.removeUploadTask(id: taskId) }
+        let box = uploadBox
+        let task = Task { @MainActor in
+            defer { box.remove(id: taskId) }
             await operation()
         }
-        uploadTasks[taskId] = task
-        uploadLock.unlock()
+        box.register(task, id: taskId)
     }
 
-    func registerUploadTask(_ task: Task<Void, Never>, id: UUID = UUID()) {
-        uploadLock.lock()
-        uploadTasks[id] = task
-        uploadLock.unlock()
+    nonisolated func registerUploadTask(_ task: Task<Void, Never>, id: UUID = UUID()) {
+        uploadBox.register(task, id: id)
     }
 
-    func removeUploadTask(id: UUID) {
-        uploadLock.lock()
-        uploadTasks.removeValue(forKey: id)
-        uploadLock.unlock()
+    nonisolated func removeUploadTask(id: UUID) {
+        uploadBox.remove(id: id)
     }
 
-    func cancelAllUploads() {
-        uploadLock.lock()
-        let tasks = Array(uploadTasks.values)
-        uploadTasks.removeAll()
-        uploadLock.unlock()
-        for task in tasks {
-            task.cancel()
-        }
+    nonisolated func cancelAllUploads() {
+        uploadBox.cancelAll()
     }
 
     deinit {
-        cancelAllUploads()
+        uploadBox.cancelAll()
         let scopeId = id
         Task { @MainActor in
             VitalMarkdownEditorRegistry.unregister(scopeId: scopeId)
@@ -848,6 +660,7 @@ struct VitalMarkdownEditor: View {
     var externalRawSourceMode: Binding<Bool>? = nil
     var pendingInsertText: Binding<String?>? = nil
     var pendingInsertAppendIfUntouched: Bool = false
+    var stealFocusOnPendingInsert: Bool = true
     var onOpenEntity: ((String, String) -> Void)? = nil
     var onOpenVitalURL: ((String) -> Void)? = nil
     var resolveUploadURL: ((String) async -> URL?)? = nil
@@ -855,8 +668,8 @@ struct VitalMarkdownEditor: View {
     var onUploadError: ((String) -> Void)? = nil
     var surfaceStyle: VitalMarkdownSurfaceStyle = .subtle
 
-    @StateObject private var busScope = VitalMarkdownBusScope()
-    @StateObject private var imageBridge = VitalMarkdownImageBridge()
+    @State private var busScope = VitalMarkdownBusScope()
+    @State private var imageBridge = VitalMarkdownImageBridge()
     @State private var localRawOverride: Bool? = nil
     @State private var isFocused: Bool = false
     @State private var selectionBold: Bool = false
@@ -1165,7 +978,7 @@ struct VitalMarkdownEditor: View {
                             guard let mime = Self.inferredAttachmentMime(for: resolved) else {
                                 return .unsupportedOrUnreadable
                             }
-                            guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                            guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
                                   values.isRegularFile == true,
                                   let size = values.fileSize,
                                   size > 0 else {
@@ -1174,7 +987,13 @@ struct VitalMarkdownEditor: View {
                             if size > Self.maxAttachmentBytes {
                                 return .oversized
                             }
-                            guard let data = try? Data(contentsOf: resolved), !data.isEmpty else {
+                            let media = InboxMedia(
+                                fileURL: resolved,
+                                mime: mime,
+                                byteCount: size,
+                                modified: values.contentModificationDate
+                            )
+                            guard let data = try? await media.loadData(), !data.isEmpty else {
                                 return .unsupportedOrUnreadable
                             }
                             if data.count > Self.maxAttachmentBytes {
@@ -1226,6 +1045,16 @@ struct VitalMarkdownEditor: View {
         case "pdf": return "application/pdf"
         case "txt": return "text/plain"
         case "md", "markdown": return "text/markdown"
+        case "mp4", "m4v": return "video/mp4"
+        case "webm": return "video/webm"
+        case "mov", "qt": return "video/quicktime"
+        case "mkv": return "video/x-matroska"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "aac": return "audio/aac"
+        case "ogg", "oga": return "audio/ogg"
+        case "wav": return "audio/wav"
+        case "flac": return "audio/flac"
         default: return nil
         }
     }
@@ -1679,6 +1508,7 @@ struct VitalMarkdownEditor: View {
                 "text": snippet,
                 "appendIfUntouched": pendingInsertAppendIfUntouched,
                 "ensureNewline": pendingInsertAppendIfUntouched,
+                "stealFocus": stealFocusOnPendingInsert,
             ]
         )
         pendingInsertText?.wrappedValue = nil

@@ -193,6 +193,9 @@ jobs:
           cp "../desktop/src-tauri/icons/icon.png" "$APP_DIR/Contents/Resources/brand-logo.png"
           cp "../desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
           cp "../desktop/src-tauri/icons/tray.png" "$APP_DIR/Contents/Resources/tray.png"
+          if [[ -d "Resources" ]]; then
+            cp -R Resources/. "$APP_DIR/Contents/Resources/"
+          fi
 
           codesign --force --sign - --entitlements entitlements.plist --timestamp=none "$APP_DIR"
           codesign --verify --strict --verbose "$APP_DIR"

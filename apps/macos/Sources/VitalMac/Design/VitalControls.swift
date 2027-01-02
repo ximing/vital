@@ -58,6 +58,9 @@ struct VitalSegmentedControl<T: Hashable>: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
+                .accessibilityLabel(opt.label)
+                .accessibilityValue(active ? "已选中" : "未选中")
+                .vitalAccessibilitySelected(active)
             }
         }
         .animation(.easeInOut(duration: 0.14), value: userTapCount)
@@ -197,6 +200,9 @@ struct VitalCheckbox: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.5 : 1.0)
+        .accessibilityLabel(label.isEmpty ? "复选框" : label)
+        .accessibilityValue(isOn ? "已勾选" : "未勾选")
+        .vitalAccessibilitySelected(isOn)
     }
 }
 
@@ -291,6 +297,20 @@ struct VitalToggleChip: View {
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1.0)
         .onHover { hovering = $0 }
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
+        .vitalAccessibilitySelected(isOn)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func vitalAccessibilitySelected(_ isSelected: Bool) -> some View {
+        if isSelected {
+            self.accessibilityAddTraits(.isSelected)
+        } else {
+            self.accessibilityRemoveTraits(.isSelected)
+        }
     }
 }
 
@@ -548,6 +568,177 @@ enum VitalTimeOptions {
     }
 }
 
+/// Shared calendar/time-binding helpers reused by `VitalDatePopoverContent` and `VitalTaskSchedulePopoverContent`.
+enum VitalDatePopoverHelper {
+    static func tzCalendar(for timeZone: TimeZone) -> Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = timeZone
+        return c
+    }
+
+    @MainActor
+    static func hourBinding(
+        for date: Binding<Date>,
+        timeZone: TimeZone,
+        onMutated: @escaping @MainActor () -> Void
+    ) -> Binding<Int> {
+        Binding(
+            get: { tzCalendar(for: timeZone).component(.hour, from: date.wrappedValue) },
+            set: { newHour in
+                let cal = tzCalendar(for: timeZone)
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date.wrappedValue)
+                comps.hour = newHour
+                if let d = cal.date(from: comps), d != date.wrappedValue {
+                    date.wrappedValue = d
+                    onMutated()
+                }
+            }
+        )
+    }
+
+    @MainActor
+    static func minuteBinding(
+        for date: Binding<Date>,
+        timeZone: TimeZone,
+        onMutated: @escaping @MainActor () -> Void
+    ) -> Binding<Int> {
+        Binding(
+            get: { tzCalendar(for: timeZone).component(.minute, from: date.wrappedValue) },
+            set: { newMin in
+                let cal = tzCalendar(for: timeZone)
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date.wrappedValue)
+                comps.minute = newMin
+                if let d = cal.date(from: comps), d != date.wrappedValue {
+                    date.wrappedValue = d
+                    onMutated()
+                }
+            }
+        )
+    }
+
+    static func dateBySettingDayOffset(
+        _ days: Int,
+        preservingTimeFrom reference: Date,
+        isAllDay: Bool,
+        timeZone: TimeZone,
+        now: Date = Date()
+    ) -> Date? {
+        let cal = tzCalendar(for: timeZone)
+        let targetDay = cal.date(byAdding: .day, value: days, to: cal.startOfDay(for: now)) ?? now
+        var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
+        let timeComps = cal.dateComponents([.hour, .minute], from: reference)
+        comps.hour = isAllDay ? 9 : (timeComps.hour ?? 9)
+        comps.minute = isAllDay ? 0 : (timeComps.minute ?? 0)
+        return cal.date(from: comps)
+    }
+
+    static func setDayOffset(
+        _ days: Int,
+        date: Binding<Date>,
+        isAllDay: Bool,
+        timeZone: TimeZone,
+        now: Date = Date(),
+        onMutated: () -> Void
+    ) {
+        if let updated = dateBySettingDayOffset(
+            days,
+            preservingTimeFrom: date.wrappedValue,
+            isAllDay: isAllDay,
+            timeZone: timeZone,
+            now: now
+        ) {
+            date.wrappedValue = updated
+            onMutated()
+        }
+    }
+}
+
+/// Graphical `NSDatePicker` matching SwiftUI's `.datePickerStyle(.graphical)` that also fires `onSelect`
+/// when the user clicks the already-highlighted day cell in the calendar grid (e.g. selecting "today"
+/// directly when a task currently has `hasDueDate == false`).
+private struct VitalGraphicalCalendarPicker: NSViewRepresentable {
+    let date: Date
+    let timeZone: TimeZone
+    let onSelect: (Date) -> Void
+
+    final class TrackingDatePicker: NSDatePicker {
+        var onSameDayGridClick: ((Date) -> Void)?
+        var didSendActionDuringClick = false
+
+        override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
+            didSendActionDuringClick = true
+            return super.sendAction(action, to: target)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            let localPoint = convert(event.locationInWindow, from: nil)
+            let before = dateValue
+            didSendActionDuringClick = false
+            super.mouseDown(with: event)
+            // Exclude top month-navigation + weekday header (~38pt) so browsing months does not trigger selection.
+            let isInDayGrid = isFlipped ? (localPoint.y >= 38) : (localPoint.y <= bounds.height - 38)
+            if isInDayGrid && !didSendActionDuringClick && dateValue == before {
+                onSameDayGridClick?(dateValue)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onSelect: (Date) -> Void
+
+        init(onSelect: @escaping (Date) -> Void) {
+            self.onSelect = onSelect
+        }
+
+        @objc func dateChanged(_ sender: NSDatePicker) {
+            onSelect(sender.dateValue)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeNSView(context: Context) -> TrackingDatePicker {
+        let picker = TrackingDatePicker()
+        picker.datePickerStyle = .clockAndCalendar
+        picker.datePickerElements = .yearMonthDay
+        picker.isBezeled = true
+        picker.isBordered = false
+        picker.drawsBackground = false
+        picker.calendar = VitalDatePopoverHelper.tzCalendar(for: timeZone)
+        picker.timeZone = timeZone
+        picker.dateValue = date
+        picker.target = context.coordinator
+        picker.action = #selector(Coordinator.dateChanged(_:))
+        picker.onSameDayGridClick = { [weak coordinator = context.coordinator] selected in
+            coordinator?.onSelect(selected)
+        }
+        return picker
+    }
+
+    func updateNSView(_ nsView: TrackingDatePicker, context: Context) {
+        context.coordinator.onSelect = onSelect
+        nsView.onSameDayGridClick = { [weak coordinator = context.coordinator] selected in
+            coordinator?.onSelect(selected)
+        }
+        if nsView.timeZone != timeZone {
+            nsView.calendar = VitalDatePopoverHelper.tzCalendar(for: timeZone)
+            nsView.timeZone = timeZone
+        }
+        if nsView.dateValue != date {
+            nsView.dateValue = date
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TrackingDatePicker, context: Context) -> CGSize? {
+        let intrinsic = nsView.intrinsicContentSize
+        guard intrinsic.width > 0, intrinsic.height > 0 else { return nil }
+        return intrinsic
+    }
+}
+
 private struct VitalDatePopoverContent: View {
     @Binding var date: Date
     let isAllDay: Bool
@@ -556,12 +747,6 @@ private struct VitalDatePopoverContent: View {
     var onCancel: () -> Void
     var onClear: (() -> Void)?
     var onDone: () -> Void
-
-    private var tzCalendar: Calendar {
-        var c = Calendar(identifier: .gregorian)
-        c.timeZone = timeZone
-        return c
-    }
 
     private var trackedDateBinding: Binding<Date> {
         Binding(
@@ -576,33 +761,11 @@ private struct VitalDatePopoverContent: View {
     }
 
     private var hourBinding: Binding<Int> {
-        Binding(
-            get: { tzCalendar.component(.hour, from: date) },
-            set: { newHour in
-                let cal = tzCalendar
-                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-                comps.hour = newHour
-                if let d = cal.date(from: comps), d != date {
-                    date = d
-                    onMutated()
-                }
-            }
-        )
+        VitalDatePopoverHelper.hourBinding(for: $date, timeZone: timeZone, onMutated: onMutated)
     }
 
     private var minuteBinding: Binding<Int> {
-        Binding(
-            get: { tzCalendar.component(.minute, from: date) },
-            set: { newMin in
-                let cal = tzCalendar
-                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-                comps.minute = newMin
-                if let d = cal.date(from: comps), d != date {
-                    date = d
-                    onMutated()
-                }
-            }
-        )
+        VitalDatePopoverHelper.minuteBinding(for: $date, timeZone: timeZone, onMutated: onMutated)
     }
 
     var body: some View {
@@ -677,16 +840,13 @@ private struct VitalDatePopoverContent: View {
     }
 
     private func setDayOffset(_ days: Int) {
-        let cal = tzCalendar
-        let targetDay = cal.date(byAdding: .day, value: days, to: cal.startOfDay(for: Date())) ?? Date()
-        var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
-        let timeComps = cal.dateComponents([.hour, .minute], from: date)
-        comps.hour = isAllDay ? 9 : (timeComps.hour ?? 9)
-        comps.minute = isAllDay ? 0 : (timeComps.minute ?? 0)
-        if let updated = cal.date(from: comps) {
-            date = updated
-            onMutated()
-        }
+        VitalDatePopoverHelper.setDayOffset(
+            days,
+            date: $date,
+            isAllDay: isAllDay,
+            timeZone: timeZone,
+            onMutated: onMutated
+        )
     }
 }
 
@@ -965,59 +1125,39 @@ private struct VitalTaskSchedulePopoverContent: View {
     var onClear: () -> Void
     var onDone: () -> Void
 
+    @State private var fallbackDisplayDate: Date = Date()
+
     private var tzCalendar: Calendar {
-        var c = Calendar(identifier: .gregorian)
-        c.timeZone = timeZone
-        return c
+        VitalDatePopoverHelper.tzCalendar(for: timeZone)
     }
 
-    private var calendarDateBinding: Binding<Date> {
-        Binding(
-            get: { draft.hasDueDate ? draft.dueDate : (draft.hasStartDate ? draft.startDate : Date()) },
-            set: { next in
-                let cal = tzCalendar
-                let dayComps = cal.dateComponents([.year, .month, .day], from: next)
-                let prevTime = cal.dateComponents([.hour, .minute], from: draft.hasDueDate ? draft.dueDate : Date())
-                var merged = dayComps
-                merged.hour = draft.isAllDay ? 9 : (prevTime.hour ?? 9)
-                merged.minute = draft.isAllDay ? 0 : (prevTime.minute ?? 0)
-                if let resolved = cal.date(from: merged) {
-                    draft.dueDate = resolved
-                    draft.hasDueDate = true
-                    onMutated()
-                }
-            }
-        )
+    private var displayedCalendarDate: Date {
+        draft.hasDueDate ? draft.dueDate : (draft.hasStartDate ? draft.startDate : fallbackDisplayDate)
     }
 
-    private func hourBinding(for keyPath: WritableKeyPath<TaskScheduleState, Date>) -> Binding<Int> {
-        Binding(
-            get: { tzCalendar.component(.hour, from: draft[keyPath: keyPath]) },
-            set: { newHour in
-                let cal = tzCalendar
-                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: draft[keyPath: keyPath])
-                comps.hour = newHour
-                if let d = cal.date(from: comps), d != draft[keyPath: keyPath] {
-                    draft[keyPath: keyPath] = d
-                    onMutated()
-                }
+    private func selectCalendarDate(_ next: Date) {
+        let cal = tzCalendar
+        let dayComps = cal.dateComponents([.year, .month, .day], from: next)
+        let prevTime = cal.dateComponents([.hour, .minute], from: draft.hasDueDate ? draft.dueDate : fallbackDisplayDate)
+        var merged = dayComps
+        merged.hour = draft.isAllDay ? 9 : (prevTime.hour ?? 9)
+        merged.minute = draft.isAllDay ? 0 : (prevTime.minute ?? 0)
+        if let resolved = cal.date(from: merged) {
+            let changed = !draft.hasDueDate || resolved != draft.dueDate
+            draft.dueDate = resolved
+            draft.hasDueDate = true
+            if changed {
+                onMutated()
             }
-        )
+        }
     }
 
-    private func minuteBinding(for keyPath: WritableKeyPath<TaskScheduleState, Date>) -> Binding<Int> {
-        Binding(
-            get: { tzCalendar.component(.minute, from: draft[keyPath: keyPath]) },
-            set: { newMin in
-                let cal = tzCalendar
-                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: draft[keyPath: keyPath])
-                comps.minute = newMin
-                if let d = cal.date(from: comps), d != draft[keyPath: keyPath] {
-                    draft[keyPath: keyPath] = d
-                    onMutated()
-                }
-            }
-        )
+    private var dueHourBinding: Binding<Int> {
+        VitalDatePopoverHelper.hourBinding(for: $draft.dueDate, timeZone: timeZone, onMutated: onMutated)
+    }
+
+    private var dueMinuteBinding: Binding<Int> {
+        VitalDatePopoverHelper.minuteBinding(for: $draft.dueDate, timeZone: timeZone, onMutated: onMutated)
     }
 
     private var unifiedReminderSelection: Binding<String> {
@@ -1117,7 +1257,7 @@ private struct VitalTaskSchedulePopoverContent: View {
     }
 
     var body: some View {
-        let dueMinutes = VitalTimeOptions.minuteChoices(including: minuteBinding(for: \.dueDate).wrappedValue)
+        let dueMinutes = VitalTimeOptions.minuteChoices(including: dueMinuteBinding.wrappedValue)
         let todayYmd = VitalDate.ymd(Date(), timeZone: timeZone)
         let currentDueYmd = draft.hasDueDate ? VitalDate.ymd(draft.dueDate, timeZone: timeZone) : nil
 
@@ -1130,11 +1270,12 @@ private struct VitalTaskSchedulePopoverContent: View {
                 presetChip("下周", active: currentDueYmd == offsetYmd(7)) { setDayOffset(7) }
             }
 
-            DatePicker("", selection: calendarDateBinding, displayedComponents: [.date])
-                .datePickerStyle(.graphical)
-                .labelsHidden()
-                .environment(\.timeZone, timeZone)
-                .tint(Theme.accent)
+            VitalGraphicalCalendarPicker(
+                date: displayedCalendarDate,
+                timeZone: timeZone,
+                onSelect: selectCalendarDate
+            )
+            .tint(Theme.accent)
 
             VitalDivider(style: .subtle)
 
@@ -1145,7 +1286,7 @@ private struct VitalTaskSchedulePopoverContent: View {
                 if draft.hasDueDate && !draft.isAllDay {
                     VitalDropdown(
                         options: (0..<24).map { VitalMenuOption(value: $0, label: String(format: "%02d时", $0)) },
-                        selection: hourBinding(for: \.dueDate),
+                        selection: dueHourBinding,
                         compact: true
                     )
                     .frame(width: 68)
@@ -1154,7 +1295,7 @@ private struct VitalTaskSchedulePopoverContent: View {
                         .foregroundStyle(Theme.muted)
                     VitalDropdown(
                         options: dueMinutes.map { VitalMenuOption(value: $0, label: String(format: "%02d分", $0)) },
-                        selection: minuteBinding(for: \.dueDate),
+                        selection: dueMinuteBinding,
                         compact: true
                     )
                     .frame(width: 68)
@@ -1298,13 +1439,12 @@ private struct VitalTaskSchedulePopoverContent: View {
     }
 
     private func setDayOffset(_ days: Int) {
-        let cal = tzCalendar
-        let targetDay = cal.date(byAdding: .day, value: days, to: cal.startOfDay(for: Date())) ?? Date()
-        var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
-        let timeComps = cal.dateComponents([.hour, .minute], from: draft.dueDate)
-        comps.hour = draft.isAllDay ? 9 : (timeComps.hour ?? 9)
-        comps.minute = draft.isAllDay ? 0 : (timeComps.minute ?? 0)
-        if let updated = cal.date(from: comps) {
+        if let updated = VitalDatePopoverHelper.dateBySettingDayOffset(
+            days,
+            preservingTimeFrom: draft.dueDate,
+            isAllDay: draft.isAllDay,
+            timeZone: timeZone
+        ) {
             draft.dueDate = updated
             draft.hasDueDate = true
             onMutated()
@@ -1627,6 +1767,7 @@ struct VitalTaskQuickAddBar: View {
     }
 
     private func submit() {
+        VitalMarkdownEditorRegistry.commitActiveIME()
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !submitting else { return }
         submitting = true

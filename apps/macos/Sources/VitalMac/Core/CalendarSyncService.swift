@@ -74,24 +74,72 @@ private final class EventKitWorker: @unchecked Sendable {
         return s
     }
 
-    private final class OnceBoolResume: @unchecked Sendable {
-        private let lock = NSLock()
-        private var resumed = false
-        private let continuation: CheckedContinuation<Bool, Never>
+    private final class OnceBoolWaiter: @unchecked Sendable {
+        private enum State {
+            case initial
+            case waiting(CheckedContinuation<Bool, Never>)
+            case earlyResult(Bool)
+            case resumed
+        }
 
-        init(_ continuation: CheckedContinuation<Bool, Never>) {
-            self.continuation = continuation
+        private let lock = NSLock()
+        private var state: State = .initial
+        private var timeoutItem: DispatchWorkItem?
+
+        func setContinuation(_ continuation: CheckedContinuation<Bool, Never>) -> Bool {
+            lock.lock()
+            switch state {
+            case .initial:
+                state = .waiting(continuation)
+                lock.unlock()
+                return true
+            case .earlyResult(let value):
+                state = .resumed
+                let item = timeoutItem
+                timeoutItem = nil
+                lock.unlock()
+                item?.cancel()
+                continuation.resume(returning: value)
+                return false
+            case .waiting, .resumed:
+                lock.unlock()
+                return false
+            }
+        }
+
+        func scheduleTimeout(seconds: Double, onTimeout: @escaping @Sendable () -> Bool) {
+            let item = DispatchWorkItem { [self] in
+                self.resume(onTimeout())
+            }
+            lock.lock()
+            switch state {
+            case .initial, .waiting:
+                timeoutItem = item
+                lock.unlock()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: item)
+            case .earlyResult, .resumed:
+                lock.unlock()
+            }
         }
 
         func resume(_ value: Bool) {
             lock.lock()
-            guard !resumed else {
-                lock.unlock()
-                return
+            let continuation: CheckedContinuation<Bool, Never>?
+            let item = timeoutItem
+            timeoutItem = nil
+            switch state {
+            case .initial:
+                state = .earlyResult(value)
+                continuation = nil
+            case .waiting(let c):
+                state = .resumed
+                continuation = c
+            case .earlyResult, .resumed:
+                continuation = nil
             }
-            resumed = true
             lock.unlock()
-            continuation.resume(returning: value)
+            item?.cancel()
+            continuation?.resume(returning: value)
         }
     }
 
@@ -101,18 +149,23 @@ private final class EventKitWorker: @unchecked Sendable {
 
     @MainActor
     func requestFullAccess() async -> Bool {
-        await withCheckedContinuation { continuation in
-            let once = OnceBoolResume(continuation)
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
-                once.resume(EKEventStore.authorizationStatus(for: .event) == .fullAccess)
-            }
-            permissionStore.requestFullAccessToEvents { granted, _ in
-                guard granted else { once.resume(false); return }
-                self.queue.async {
-                    self.store?.reset()
-                    once.resume(true)
+        let waiter = OnceBoolWaiter()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard waiter.setContinuation(continuation) else { return }
+                waiter.scheduleTimeout(seconds: 30) {
+                    EKEventStore.authorizationStatus(for: .event) == .fullAccess
+                }
+                permissionStore.requestFullAccessToEvents { granted, _ in
+                    guard granted else { waiter.resume(false); return }
+                    self.queue.async {
+                        self.store?.reset()
+                        waiter.resume(true)
+                    }
                 }
             }
+        } onCancel: {
+            waiter.resume(false)
         }
     }
 
@@ -194,14 +247,15 @@ private final class EventKitWorker: @unchecked Sendable {
                 var rows: [DeviceCalendarEventPayload] = []
                 var byKey: [String: DeviceCalendarEventPayload] = [:]
                 for event in matched {
-                    let title = (event.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !title.isEmpty, let eventStart = event.startDate else {
+                    guard let eventStart = event.startDate else {
                         continuation.resume(throwing: CalendarReadError.incomplete)
                         return
                     }
+                    let rawTitle = (event.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = rawTitle.isEmpty ? "(无标题)" : String(rawTitle.prefix(500))
                     let recurring = event.hasRecurrenceRules || event.isDetached
                     let dayDate = event.occurrenceDate ?? eventStart
-                    guard let key = VitalProtocol.makeCalendarKey(
+                    guard let baseKey = VitalProtocol.makeCalendarKey(
                         externalIdentifier: event.calendarItemExternalIdentifier,
                         eventIdentifier: event.eventIdentifier,
                         isRecurring: recurring,
@@ -217,19 +271,46 @@ private final class EventKitWorker: @unchecked Sendable {
                     if let eventEnd = event.endDate, eventEnd > eventStart {
                         endISO = VitalDate.formatISO(eventEnd)
                     }
-                    let row = DeviceCalendarEventPayload(
-                        key: key, title: String(title.prefix(500)), start: startISO,
+                    var resolvedKey = baseKey
+                    var resolvedRow = DeviceCalendarEventPayload(
+                        key: resolvedKey, title: title, start: startISO,
                         end: endISO, allDay: event.isAllDay
                     )
                     // An invitation may appear identically on multiple calendars.
-                    // Conflicting identities would make this snapshot ambiguous.
-                    if let previous = byKey[key] {
-                        if previous == row { continue }
-                        continuation.resume(throwing: CalendarReadError.incomplete)
-                        return
+                    // Two distinct occurrences sharing the same base key (e.g. multiple
+                    // recurrences on one day) are deterministically disambiguated.
+                    if let previous = byKey[resolvedKey] {
+                        if previous == resolvedRow { continue }
+                        let ts = String(Int(eventStart.timeIntervalSince1970))
+                        var accepted = false
+                        var duplicate = false
+                        for attempt in 0..<VitalProtocol.calendarEventCap {
+                            let disambiguator = attempt == 0 ? ts : "\(ts)-\(attempt + 1)"
+                            let candidateKey = VitalProtocol.disambiguatedCalendarKey(baseKey, disambiguator: disambiguator)
+                            let candidateRow = DeviceCalendarEventPayload(
+                                key: candidateKey, title: title, start: startISO,
+                                end: endISO, allDay: event.isAllDay
+                            )
+                            if let existing = byKey[candidateKey] {
+                                if existing == candidateRow {
+                                    duplicate = true
+                                    break
+                                }
+                                continue
+                            }
+                            resolvedKey = candidateKey
+                            resolvedRow = candidateRow
+                            accepted = true
+                            break
+                        }
+                        if duplicate { continue }
+                        guard accepted else {
+                            continuation.resume(throwing: CalendarReadError.incomplete)
+                            return
+                        }
                     }
-                    byKey[key] = row
-                    rows.append(row)
+                    byKey[resolvedKey] = resolvedRow
+                    rows.append(resolvedRow)
                 }
 
                 guard selectedCalendarIds.isSubset(of: s.calendars(for: .event).map(\.calendarIdentifier)) else {

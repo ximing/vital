@@ -820,9 +820,16 @@ extension MarkdownStyler {
 
 /// Public cache-management entry points for host apps (e.g. account switch, logout, or memory pressure).
 public enum MarkdownEngineCaches {
-    /// Clears all process-wide rendered-table, table-metadata, theme-key, and embedded-image caches.
+    /// Clears all process-wide parser, tokenizer, table, metadata, theme-key,
+    /// width-measurement, directive-glyph, and embedded-image caches, and removes
+    /// temporary file-drop artifacts.
     public static func clearAll() {
         MarkdownStyler.clearTableCaches()
         EmbeddedImageCache.shared.clear()
+        MarkdownTokenizer.clearCaches()
+        BlockParser.clearCaches()
+        HeadingHelpers.clearCaches()
+        MarkdownASTStyler.clearCaches()
+        NativeTextView.clearDropTempFiles()
     }
 }

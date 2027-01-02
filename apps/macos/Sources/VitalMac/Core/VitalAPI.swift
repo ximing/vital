@@ -39,14 +39,55 @@ struct JSONPatch: Sendable {
     }
 }
 
+/// Refuses HTTP redirects so 307/308 responses cannot leak Bearer tokens, passwords,
+/// refresh tokens, or request payloads to third-party origins.
+final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 final class VitalAPI: @unchecked Sendable {
+    private static let defaultSessionDelegate = NoRedirectSessionDelegate()
+
+    private static let pathSegmentAllowed = CharacterSet.urlPathAllowed
+        .subtracting(CharacterSet(charactersIn: "/?#%"))
+
+    private static func pathSegment(_ raw: String) throws -> String {
+        guard !raw.isEmpty, raw != ".", raw != ".." else {
+            throw VitalError.invalidURL
+        }
+        for scalar in raw.unicodeScalars {
+            if scalar == "/" || scalar == "\\" || scalar == "?" || scalar == "#" {
+                throw VitalError.invalidURL
+            }
+            if CharacterSet.whitespacesAndNewlines.contains(scalar)
+                || CharacterSet.controlCharacters.contains(scalar) {
+                throw VitalError.invalidURL
+            }
+        }
+        guard let encoded = raw.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed),
+              !encoded.isEmpty else {
+            throw VitalError.invalidURL
+        }
+        return encoded
+    }
+
     static let defaultSession: URLSession = {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 60
+        cfg.urlCache = nil
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false
-        return URLSession(configuration: cfg)
+        cfg.urlCredentialStorage = nil
+        return URLSession(configuration: cfg, delegate: defaultSessionDelegate, delegateQueue: nil)
     }()
 
     let origin: String
@@ -86,7 +127,7 @@ final class VitalAPI: @unchecked Sendable {
         return _refreshToken
     }
 
-    func updateTokens(access: String, refresh: String?) {
+    private func updateTokens(access: String, refresh: String?) {
         lock.lock()
         _accessToken = access
         if let refresh, !refresh.isEmpty {
@@ -181,7 +222,7 @@ final class VitalAPI: @unchecked Sendable {
     /// Proactively refreshes the access token using the same single-flight lock (used by WS 4401 recovery).
     /// Only invalidates the stored session on explicit auth rejection (401/403/400), never on transient network or 5xx errors.
     @discardableResult
-    func forceRefreshSession(ifMatching sentToken: String? = nil) async throws -> AuthResponse? {
+    private func forceRefreshSession(ifMatching sentToken: String? = nil) async throws -> AuthResponse? {
         guard !refreshToken.isEmpty else {
             onAuthInvalidated?()
             throw VitalError.unauthorized
@@ -325,7 +366,7 @@ final class VitalAPI: @unchecked Sendable {
         }
     }
 
-    func requestVoid(
+    private func requestVoid(
         method: String,
         path: String,
         query: [URLQueryItem] = [],
@@ -414,7 +455,7 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func getOutcomeDetail(id: String) async throws -> OutcomeDetail {
-        try await request(path: "/api/v1/outcomes/\(id)/detail")
+        try await request(path: "/api/v1/outcomes/\(try Self.pathSegment(id))/detail")
     }
 
     /// Returns the latest valid access token after ensuring a refresh if `failedToken` is still active.
@@ -437,15 +478,15 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func patchOutcome(id: String, name: String) async throws -> VitalOutcome {
-        try await request(method: "PATCH", path: "/api/v1/outcomes/\(id)", bodyDict: ["name": name])
+        try await request(method: "PATCH", path: "/api/v1/outcomes/\(try Self.pathSegment(id))", bodyDict: ["name": name])
     }
 
     func closeOutcome(id: String) async throws -> VitalOutcome {
-        try await request(method: "POST", path: "/api/v1/outcomes/\(id)/close", bodyDict: [:])
+        try await request(method: "POST", path: "/api/v1/outcomes/\(try Self.pathSegment(id))/close", bodyDict: [:])
     }
 
     func reopenOutcome(id: String) async throws -> VitalOutcome {
-        try await request(method: "POST", path: "/api/v1/outcomes/\(id)/reopen", bodyDict: [:])
+        try await request(method: "POST", path: "/api/v1/outcomes/\(try Self.pathSegment(id))/reopen", bodyDict: [:])
     }
 
     // MARK: - Lists & Tags
@@ -461,11 +502,11 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func patchList(id: String, name: String) async throws -> VitalList {
-        try await request(method: "PATCH", path: "/api/v1/lists/\(id)", bodyDict: ["name": name])
+        try await request(method: "PATCH", path: "/api/v1/lists/\(try Self.pathSegment(id))", bodyDict: ["name": name])
     }
 
     func deleteList(id: String) async throws {
-        try await requestVoid(method: "DELETE", path: "/api/v1/lists/\(id)")
+        try await requestVoid(method: "DELETE", path: "/api/v1/lists/\(try Self.pathSegment(id))")
     }
 
     func listTags() async throws -> TagCollection {
@@ -498,7 +539,7 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func getTask(id: String) async throws -> VitalTask {
-        try await request(path: "/api/v1/tasks/\(id)")
+        try await request(path: "/api/v1/tasks/\(try Self.pathSegment(id))")
     }
 
     func createTask(_ body: TaskCreateRequest, idempotencyKey: String) async throws -> VitalTask {
@@ -518,20 +559,20 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func patchTask(id: String, body: JSONPatch) async throws -> VitalTask {
-        try await requestRawBody(method: "PATCH", path: "/api/v1/tasks/\(id)", bodyData: body.data)
+        try await requestRawBody(method: "PATCH", path: "/api/v1/tasks/\(try Self.pathSegment(id))", bodyData: body.data)
     }
 
     func deleteTask(id: String) async throws {
-        try await requestVoid(method: "DELETE", path: "/api/v1/tasks/\(id)")
+        try await requestVoid(method: "DELETE", path: "/api/v1/tasks/\(try Self.pathSegment(id))")
     }
 
     func restoreTask(id: String) async throws -> VitalTask {
-        try await request(method: "POST", path: "/api/v1/tasks/\(id)/restore", bodyDict: [:])
+        try await request(method: "POST", path: "/api/v1/tasks/\(try Self.pathSegment(id))/restore", bodyDict: [:])
     }
 
     func completeTask(id: String, idempotencyKey: String) async throws -> CompleteTaskResponse {
         try await request(
-            method: "POST", path: "/api/v1/tasks/\(id)/complete", bodyDict: [:],
+            method: "POST", path: "/api/v1/tasks/\(try Self.pathSegment(id))/complete", bodyDict: [:],
             extraHeaders: ["Idempotency-Key": idempotencyKey]
         )
     }
@@ -539,7 +580,7 @@ final class VitalAPI: @unchecked Sendable {
     func uncompleteTask(id: String, completionId: String) async throws -> VitalTask {
         try await request(
             method: "POST",
-            path: "/api/v1/tasks/\(id)/uncomplete",
+            path: "/api/v1/tasks/\(try Self.pathSegment(id))/uncomplete",
             bodyDict: ["completionId": completionId]
         )
     }
@@ -574,15 +615,11 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func getInbox(id: String) async throws -> InboxItem {
-        try await request(path: "/api/v1/inbox/\(id)")
+        try await request(path: "/api/v1/inbox/\(try Self.pathSegment(id))")
     }
 
     func getInboxMarkdown(id: String) async throws -> InboxMarkdownResponse {
-        try await request(path: "/api/v1/inbox/\(id)/markdown")
-    }
-
-    func extractInbox(url: String) async throws -> InboxExtractPreview {
-        try await request(method: "POST", path: "/api/v1/inbox/extract", bodyDict: ["url": url])
+        try await request(path: "/api/v1/inbox/\(try Self.pathSegment(id))/markdown")
     }
 
     /// Uses async `/api/v1/inbox/extract-jobs` so slow articles don't hit 20s timeout and preserves raw `contentJson`.
@@ -598,6 +635,7 @@ final class VitalAPI: @unchecked Sendable {
               let jobId = job["id"] as? String else {
             return nil
         }
+        let safeJobId = try Self.pathSegment(jobId)
         for _ in 0..<20 {
             let status = (job["status"] as? String) ?? ""
             if status == "succeeded" {
@@ -610,7 +648,7 @@ final class VitalAPI: @unchecked Sendable {
             if Task.isCancelled { throw VitalError.cancelled }
             let (pollData, pollHttp) = try await performWithRefresh(
                 method: "GET",
-                path: "/api/v1/inbox/extract-jobs/\(jobId)"
+                path: "/api/v1/inbox/extract-jobs/\(safeJobId)"
             )
             guard (200..<300).contains(pollHttp.statusCode),
                   let updated = try? JSONSerialization.jsonObject(with: pollData) as? [String: Any] else {
@@ -628,27 +666,28 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func patchInbox(id: String, body: JSONPatch) async throws -> InboxItem {
-        try await requestRawBody(method: "PATCH", path: "/api/v1/inbox/\(id)", bodyData: body.data)
+        try await requestRawBody(method: "PATCH", path: "/api/v1/inbox/\(try Self.pathSegment(id))", bodyData: body.data)
     }
 
     func patchInboxAssets(id: String, assets: InboxAssetPatch) async throws -> InboxItem {
-        try await requestEncodable(method: "PATCH", path: "/api/v1/inbox/\(id)/assets", body: assets)
+        try await requestEncodable(method: "PATCH", path: "/api/v1/inbox/\(try Self.pathSegment(id))/assets", body: assets)
     }
 
     // MARK: - Uploads (Multipart Presign)
 
     func abortUpload(id: String) async {
+        guard let safeId = try? Self.pathSegment(id) else { return }
         if Task.isCancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:], allowRefresh: false)
+                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(safeId)/abort", bodyDict: [:], allowRefresh: false)
             }
             return
         }
         do {
-            try await requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:], allowRefresh: false)
+            try await requestVoid(method: "POST", path: "/api/v1/uploads/\(safeId)/abort", bodyDict: [:], allowRefresh: false)
         } catch VitalError.cancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(id)/abort", bodyDict: [:], allowRefresh: false)
+                try? await self.requestVoid(method: "POST", path: "/api/v1/uploads/\(safeId)/abort", bodyDict: [:], allowRefresh: false)
             }
         } catch {
             // Best-effort multipart abort cleanup
@@ -656,17 +695,18 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func discardUpload(id: String) async {
+        guard let safeId = try? Self.pathSegment(id) else { return }
         if Task.isCancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)", allowRefresh: false)
+                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(safeId)", allowRefresh: false)
             }
             return
         }
         do {
-            try await requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)", allowRefresh: false)
+            try await requestVoid(method: "DELETE", path: "/api/v1/uploads/\(safeId)", allowRefresh: false)
         } catch VitalError.cancelled {
             Task.detached(priority: .utility) { [self] in
-                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(id)", allowRefresh: false)
+                try? await self.requestVoid(method: "DELETE", path: "/api/v1/uploads/\(safeId)", allowRefresh: false)
             }
         } catch {
             // Best-effort orphan upload cleanup
@@ -682,6 +722,7 @@ final class VitalAPI: @unchecked Sendable {
             path: "/api/v1/uploads",
             bodyDict: ["mime": mime, "size": data.count, "filename": filename]
         )
+        let safeUploadId = try Self.pathSegment(initResp.id)
         guard initResp.partSize > 0, initResp.totalParts > 0 else {
             await abortUpload(id: initResp.id)
             throw VitalError.network("服务端返回的分片参数无效")
@@ -695,10 +736,15 @@ final class VitalAPI: @unchecked Sendable {
                 let chunk = data.subdata(in: start..<end)
                 let presigned: PartPresignResponse = try await request(
                     method: "POST",
-                    path: "/api/v1/uploads/\(initResp.id)/parts/\(partNumber)",
+                    path: "/api/v1/uploads/\(safeUploadId)/parts/\(partNumber)",
                     bodyDict: [:]
                 )
-                guard let putURL = URL(string: presigned.url) else { throw VitalError.invalidURL }
+                guard let putURL = URL(string: presigned.url),
+                      let putScheme = putURL.scheme?.lowercased(),
+                      let putHost = putURL.host, !putHost.isEmpty,
+                      putScheme == "https" || (putScheme == "http" && VitalProtocol.isLoopbackHost(putHost)) else {
+                    throw VitalError.invalidURL
+                }
                 var putReq = URLRequest(url: putURL)
                 putReq.httpMethod = "PUT"
                 putReq.setValue(mime, forHTTPHeaderField: "Content-Type")
@@ -727,7 +773,7 @@ final class VitalAPI: @unchecked Sendable {
             }
             return try await request(
                 method: "POST",
-                path: "/api/v1/uploads/\(initResp.id)/complete",
+                path: "/api/v1/uploads/\(safeUploadId)/complete",
                 bodyDict: ["parts": completedParts]
             )
         } catch {
@@ -739,24 +785,24 @@ final class VitalAPI: @unchecked Sendable {
     func bindUpload(id: String, ownerType: String, ownerId: String) async throws {
         try await requestVoid(
             method: "POST",
-            path: "/api/v1/uploads/\(id)/bind",
+            path: "/api/v1/uploads/\(try Self.pathSegment(id))/bind",
             bodyDict: ["ownerType": ownerType, "ownerId": ownerId]
         )
     }
 
     func getUploadUrl(id: String) async throws -> UploadUrlResponse {
-        try await request(path: "/api/v1/uploads/\(id)/url")
+        try await request(path: "/api/v1/uploads/\(try Self.pathSegment(id))/url")
     }
 
     func deleteInbox(id: String) async throws {
-        try await requestVoid(method: "DELETE", path: "/api/v1/inbox/\(id)")
+        try await requestVoid(method: "DELETE", path: "/api/v1/inbox/\(try Self.pathSegment(id))")
     }
 
     func convertInbox(id: String, listId: String? = nil, title: String? = nil) async throws -> ConvertInboxResponse {
         var body: [String: Any] = [:]
         if let listId { body["listId"] = listId }
         if let title { body["title"] = title }
-        return try await request(method: "POST", path: "/api/v1/inbox/\(id)/convert", bodyDict: body)
+        return try await request(method: "POST", path: "/api/v1/inbox/\(try Self.pathSegment(id))/convert", bodyDict: body)
     }
 
     // MARK: - Habits & Energy
@@ -789,18 +835,18 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func patchHabit(id: String, body: JSONPatch) async throws -> VitalHabit {
-        try await requestRawBody(method: "PATCH", path: "/api/v1/habits/\(id)", bodyData: body.data)
+        try await requestRawBody(method: "PATCH", path: "/api/v1/habits/\(try Self.pathSegment(id))", bodyData: body.data)
     }
 
     func tickHabit(id: String, day: String, idempotencyKey: String) async throws -> VitalHabit {
         try await requestEncodable(
-            path: "/api/v1/habits/\(id)/tick", body: ["day": day],
+            path: "/api/v1/habits/\(try Self.pathSegment(id))/tick", body: ["day": day],
             extraHeaders: ["Idempotency-Key": idempotencyKey]
         )
     }
 
     func deleteHabit(id: String) async throws {
-        try await requestVoid(method: "DELETE", path: "/api/v1/habits/\(id)")
+        try await requestVoid(method: "DELETE", path: "/api/v1/habits/\(try Self.pathSegment(id))")
     }
 
     func listEnergyLogs(date: String) async throws -> EnergyLogList {
@@ -836,36 +882,36 @@ final class VitalAPI: @unchecked Sendable {
     }
 
     func getReport(id: String) async throws -> VitalReport {
-        try await request(path: "/api/v1/reports/\(id)")
+        try await request(path: "/api/v1/reports/\(try Self.pathSegment(id))")
     }
 
     func getReportReview(id: String) async throws -> ReportReview {
-        try await request(path: "/api/v1/reports/\(id)/review")
+        try await request(path: "/api/v1/reports/\(try Self.pathSegment(id))/review")
     }
 
     func patchReport(id: String, revision: Int, title: String?, bodyMd: String?) async throws -> VitalReport {
         var body: [String: Any] = ["revision": revision]
         if let title { body["title"] = title }
         if let bodyMd { body["bodyMd"] = bodyMd }
-        return try await request(method: "PATCH", path: "/api/v1/reports/\(id)", bodyDict: body)
+        return try await request(method: "PATCH", path: "/api/v1/reports/\(try Self.pathSegment(id))", bodyDict: body)
     }
 
     func fillReport(id: String, revision: Int) async throws -> VitalReport {
-        try await request(method: "POST", path: "/api/v1/reports/\(id)/fill", bodyDict: ["revision": revision])
+        try await request(method: "POST", path: "/api/v1/reports/\(try Self.pathSegment(id))/fill", bodyDict: ["revision": revision])
     }
 
     func generateReport(id: String) async throws -> ReportGenerateTrigger {
-        try await request(method: "POST", path: "/api/v1/reports/\(id)/generate", bodyDict: [:])
+        try await request(method: "POST", path: "/api/v1/reports/\(try Self.pathSegment(id))/generate", bodyDict: [:])
     }
 
     // MARK: - AI Task Draft & Agent Actions
 
     func getTaskDraft(id: String) async throws -> TaskDraftTrigger {
-        try await request(path: "/api/v1/tasks/\(id)/draft")
+        try await request(path: "/api/v1/tasks/\(try Self.pathSegment(id))/draft")
     }
 
     func requestTaskDraft(id: String) async throws -> TaskDraftTrigger {
-        try await request(method: "POST", path: "/api/v1/tasks/\(id)/draft", bodyDict: [:])
+        try await request(method: "POST", path: "/api/v1/tasks/\(try Self.pathSegment(id))/draft", bodyDict: [:])
     }
 
     func listAgentActions(
@@ -886,7 +932,7 @@ final class VitalAPI: @unchecked Sendable {
     func sendAgentActionFeedback(id: String, feedback: String) async throws {
         try await requestVoid(
             method: "POST",
-            path: "/api/v1/agent/actions/\(id)/feedback",
+            path: "/api/v1/agent/actions/\(try Self.pathSegment(id))/feedback",
             bodyDict: ["feedback": feedback]
         )
     }
@@ -906,10 +952,6 @@ final class VitalAPI: @unchecked Sendable {
         var body: [String: Any] = ["q": clamped, "limit": limit]
         if let types { body["types"] = types }
         return try await request(method: "POST", path: "/api/v1/search", bodyDict: body)
-    }
-
-    func getSyncHead() async throws -> SyncHead {
-        try await request(path: "/api/v1/sync/head")
     }
 
     func getSyncChanges(since: String, limit: Int = 200) async throws -> SyncChanges {

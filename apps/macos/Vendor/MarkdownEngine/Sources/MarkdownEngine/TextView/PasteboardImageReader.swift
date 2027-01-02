@@ -23,6 +23,21 @@ public enum PasteboardImageReader {
         imageFileURL(from: pasteboard) != nil || imageData(from: pasteboard) != nil
     }
 
+    /// Lightweight check for menu/UI validation: inspects only advertised
+    /// pasteboard types and file URL extensions without reading image bytes
+    /// or decoding/re-encoding bitmaps.
+    public static func hasPastableImageType(on pasteboard: NSPasteboard) -> Bool {
+        if let types = pasteboard.types {
+            for type in types {
+                if type == .png || type == .tiff { return true }
+                if let utType = UTType(type.rawValue), utType.conforms(to: .image) {
+                    return true
+                }
+            }
+        }
+        return imageFileURL(from: pasteboard) != nil
+    }
+
     /// First file URL on the pasteboard whose extension maps to an image
     /// `UTType`, or `nil` if no such URL is present.
     public static func imageFileURL(from pasteboard: NSPasteboard) -> URL? {

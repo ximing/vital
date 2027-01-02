@@ -221,6 +221,12 @@ extension NativeTextView {
         return frame?.offsetBy(dx: origin.x, dy: origin.y)
     }
 
+    /// Removes all temporary `MarkdownEngineDrop-*` directories/files created
+    /// in the system temporary directory (e.g. on logout or cache purge).
+    nonisolated static func clearDropTempFiles() {
+        DraggedFiles.clearTempFiles()
+    }
+
     /// Over a block, the insertion point AppKit just placed moves to the block's edge.
     private func placeDragIndicator(for sender: NSDraggingInfo) {
         guard let edge = fileDropTarget(at: convert(sender.draggingLocation, from: nil)).edge else { return }
@@ -303,6 +309,20 @@ struct DraggedFiles {
 
     private static let dropFolderPrefix = "MarkdownEngineDrop-"
     private static let dropFolderTTL: TimeInterval = 300
+
+    /// Removes all `MarkdownEngineDrop-*` entries in `FileManager.default.temporaryDirectory`.
+    static func clearTempFiles() {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+        guard let entries = try? fm.contentsOfDirectory(
+            at: tempDir,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else { return }
+        for entry in entries where entry.lastPathComponent.hasPrefix(dropFolderPrefix) {
+            try? fm.removeItem(at: entry)
+        }
+    }
 
     private enum PendingImagePayload: Sendable {
         case png(Data)

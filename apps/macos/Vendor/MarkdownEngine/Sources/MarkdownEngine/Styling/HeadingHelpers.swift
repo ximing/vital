@@ -47,4 +47,9 @@ enum HeadingHelpers {
         widthCache.setObject(NSNumber(value: Double(width)), forKey: key)
         return width
     }
+
+    /// Thread-safe purge of cached string-width measurements.
+    static func clearCaches() {
+        widthCache.removeAllObjects()
+    }
 }

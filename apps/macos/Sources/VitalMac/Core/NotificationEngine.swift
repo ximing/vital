@@ -5,6 +5,9 @@ import UserNotifications
 /// received via WebSocket or local due-time scanning (supporting `custom`, `offset`, and `due` reminders).
 @MainActor
 final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
+    static let reminderCategoryId = "vital.reminder"
+
+    var activeAccountScope: String?
     var onOpenURL: ((String) -> Void)?
     var onTriggerStickyAlert: ((StickyAlertItem) -> Void)?
 
@@ -19,13 +22,32 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         super.init()
         if isBundledApp {
             UNUserNotificationCenter.current().delegate = self
+            registerNotificationCategories()
         }
     }
 
+    private func registerNotificationCategories() {
+        guard isBundledApp else { return }
+        let category = UNNotificationCategory(
+            identifier: Self.reminderCategoryId,
+            actions: [],
+            intentIdentifiers: [],
+            hiddenPreviewsBodyPlaceholder: "Vital 提醒",
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([category])
+    }
+
     func reset() {
+        activeAccountScope = nil
         shownOrder.removeAll()
         shownSet.removeAll()
         recentTaskAlertAt.removeAll()
+        if isBundledApp {
+            let center = UNUserNotificationCenter.current()
+            center.removeAllDeliveredNotifications()
+            center.removeAllPendingNotificationRequests()
+        }
     }
 
     func loadShownKeys(_ keys: [String]) {
@@ -39,6 +61,7 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
 
     func requestPermission() async -> Bool {
         guard isBundledApp else { return false }
+        registerNotificationCategories()
         do {
             return try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
         } catch {
@@ -74,7 +97,12 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
             content.title = alert.title
             content.body = alert.body
             content.sound = .default
-            content.userInfo = ["url": alert.url]
+            content.categoryIdentifier = Self.reminderCategoryId
+            var userInfo: [AnyHashable: Any] = ["url": alert.url]
+            if let scope = activeAccountScope {
+                userInfo["accountScope"] = scope
+            }
+            content.userInfo = userInfo
             let request = UNNotificationRequest(identifier: alert.id, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request)
         }
@@ -114,14 +142,7 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
               startMins != endMins else {
             return false
         }
-        let cal: Calendar
-        if let calendar {
-            cal = calendar
-        } else {
-            var c = Calendar(identifier: .gregorian)
-            c.timeZone = timeZone
-            cal = c
-        }
+        let cal = calendar ?? VitalDate.gregorianCalendar(in: timeZone)
         let comps = cal.dateComponents([.hour, .minute], from: now)
         let cur = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
         if startMins < endMins {
@@ -144,8 +165,7 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         guard let due = VitalDate.parseISO(task.dueAt) else { return nil }
         if !task.isAllDay { return due }
         let tz = TimeZone(identifier: task.timezone) ?? fallbackTimeZone
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = tz
+        let cal = VitalDate.gregorianCalendar(in: tz)
         let mins = parseHHMMToMinutes(allDayNotifyTime) ?? (9 * 60)
         var comps = cal.dateComponents([.year, .month, .day], from: due)
         comps.hour = mins / 60
@@ -260,8 +280,15 @@ final class NotificationEngine: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let url = (response.notification.request.content.userInfo["url"] as? String) ?? "/today"
-        await MainActor.run { self.onOpenURL?(url) }
+        let userInfo = response.notification.request.content.userInfo
+        let url = (userInfo["url"] as? String) ?? "/today"
+        let notifScope = userInfo["accountScope"] as? String
+        await MainActor.run {
+            if let notifScope, notifScope != self.activeAccountScope {
+                return
+            }
+            self.onOpenURL?(url)
+        }
     }
 
     nonisolated func userNotificationCenter(

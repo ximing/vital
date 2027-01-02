@@ -104,6 +104,15 @@ enum BlockParser {
         cacheLock.lock(); cachedChars = chars; cachedBlocks = blocks; cachedFingerprint = fingerprint; cacheLock.unlock()
     }
 
+    /// Thread-safe purge of the cached UTF-16 buffer and parsed block list.
+    static func clearCaches() {
+        cacheLock.lock()
+        cachedChars = nil
+        cachedBlocks = nil
+        cachedFingerprint = ""
+        cacheLock.unlock()
+    }
+
     private static func equalBuffers(_ a: [unichar], _ b: [unichar]) -> Bool {
         guard a.count == b.count else { return false }
         if a.isEmpty { return true }

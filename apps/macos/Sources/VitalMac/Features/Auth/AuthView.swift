@@ -20,31 +20,71 @@ struct AuthView: View {
     @State private var manualCode: String = ""
     @State private var showManualCode: Bool = false
     @State private var showServerConfig: Bool = false
+    @State private var resources = AuthViewResources()
 
-    private static let sharedCIContext = CIContext()
+    /// Instance-scoped lazy cache so CoreImage Metal GPU context and hero bitmaps are allocated on demand
+    /// and released immediately once `AuthView` unmounts after sign-in.
+    @MainActor
+    private final class AuthViewResources {
+        private var cachedCIContext: CIContext?
+        private var cachedDarkHero: NSImage?
+        private var loadedDarkHero = false
+        private var cachedLightHero: NSImage?
+        private var loadedLightHero = false
 
-    private static let heroDarkImage: NSImage? = loadBundledArtwork(named: "auth-hero-dark")
-    private static let heroLightImage: NSImage? = loadBundledArtwork(named: "auth-hero-light")
+        var ciContext: CIContext {
+            if let existing = cachedCIContext { return existing }
+            let created = CIContext()
+            cachedCIContext = created
+            return created
+        }
 
-    private static func loadBundledArtwork(named name: String) -> NSImage? {
-        for ext in ["jpg", "png"] {
-            if let path = Bundle.main.path(forResource: name, ofType: ext),
-               let img = NSImage(contentsOfFile: path) {
-                return img
+        func heroImage(for colorScheme: ColorScheme) -> NSImage? {
+            if colorScheme == .dark {
+                if !loadedDarkHero {
+                    loadedDarkHero = true
+                    cachedDarkHero = Self.loadBundledArtwork(named: "auth-hero-dark")
+                }
+                return cachedDarkHero
+            } else {
+                if !loadedLightHero {
+                    loadedLightHero = true
+                    cachedLightHero = Self.loadBundledArtwork(named: "auth-hero-light")
+                }
+                return cachedLightHero
             }
         }
-        // Development / offscreen preview fallback when running directly via SwiftPM/swiftc outside `.app`
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // Auth
-            .deletingLastPathComponent() // Features
-            .deletingLastPathComponent() // VitalMac
-            .deletingLastPathComponent() // Sources
-            .deletingLastPathComponent() // apps/macos
-            .appendingPathComponent("Resources/\(name).jpg")
-        if let img = NSImage(contentsOf: sourceURL) {
-            return img
+
+        func releaseAll() {
+            cachedCIContext = nil
+            cachedDarkHero = nil
+            loadedDarkHero = false
+            cachedLightHero = nil
+            loadedLightHero = false
         }
-        return nil
+
+        private static func loadBundledArtwork(named name: String) -> NSImage? {
+            for ext in ["jpg", "png"] {
+                if let path = Bundle.main.path(forResource: name, ofType: ext),
+                   let img = NSImage(contentsOfFile: path) {
+                    return img
+                }
+            }
+            #if DEBUG
+            // Development / offscreen preview fallback when running directly via SwiftPM/swiftc outside `.app`
+            let sourceURL = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent() // Auth
+                .deletingLastPathComponent() // Features
+                .deletingLastPathComponent() // VitalMac
+                .deletingLastPathComponent() // Sources
+                .deletingLastPathComponent() // apps/macos
+                .appendingPathComponent("Resources/\(name).jpg")
+            if let img = NSImage(contentsOf: sourceURL) {
+                return img
+            }
+            #endif
+            return nil
+        }
     }
 
     @State private var qrTicket: QrLoginTicket?
@@ -227,12 +267,13 @@ struct AuthView: View {
         .onDisappear {
             stopQrFlow()
             probeTask?.cancel()
+            resources.releaseAll()
         }
     }
 
     @ViewBuilder
     private var heroArtwork: some View {
-        let artwork = (colorScheme == .dark) ? Self.heroDarkImage : Self.heroLightImage
+        let artwork = resources.heroImage(for: colorScheme)
         Group {
             if let artwork {
                 Image(nsImage: artwork)
@@ -498,7 +539,7 @@ struct AuthView: View {
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = Self.sharedCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cgImage = resources.ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return NSImage(cgImage: cgImage, size: NSSize(width: 152, height: 152))
     }
 }

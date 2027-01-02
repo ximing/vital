@@ -14,6 +14,26 @@ enum UpdateChecker {
         let assets: [Asset]
     }
 
+    private static let allowedReleaseHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    ]
+
+    private static func validatedReleaseURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.user == nil,
+              url.password == nil,
+              let host = url.host?.lowercased(),
+              allowedReleaseHosts.contains(host) else {
+            return nil
+        }
+        return url
+    }
+
     static var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.34.1"
     }
@@ -50,8 +70,9 @@ enum UpdateChecker {
             return n.hasSuffix(".dmg") && n.contains("native")
         }
 
-        let htmlURL = URL(string: rel.html_url) ?? URL(string: "https://github.com/\(VitalProtocol.githubRepo)/releases")!
-        let dlURL = preferredAsset.flatMap { URL(string: $0.browser_download_url) }
+        let fallbackReleasesURL = URL(string: "https://github.com/\(VitalProtocol.githubRepo)/releases")!
+        let htmlURL = validatedReleaseURL(rel.html_url) ?? fallbackReleasesURL
+        let dlURL = preferredAsset.flatMap { validatedReleaseURL($0.browser_download_url) }
         return ReleaseUpdateInfo(
             version: rel.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV")),
             tagName: rel.tag_name,

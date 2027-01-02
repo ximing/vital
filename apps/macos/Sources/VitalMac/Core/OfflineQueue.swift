@@ -136,7 +136,7 @@ extension OfflineOperation {
             guard let title = payload["title"], !title.isEmpty else { throw Self.invalidPayload }
             var body: [String: Any] = ["title": title, "source": "manual"]
             if let url = payload["url"] {
-                guard let clean = VitalStore.normalizedWebURL(url) else { throw Self.invalidPayload }
+                guard let clean = VitalProtocol.normalizedWebURL(url) else { throw Self.invalidPayload }
                 body["originalUrl"] = clean
             }
             if let md = payload["markdown"], !md.isEmpty { body["markdown"] = md }

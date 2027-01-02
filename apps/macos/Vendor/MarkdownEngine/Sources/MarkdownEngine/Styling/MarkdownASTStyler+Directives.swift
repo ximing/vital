@@ -215,4 +215,9 @@ extension MarkdownASTStyler {
         cache.countLimit = 512
         return cache
     }()
+
+    /// Thread-safe purge of cached directive glyph bitmaps.
+    static func clearCaches() {
+        glyphCache.removeAllObjects()
+    }
 }

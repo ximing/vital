@@ -12,6 +12,7 @@ extension NativeTextView {
     private static let pastableTextExtensions: Set<String> = [
         "md", "markdown", "mdown", "mkd", "txt", "text"
     ]
+    private static let maxPastableFileBytes = 2_000_000
 
     override func paste(_ sender: Any?) {
         guard isEditable else {
@@ -187,14 +188,57 @@ extension NativeTextView {
 
     /// Reads the textual content of a pasted markdown/text file URL — the
     /// fallback that makes iOS Universal Clipboard pastes useful.
+    /// Resolves symlinks first, verifies extension + regular-file + size cap
+    /// (2 MB), and reads bounded bytes via `FileHandle`.
     private func textFromPastedFileURL(pasteboard: NSPasteboard) -> String? {
-        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] ?? []
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true
+        ]
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
         for url in urls where url.isFileURL {
             guard Self.pastableTextExtensions.contains(url.pathExtension.lowercased()) else { continue }
-            if let s = try? String(contentsOf: url, encoding: .utf8) { return s }
-            if let s = try? String(contentsOf: url) { return s }
+            let resolved = url.resolvingSymlinksInPath()
+            guard resolved.isFileURL,
+                  Self.pastableTextExtensions.contains(resolved.pathExtension.lowercased()) else {
+                continue
+            }
+            guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true,
+                  (values.fileSize ?? 0) <= Self.maxPastableFileBytes else {
+                continue
+            }
+            guard let handle = try? FileHandle(forReadingFrom: resolved) else { continue }
+            defer { try? handle.close() }
+            guard let data = try? handle.read(upToCount: Self.maxPastableFileBytes + 1),
+                  data.count <= Self.maxPastableFileBytes else {
+                continue
+            }
+            if let s = String(data: data, encoding: .utf8) { return s }
+            var converted: NSString?
+            if NSString.stringEncoding(
+                for: data,
+                encodingOptions: nil,
+                convertedString: &converted,
+                usedLossyConversion: nil
+            ) != 0, let s = converted as String? {
+                return s
+            }
         }
         return nil
+    }
+
+    /// Lightweight check for menu validation: inspects only pasteboard file URL
+    /// extensions without touching the filesystem or reading file contents.
+    private static func hasPastableTextFileURL(on pasteboard: NSPasteboard) -> Bool {
+        guard pasteboard.availableType(from: [.fileURL]) != nil else { return false }
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true
+        ]
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
+        return urls.contains {
+            $0.isFileURL && pastableTextExtensions.contains($0.pathExtension.lowercased())
+        }
     }
 
     func sanitizePastedText(_ s: String) -> String {
@@ -217,10 +261,13 @@ extension NativeTextView {
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if let undoState = validateUndoItem(item) { return undoState }
-        if item.action == #selector(paste(_:)) {
+        if item.action == #selector(paste(_:)), isEditable {
             let pasteboard = NSPasteboard.general
-            if PasteboardImageReader.canPasteImage(from: pasteboard) { return true }
-            if textFromPastedFileURL(pasteboard: pasteboard) != nil { return true }
+            if pasteboard.availableType(from: [MarkdownPasteboardWriter.markdownType, .string, .html]) != nil {
+                return true
+            }
+            if PasteboardImageReader.hasPastableImageType(on: pasteboard) { return true }
+            if Self.hasPastableTextFileURL(on: pasteboard) { return true }
         }
         return super.validateUserInterfaceItem(item)
     }

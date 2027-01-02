@@ -53,7 +53,7 @@ public struct DirectiveRegistrySettings: Sendable, Equatable {
 
 /// Precompiled directive rules. Built once per parse entry from the
 /// configuration, exactly like `ExtensionRegistry`.
-struct DirectiveRegistry {
+struct DirectiveRegistry: Sendable {
 
     /// Directive nodes are represented in the AST as extension-shaped nodes
     /// (`InlineNode.ext`) whose id carries this prefix. That gives directives
@@ -73,7 +73,7 @@ struct DirectiveRegistry {
         nodeID.hasPrefix(idPrefix) ? String(nodeID.dropFirst(idPrefix.count)) : nil
     }
 
-    struct Entry {
+    struct Entry: Sendable {
         let id: String
         let name: String
         let marker: unichar
@@ -162,8 +162,9 @@ public extension MarkdownEditorConfiguration {
 }
 
 extension MarkdownEditorConfiguration {
-    /// The parser-facing directive registry derived from `directives`.
+    /// The parser-facing directive registry derived from `directives`
+    /// (served from the cached `ExtensionRegistry`).
     var directiveRegistry: DirectiveRegistry {
-        DirectiveRegistry(directives: directives, settings: directiveSettings)
+        cachedExtensionRegistry.directives
     }
 }

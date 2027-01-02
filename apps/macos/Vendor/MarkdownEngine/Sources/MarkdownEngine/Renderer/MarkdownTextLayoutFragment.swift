@@ -624,10 +624,12 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     private func drawLatexImages(at point: CGPoint, in context: CGContext) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
 
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
-        NSGraphicsContext.current = nsContext
+        var didPushGraphicsContext = false
+        defer {
+            if didPushGraphicsContext {
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
 
         ts.enumerateAttribute(.latexImage, in: range, options: []) { [weak self] value, attrRange, _ in
             guard let self, let image = value as? NSImage else { return }
@@ -653,6 +655,11 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 drawRect = CGRect(x: pos.x,
                                   y: pos.baselineY + descent - imageBounds.height,
                                   width: imageBounds.width, height: imageBounds.height)
+            }
+            if !didPushGraphicsContext {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+                didPushGraphicsContext = true
             }
             image.draw(in: drawRect)
             if isBlock, let handle = ts.attribute(.imageResizeHandle, at: attrRange.location, effectiveRange: nil) as? ImageResizeHandleStyle {
@@ -861,23 +868,45 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     /// advance so a `•` of a different width still sits where `-`/`*`/`+` was.
     private func drawBulletMarkers(at point: CGPoint, in context: CGContext) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
-        let selectionRanges: [NSRange] = {
-            guard let tv = textLayoutManager?.textContainer?.textView else { return [] }
-            return tv.selectedRanges.map { $0.rangeValue }.filter { $0.length > 0 }
-        }()
 
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
-        NSGraphicsContext.current = nsContext
-
-        let theme = (textLayoutManager?.textContainer?.textView as? NativeTextView)?
-            .configuration.theme ?? .default
-        let storageString = ts.string as NSString
+        var didPushGraphicsContext = false
+        defer {
+            if didPushGraphicsContext {
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+        var cachedSelectionRanges: [NSRange]?
+        var cachedTheme: MarkdownEditorTheme?
 
         ts.enumerateAttribute(.bulletMarker, in: range, options: []) { [weak self] value, attrRange, _ in
             guard let self, (value as? Bool) == true else { return }
             guard let pos = self.drawPosition(forDocumentCharAt: attrRange.location, point: point) else { return }
+
+            if !didPushGraphicsContext {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+                didPushGraphicsContext = true
+            }
+            let selectionRanges: [NSRange]
+            if let existing = cachedSelectionRanges {
+                selectionRanges = existing
+            } else {
+                let computed: [NSRange] = {
+                    guard let tv = self.textLayoutManager?.textContainer?.textView else { return [] }
+                    return tv.selectedRanges.map { $0.rangeValue }.filter { $0.length > 0 }
+                }()
+                cachedSelectionRanges = computed
+                selectionRanges = computed
+            }
+            let theme: MarkdownEditorTheme
+            if let existing = cachedTheme {
+                theme = existing
+            } else {
+                let computed = (self.textLayoutManager?.textContainer?.textView as? NativeTextView)?
+                    .configuration.theme ?? .default
+                cachedTheme = computed
+                theme = computed
+            }
 
             let font = (ts.attribute(.font, at: attrRange.location, effectiveRange: nil) as? NSFont)
                 ?? (self.textLayoutManager?.textContainer?.textView?.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize))
@@ -890,7 +919,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             // selection-skip here drew nothing over the cleared char, which left
             // an empty slot wherever the selection anchor wasn't in the marker.)
             let isSelected = selectionRanges.contains(where: { NSIntersectionRange($0, attrRange).length > 0 })
-            let raw = storageString.substring(with: attrRange)
+            let raw = ts.mutableString.substring(with: attrRange)
             let glyph = (isSelected ? raw : "•") as NSString
             let glyphAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: theme.bodyText]
 
@@ -915,16 +944,31 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     private func drawOrderedMarkers(at point: CGPoint, in context: CGContext) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
 
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-
-        let theme = (textLayoutManager?.textContainer?.textView as? NativeTextView)?
-            .configuration.theme ?? .default
+        var didPushGraphicsContext = false
+        defer {
+            if didPushGraphicsContext {
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+        var cachedTheme: MarkdownEditorTheme?
 
         ts.enumerateAttribute(.orderedMarker, in: range, options: []) { [weak self] value, attrRange, _ in
             guard let self, let number = value as? String else { return }
             guard let pos = self.drawPosition(forDocumentCharAt: attrRange.location, point: point) else { return }
+            if !didPushGraphicsContext {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+                didPushGraphicsContext = true
+            }
+            let theme: MarkdownEditorTheme
+            if let existing = cachedTheme {
+                theme = existing
+            } else {
+                let computed = (self.textLayoutManager?.textContainer?.textView as? NativeTextView)?
+                    .configuration.theme ?? .default
+                cachedTheme = computed
+                theme = computed
+            }
             // The view's base font, NOT the run's: the source marker carries the
             // near-zero hidden-marker font that keeps it invisible under a
             // selection, and drawing the number at 0.1pt would hide it too.
@@ -944,10 +988,12 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     private func drawTaskCheckboxes(at point: CGPoint, in context: CGContext) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
 
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
-        NSGraphicsContext.current = nsContext
+        var didPushGraphicsContext = false
+        defer {
+            if didPushGraphicsContext {
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
 
         ts.enumerateAttribute(.taskCheckbox, in: range, options: []) { [weak self] value, attrRange, _ in
             guard let self, value != nil else { return }
@@ -994,6 +1040,11 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 : TaskCheckboxStyle.default.uncheckedSymbolName
             if let baseSymbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
                 ?? NSImage(systemSymbolName: fallbackName, accessibilityDescription: nil) {
+                if !didPushGraphicsContext {
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+                    didPushGraphicsContext = true
+                }
                 let sizeConfig = NSImage.SymbolConfiguration(pointSize: iconRect.height, weight: .regular)
                 let tint = isChecked ? configuration.theme.bodyText : configuration.theme.mutedText
                 let colorConfig = NSImage.SymbolConfiguration(hierarchicalColor: tint)

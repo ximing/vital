@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 enum VitalProtocol {
     static let defaultOrigin = "https://vital.aimo.plus"
@@ -7,6 +8,47 @@ enum VitalProtocol {
     static let bundleIdentifier = "plus.aimo.vital.mac"
     static let calendarSyncDays = 8
     static let calendarEventCap = 200
+
+    static func isLoopbackHost(_ rawHost: String) -> Bool {
+        let host = rawHost.lowercased()
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    }
+
+    static func isValidEntityId(_ raw: String) -> Bool {
+        guard !raw.isEmpty, raw != ".", raw != "..", raw.utf8.count <= 128 else {
+            return false
+        }
+        for byte in raw.utf8 {
+            let isUpper = byte >= 0x41 && byte <= 0x5A // A-Z
+            let isLower = byte >= 0x61 && byte <= 0x7A // a-z
+            let isDigit = byte >= 0x30 && byte <= 0x39 // 0-9
+            let isSymbol = byte == 0x5F || byte == 0x2D // _ or -
+            if !(isUpper || isLower || isDigit || isSymbol) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func isValidListId(_ raw: String) -> Bool {
+        if isValidEntityId(raw) {
+            return true
+        }
+        guard raw.hasPrefix("smart:"), raw.utf8.count <= 128 else {
+            return false
+        }
+        let suffix = raw.dropFirst("smart:".count)
+        guard !suffix.isEmpty else { return false }
+        for byte in suffix.utf8 {
+            let isLower = byte >= 0x61 && byte <= 0x7A // a-z
+            let isDigit = byte >= 0x30 && byte <= 0x39 // 0-9
+            let isSymbol = byte == 0x5F || byte == 0x2D // _ or -
+            if !(isLower || isDigit || isSymbol) {
+                return false
+            }
+        }
+        return true
+    }
 
     static func normalizedOrigin(_ raw: String) throws -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -18,11 +60,46 @@ enum VitalProtocol {
               let host = components.host, !host.isEmpty else {
             throw VitalError.invalidURL
         }
+        if scheme == "http" && !isLoopbackHost(host) {
+            throw VitalError.invalidURL
+        }
+        components.scheme = scheme
+        components.user = nil
+        components.password = nil
         components.path = ""
         components.query = nil
         components.fragment = nil
         guard let url = components.url else { throw VitalError.invalidURL }
         return url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    static func normalizedWebURL(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        let withScheme: String
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            withScheme = trimmed
+        } else if !trimmed.contains("://") && !trimmed.contains(" ") && trimmed.contains(".") {
+            withScheme = "https://\(trimmed)"
+        } else {
+            return nil
+        }
+        return externalSafeURL(withScheme)?.absoluteString
+    }
+
+    static func normalizedHHMM(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = VitalDate.normalizeHHMM(raw)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: ":")
+        guard parts.count == 2,
+              let h = Int(parts[0]), (0...23).contains(h),
+              let m = Int(parts[1]), (0...59).contains(m) else {
+            return nil
+        }
+        return String(format: "%02d:%02d", h, m)
     }
 
     static func webSocketURL(origin: String) throws -> URL {
@@ -90,6 +167,17 @@ enum VitalProtocol {
             stable = String(stable.prefix(budget))
         }
         return head + stable + suffix
+    }
+
+    /// Appends a deterministic disambiguator suffix to a calendar mirror key while preserving the 200-char budget.
+    static func disambiguatedCalendarKey(_ baseKey: String, disambiguator: String) -> String {
+        let suffix = ":\(disambiguator)"
+        let budget = 200 - suffix.count
+        guard budget > 0 else { return String(baseKey.prefix(200)) }
+        if baseKey.count > budget {
+            return String(baseKey.prefix(budget)) + suffix
+        }
+        return baseKey + suffix
     }
 
     /// Returns true if `latest` is strictly newer than `current` (semver `v0.34.7` / `0.34.7`).
@@ -170,31 +258,44 @@ enum VitalProtocol {
         guard let comp = URLComponents(string: "https://vital.local" + pathAndQuery) else {
             return .today
         }
-        let segments = comp.path.split(separator: "/").map(String.init)
-        let queryTask = comp.queryItems?.first(where: { $0.name == "task" })?.value.flatMap { $0.isEmpty ? nil : $0 }
-        guard let first = segments.first?.lowercased() else { return .today }
+        let rawSegments = comp.percentEncodedPath.split(separator: "/").map(String.init)
+        guard let first = rawSegments.first?.removingPercentEncoding?.lowercased() else { return .today }
+        let queryTask = comp.queryItems?
+            .first(where: { $0.name == "task" })?
+            .value
+            .flatMap { isValidEntityId($0) ? $0 : nil }
+
+        func decodedSegment(at index: Int) -> String? {
+            guard index < rawSegments.count else { return nil }
+            return rawSegments[index].removingPercentEncoding
+        }
+
         switch first {
         case "today":
-            if segments.count >= 3 && segments[1].lowercased() == "threads" {
-                return .outcome(id: segments[2])
+            if decodedSegment(at: 1)?.lowercased() == "threads",
+               let outcomeId = decodedSegment(at: 2),
+               isValidEntityId(outcomeId) {
+                return .outcome(id: outcomeId)
             }
             return .today
         case "todos":
-            if segments.count >= 3 && segments[1].lowercased() == "lists" {
-                return .todos(listId: segments[2], taskId: queryTask)
+            if decodedSegment(at: 1)?.lowercased() == "lists" {
+                let listId = decodedSegment(at: 2).flatMap { isValidListId($0) ? $0 : nil }
+                return .todos(listId: listId, taskId: queryTask)
             }
             return .todos(listId: nil, taskId: queryTask)
         case "schedule":
             return .schedule
         case "inbox":
-            if segments.count >= 2 && segments[1].lowercased() != "jobs" {
-                return .inbox(itemId: segments[1])
+            if let segment = decodedSegment(at: 1), segment.lowercased() != "jobs" {
+                return .inbox(itemId: isValidEntityId(segment) ? segment : nil)
             }
             return .inbox(itemId: nil)
         case "habits":
             return .habits
         case "reports":
-            return .reports(reportId: segments.count >= 2 ? segments[1] : nil)
+            let reportId = decodedSegment(at: 1).flatMap { isValidEntityId($0) ? $0 : nil }
+            return .reports(reportId: reportId)
         default:
             return .today
         }
@@ -203,6 +304,33 @@ enum VitalProtocol {
 
 enum VitalDate {
     private static let lock = NSLock()
+
+    private final class CalendarCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var byIdentifier: [String: Calendar] = [:]
+
+        func gregorianCalendar(in timeZone: TimeZone) -> Calendar {
+            let key = timeZone.identifier
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached = byIdentifier[key], cached.timeZone == timeZone {
+                return cached
+            }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = timeZone
+            if byIdentifier.count >= 64 {
+                byIdentifier.removeAll(keepingCapacity: true)
+            }
+            byIdentifier[key] = cal
+            return cal
+        }
+    }
+
+    private static let calendarCache = CalendarCache()
+
+    static func gregorianCalendar(in timeZone: TimeZone) -> Calendar {
+        calendarCache.gregorianCalendar(in: timeZone)
+    }
 
     // ISO8601DateFormatter is mutable and not Sendable. All access stays
     // behind a private lock, separate from the day/header formatters.
@@ -379,7 +507,7 @@ enum VitalDate {
         guard let startDate = parseYMD(start), let endDate = parseYMD(end) else {
             return start == end ? start : "\(start) ~ \(end)"
         }
-        let cal = Calendar.current
+        let cal = gregorianCalendar(in: .current)
         if let inclusiveEnd = cal.date(byAdding: .day, value: -1, to: endDate), inclusiveEnd >= startDate {
             let endStr = ymd(inclusiveEnd)
             return endStr == start ? start : "\(start) ~ \(endStr)"
@@ -390,8 +518,7 @@ enum VitalDate {
     /// Compares two timestamps at minute granularity (ignoring seconds) so 1-minute user tweaks
     /// against timestamps carrying non-zero seconds are never falsely treated as unchanged.
     static func sameMinute(_ lhs: Date, _ rhs: Date, timeZone: TimeZone = .current) -> Bool {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
+        let cal = gregorianCalendar(in: timeZone)
         let a = cal.dateComponents([.year, .month, .day, .hour, .minute], from: lhs)
         let b = cal.dateComponents([.year, .month, .day, .hour, .minute], from: rhs)
         return a.year == b.year && a.month == b.month && a.day == b.day && a.hour == b.hour && a.minute == b.minute
@@ -406,8 +533,7 @@ enum VitalDate {
     /// Computes the YYYY-MM-DD of the first day of the week containing `date`, matching `weekStartsOn` (0=Sun, 1=Mon).
     /// Immune to cross-year week number splits (e.g., Dec 28 W53 vs Jan 1 W1).
     static func startOfWeekYMD(for date: Date, weekStartsOn: Int, timeZone: TimeZone) -> String {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
+        let cal = gregorianCalendar(in: timeZone)
         let targetFirstWeekday = (weekStartsOn == 0) ? 1 : 2 // Calendar: 1 = Sunday, 2 = Monday
         let weekday = cal.component(.weekday, from: date)
         let diff = (weekday - targetFirstWeekday + 7) % 7
@@ -418,8 +544,7 @@ enum VitalDate {
 
     /// Computes `[today - (count - 1) ... today]` YMD strings using one cached formatter pass.
     static func recentYMDs(count: Int, now: Date = Date(), timeZone: TimeZone = .current) -> [String] {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
+        let cal = gregorianCalendar(in: timeZone)
         let today = cal.startOfDay(for: now)
         return (0..<max(0, count)).reversed().compactMap { offset in
             cal.date(byAdding: .day, value: -offset, to: today).map { ymd($0, timeZone: timeZone) }
@@ -461,8 +586,7 @@ enum VitalDate {
         timeZone: TimeZone = .current
     ) -> (text: String, overdue: Bool)? {
         guard let date = parseISO(dueAt) else { return nil }
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
+        let cal = gregorianCalendar(in: timeZone)
         let todayStart = cal.startOfDay(for: now)
         let label = relativeDueLabel(
             date: date,
@@ -477,8 +601,7 @@ enum VitalDate {
 
     /// Returns the next upcoming Monday (always 1..7 days ahead of `reference`) at local start-of-day.
     static func nextMonday(from reference: Date = Date(), timeZone: TimeZone = .current) -> Date {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
+        let cal = gregorianCalendar(in: timeZone)
         let start = cal.startOfDay(for: reference)
         // Gregorian weekday: 1 = Sun, 2 = Mon, ..., 7 = Sat
         let weekday = cal.component(.weekday, from: start)
@@ -514,6 +637,9 @@ enum VitalError: LocalizedError, Equatable {
         case .decoding(let msg):
             return "响应解析失败：\(msg)"
         case .keychain(let status):
+            if let detail = SecCopyErrorMessageString(status, nil) as String?, !detail.isEmpty {
+                return "系统钥匙串操作失败（\(status)：\(detail)）。"
+            }
             return "系统钥匙串操作失败（\(status)）。"
         case .cancelled:
             return "已取消操作。"

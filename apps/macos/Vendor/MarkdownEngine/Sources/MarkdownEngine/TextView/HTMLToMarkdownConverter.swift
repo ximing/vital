@@ -20,11 +20,13 @@ import Foundation
 /// caller can fall back to the plain-text flavor.
 enum HTMLToMarkdownConverter {
 
+    private static let maxDepth = 64
+
     static func markdown(fromHTML html: String) -> String? {
         var sawTag = false
         let root = parse(html, sawTag: &sawTag)
         guard sawTag else { return nil }
-        let rendered = renderBlocks(root.children).htmlTrimmed
+        let rendered = renderBlocks(root.children, depth: 0).htmlTrimmed
         return rendered.isEmpty ? nil : rendered
     }
 
@@ -35,6 +37,7 @@ enum HTMLToMarkdownConverter {
         var attrs: [String: String]
         var children: [Node] = []
         var text: String
+        var cachedContainsBlock: Bool?
 
         init(name: String, attrs: [String: String] = [:], text: String = "") {
             self.name = name
@@ -105,7 +108,7 @@ enum HTMLToMarkdownConverter {
                     let name = tagName(body)
                     let node = Node(name: name, attrs: parseAttrs(body, name: name))
                     top().children.append(node)
-                    if !selfClose && !voidElements.contains(name) {
+                    if !selfClose && !voidElements.contains(name) && stack.count < maxDepth - 2 {
                         stack.append(node)
                     }
                 }
@@ -159,7 +162,8 @@ enum HTMLToMarkdownConverter {
 
     // MARK: - Block rendering
 
-    private static func renderBlocks(_ children: [Node]) -> String {
+    private static func renderBlocks(_ children: [Node], depth: Int) -> String {
+        guard depth < maxDepth else { return "" }
         var blocks: [String] = []
         var inlineBuffer = ""
         // Consecutive bare <li> siblings (Chromium strips the ul/ol wrapper on
@@ -186,20 +190,20 @@ enum HTMLToMarkdownConverter {
                     continue
                 }
                 flushItems()
-                inlineBuffer += renderInlineNode(child)
+                inlineBuffer += renderInlineNode(child, depth: depth)
                 continue
             }
             if child.name == "li" {
                 flushInline()
-                looseItems.append(renderListItem(child, ordered: false, number: 1, depth: 0))
+                looseItems.append(renderListItem(child, ordered: false, number: 1, listDepth: 0, domDepth: depth))
                 continue
             }
             flushItems()
-            if let block = renderBlock(child) {
+            if let block = renderBlock(child, depth: depth) {
                 flushInline()
                 if !block.isEmpty { blocks.append(block) }
             } else {
-                inlineBuffer += renderInlineNode(child)
+                inlineBuffer += renderInlineNode(child, depth: depth)
             }
         }
         flushInline()
@@ -209,35 +213,36 @@ enum HTMLToMarkdownConverter {
 
     /// Renders a block-level element, or returns `nil` when `node` is not a
     /// block (so the caller folds it into the surrounding inline paragraph).
-    private static func renderBlock(_ node: Node) -> String? {
+    private static func renderBlock(_ node: Node, depth: Int) -> String? {
+        guard depth < maxDepth else { return nil }
         switch node.name {
         case "h1", "h2", "h3", "h4", "h5", "h6":
             let level = Int(node.name.dropFirst()) ?? 1
             return String(repeating: "#", count: level) + " "
-                + renderInlineChildren(node.children).htmlTrimmed
+                + renderInlineChildren(node.children, depth: depth + 1).htmlTrimmed
         case "p":
-            return renderInlineChildren(node.children).htmlTrimmed
+            return renderInlineChildren(node.children, depth: depth + 1).htmlTrimmed
         case "hr":
             return "----"
         case "ul":
-            return renderList(node, ordered: false, depth: 0)
+            return renderList(node, ordered: false, listDepth: 0, domDepth: depth + 1)
         case "ol":
-            return renderList(node, ordered: true, depth: 0)
+            return renderList(node, ordered: true, listDepth: 0, domDepth: depth + 1)
         case "blockquote":
-            let inner = renderBlocks(node.children)
+            let inner = renderBlocks(node.children, depth: depth + 1)
             let lines = inner.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }
             return lines.joined(separator: "\n")
         case "pre":
-            return renderPre(node)
+            return renderPre(node, depth: depth + 1)
         case "table":
-            return renderTable(node)
+            return renderTable(node, depth: depth + 1)
         case "div":
-            return renderBlocks(node.children)
+            return renderBlocks(node.children, depth: depth + 1)
         case "html", "body":
             // Some sources (GPT, CF_HTML exporters) put a full document on the
             // clipboard; without these cases the wrapper fell into the inline
             // unwrap and glued every block's text into one run.
-            return renderBlocks(node.children)
+            return renderBlocks(node.children, depth: depth + 1)
         case "head", "style", "script", "title":
             return ""   // metadata / code-for-the-browser — never content
         default:
@@ -246,7 +251,7 @@ enum HTMLToMarkdownConverter {
             // is a transparent wrapper when it holds block content. Folding it
             // into the inline run unwrapped the table or list inside as well
             // and glued all of its text into one line.
-            return containsBlock(node) ? renderBlocks(node.children) : nil
+            return containsBlock(node) ? renderBlocks(node.children, depth: depth + 1) : nil
         }
     }
 
@@ -257,9 +262,16 @@ enum HTMLToMarkdownConverter {
     ]
 
     /// True when `node`'s subtree holds a block element, i.e. `node` wraps
-    /// structure rather than a run of inline text.
-    private static func containsBlock(_ node: Node) -> Bool {
-        node.children.contains { blockElements.contains($0.name) || containsBlock($0) }
+    /// structure rather than a run of inline text. Memoized per node so nested
+    /// wrappers stay O(N) instead of O(N²).
+    private static func containsBlock(_ node: Node, depth: Int = 0) -> Bool {
+        if let cached = node.cachedContainsBlock { return cached }
+        guard depth < maxDepth else { return false }
+        let result = node.children.contains {
+            blockElements.contains($0.name) || containsBlock($0, depth: depth + 1)
+        }
+        node.cachedContainsBlock = result
+        return result
     }
 
     /// A list number Markdown can write: CommonMark allows nine digits and no sign.
@@ -267,7 +279,8 @@ enum HTMLToMarkdownConverter {
         attribute.flatMap { Int($0) }.flatMap { (0...999_999_999).contains($0) ? $0 : nil }
     }
 
-    private static func renderList(_ node: Node, ordered: Bool, depth: Int) -> String {
+    private static func renderList(_ node: Node, ordered: Bool, listDepth: Int, domDepth: Int) -> String {
+        guard domDepth < maxDepth else { return "" }
         var items: [String] = []
         var number = 0
         if ordered, let seed = listNumber(node.attrs["start"]) {
@@ -277,14 +290,14 @@ enum HTMLToMarkdownConverter {
             switch child.name {
             case "li":
                 number = listNumber(child.attrs["value"]) ?? number + 1
-                items.append(renderListItem(child, ordered: ordered, number: number, depth: depth))
+                items.append(renderListItem(child, ordered: ordered, number: number, listDepth: listDepth, domDepth: domDepth + 1))
             case "ul", "ol":
                 // WebKit indents a bullet by hanging the sublist BESIDE the
                 // <li> instead of inside it — 6 of 6 nestings in a real Apple
                 // Mail paste. Invalid per spec, drawn correctly by every
                 // browser, so only a reader loses it: ignoring a non-<li>
                 // child dropped every item the sublist held (#1098).
-                let sub = renderList(child, ordered: child.name == "ol", depth: depth + 1)
+                let sub = renderList(child, ordered: child.name == "ol", listDepth: listDepth + 1, domDepth: domDepth + 1)
                 if !sub.isEmpty { items.append(sub) }
             default:
                 continue
@@ -293,13 +306,15 @@ enum HTMLToMarkdownConverter {
         return items.joined(separator: "\n")
     }
 
-    private static func renderListItem(_ li: Node, ordered: Bool, number: Int, depth: Int) -> String {
+    private static func renderListItem(_ li: Node, ordered: Bool, number: Int, listDepth: Int, domDepth: Int) -> String {
+        guard domDepth < maxDepth else { return "" }
         // One TAB per nesting level — the editor's native indent unit; two
         // spaces would parse as a level but render barely indented (~7pt).
-        let indent = String(repeating: "\t", count: depth)
+        let indent = String(repeating: "\t", count: listDepth)
 
+        let checkboxNode = findCheckbox(li)
         var marker: String
-        if let box = findCheckbox(li) {
+        if let box = checkboxNode {
             marker = isChecked(box) ? "- [x] " : "- [ ] "
         } else {
             marker = ordered ? "\(number). " : "- "
@@ -311,38 +326,39 @@ enum HTMLToMarkdownConverter {
         var head = ""
         var headSet = false
         var blocks: [String] = []        // non-list continuation blocks
-        var nestedLists: [String] = []   // already carry their depth+1 indent
+        var nestedLists: [String] = []   // already carry their listDepth+1 indent
         var inlineRun: [Node] = []
 
         func flushInline() {
             guard !inlineRun.isEmpty else { return }
-            let rendered = renderInlineChildren(inlineRun).htmlTrimmed
+            let rendered = renderInlineChildren(inlineRun, depth: domDepth + 1).htmlTrimmed
             inlineRun.removeAll()
             guard !rendered.isEmpty else { return }
             if !headSet { head = rendered; headSet = true } else { blocks.append(rendered) }
         }
 
-        func walk(_ children: [Node]) {
+        func walk(_ children: [Node], walkDepth: Int) {
+            guard walkDepth < maxDepth else { return }
             for child in children {
                 switch child.name {
                 case "ul", "ol":
                     flushInline()
-                    let sub = renderList(child, ordered: child.name == "ol", depth: depth + 1)
+                    let sub = renderList(child, ordered: child.name == "ol", listDepth: listDepth + 1, domDepth: walkDepth + 1)
                     if !sub.isEmpty { nestedLists.append(sub) }
                 case "div":
-                    walk(child.children)
+                    walk(child.children, walkDepth: walkDepth + 1)
                 case "p", "blockquote", "pre", "table", "hr",
                      "h1", "h2", "h3", "h4", "h5", "h6":
                     flushInline()
-                    if let block = renderBlock(child), !block.isEmpty { blocks.append(block) }
+                    if let block = renderBlock(child, depth: walkDepth + 1), !block.isEmpty { blocks.append(block) }
                 default:
                     // Same rule as `renderBlock`: an unknown wrapper around
                     // block content is transparent, like a <div>.
-                    if containsBlock(child) { walk(child.children) } else { inlineRun.append(child) }
+                    if containsBlock(child) { walk(child.children, walkDepth: walkDepth + 1) } else { inlineRun.append(child) }
                 }
             }
         }
-        walk(li.children)
+        walk(li.children, walkDepth: domDepth + 1)
         flushInline()
         if !headSet, !blocks.isEmpty {
             head = blocks.removeFirst()
@@ -353,7 +369,7 @@ enum HTMLToMarkdownConverter {
         // <li>s; the text escaping turned that into "\[ \] ", which never
         // re-renders as a checkbox. Reclaim the escaped prefix as a real
         // task marker.
-        if findCheckbox(li) == nil, !ordered {
+        if checkboxNode == nil, !ordered {
             if head.hasPrefix("\\[ \\] ") {
                 marker = "- [ ] "
                 head = String(head.dropFirst(6))
@@ -387,7 +403,8 @@ enum HTMLToMarkdownConverter {
             .joined(separator: "\n")
     }
 
-    private static func renderPre(_ node: Node) -> String {
+    private static func renderPre(_ node: Node, depth: Int) -> String {
+        guard depth < maxDepth else { return "" }
         let source = firstDescendant(node, named: "code") ?? node
         var language = ""
         if let cls = source.attrs["class"] {
@@ -402,13 +419,14 @@ enum HTMLToMarkdownConverter {
         return "```\(language)\n\(code)\n```"
     }
 
-    private static func renderTable(_ node: Node) -> String {
+    private static func renderTable(_ node: Node, depth: Int) -> String {
+        guard depth < maxDepth else { return "" }
         let trs = descendants(node, named: "tr")
         var rows: [[String]] = []
         for tr in trs {
             var cells: [String] = []
             for cell in tr.children where cell.name == "td" || cell.name == "th" {
-                let text = renderInlineChildren(cell.children).htmlTrimmed
+                let text = renderInlineChildren(cell.children, depth: depth + 1).htmlTrimmed
                     .replacingOccurrences(of: "|", with: #"\|"#)
                     .replacingOccurrences(of: "\n", with: " ")
                 cells.append(text)
@@ -434,36 +452,41 @@ enum HTMLToMarkdownConverter {
 
     // MARK: - Inline rendering
 
-    private static func renderInlineChildren(_ children: [Node]) -> String {
-        children.map(renderInlineNode).joined()
+    private static func renderInlineChildren(_ children: [Node], depth: Int) -> String {
+        guard depth < maxDepth else { return "" }
+        return children.map { renderInlineNode($0, depth: depth) }.joined()
     }
 
-    private static func renderInlineNode(_ node: Node) -> String {
+    private static func renderInlineNode(_ node: Node, depth: Int) -> String {
+        guard depth < maxDepth else { return "" }
         if node.isText { return escapeMarkdown(collapseWhitespace(node.text)) }
         switch node.name {
         case "strong", "b":
-            return "**" + renderInlineChildren(node.children) + "**"
+            return "**" + renderInlineChildren(node.children, depth: depth + 1) + "**"
         case "em", "i":
-            return "*" + renderInlineChildren(node.children) + "*"
+            return "*" + renderInlineChildren(node.children, depth: depth + 1) + "*"
         case "del", "s", "strike":
-            return "~~" + renderInlineChildren(node.children) + "~~"
+            return "~~" + renderInlineChildren(node.children, depth: depth + 1) + "~~"
         case "mark":
-            return "==" + renderInlineChildren(node.children) + "=="
+            return "==" + renderInlineChildren(node.children, depth: depth + 1) + "=="
         case "code":
             return "`" + rawText(node) + "`"
         case "br":
             return "  \n"   // CommonMark hard break
         case "a":
-            let inner = renderInlineChildren(node.children)
-            let href = node.attrs["href"] ?? ""
-            return href.isEmpty ? inner : "[\(inner)](\(formatLinkDestination(href)))"
+            let inner = renderInlineChildren(node.children, depth: depth + 1)
+            guard let rawHref = node.attrs["href"],
+                  let safeHref = MarkdownHTMLRenderer.sanitizedLinkURL(rawHref) else {
+                return inner
+            }
+            return "[\(inner)](\(formatLinkDestination(safeHref)))"
         case "input":
             return ""   // checkboxes are handled at the list-item level
         case "head", "style", "script", "title":
             return ""   // metadata / code-for-the-browser — unwrapping would leak CSS/JS as text
         default:
             // Unknown / styling-only tags (span, font, sup, etc.) → unwrap.
-            return renderInlineChildren(node.children)
+            return renderInlineChildren(node.children, depth: depth + 1)
         }
     }
 
@@ -546,12 +569,13 @@ enum HTMLToMarkdownConverter {
 
     // MARK: - Tree helpers
 
-    private static func findCheckbox(_ node: Node) -> Node? {
+    private static func findCheckbox(_ node: Node, depth: Int = 0) -> Node? {
+        guard depth < maxDepth else { return nil }
         for child in node.children {
             if child.name == "input", child.attrs["type"]?.lowercased() == "checkbox" {
                 return child
             }
-            if let found = findCheckbox(child) { return found }
+            if let found = findCheckbox(child, depth: depth + 1) { return found }
         }
         return nil
     }
@@ -561,28 +585,31 @@ enum HTMLToMarkdownConverter {
         return value.isEmpty || value.lowercased() == "checked" || value.lowercased() == "true"
     }
 
-    private static func firstDescendant(_ node: Node, named name: String) -> Node? {
+    private static func firstDescendant(_ node: Node, named name: String, depth: Int = 0) -> Node? {
+        guard depth < maxDepth else { return nil }
         for child in node.children {
             if child.name == name { return child }
-            if let found = firstDescendant(child, named: name) { return found }
+            if let found = firstDescendant(child, named: name, depth: depth + 1) { return found }
         }
         return nil
     }
 
-    private static func descendants(_ node: Node, named name: String) -> [Node] {
+    private static func descendants(_ node: Node, named name: String, depth: Int = 0) -> [Node] {
+        guard depth < maxDepth else { return [] }
         var result: [Node] = []
         for child in node.children {
             if child.name == name { result.append(child) }
-            result.append(contentsOf: descendants(child, named: name))
+            result.append(contentsOf: descendants(child, named: name, depth: depth + 1))
         }
         return result
     }
 
     /// Concatenates the raw (un-collapsed) text of a node's subtree — used for
     /// code spans and fenced blocks where whitespace is significant.
-    private static func rawText(_ node: Node) -> String {
+    private static func rawText(_ node: Node, depth: Int = 0) -> String {
+        guard depth < maxDepth else { return "" }
         if node.isText { return node.text }
-        return node.children.map(rawText).joined()
+        return node.children.map { rawText($0, depth: depth + 1) }.joined()
     }
 
     // MARK: - Whitespace & entities

@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 app_name="${VITAL_APP_NAME:-Vital.app}"
+if [[ -z "$app_name" || "$app_name" == *"/"* || "$app_name" == *".."* || "$app_name" == "." ]]; then
+  echo "无效的 VITAL_APP_NAME: $app_name" >&2
+  exit 1
+fi
 src="$PWD/.build/$app_name"
 dest="$HOME/Applications/$app_name"
 legacy_dest="$HOME/Applications/Vital Native.app"
@@ -13,17 +17,27 @@ if [[ ! -d "$src" ]]; then
   exit 1
 fi
 
+escape_ere() {
+  printf '%s' "$1" | sed -e 's/[][(){}.+*?^$|\\]/\\&/g'
+}
+
 stop_running() {
   local target_bin="$1/Contents/MacOS/VitalMac"
-  if pgrep -f "$target_bin" >/dev/null 2>&1; then
+  local pattern="^$(escape_ere "$target_bin")([[:space:]]|\$)"
+  if pgrep -u "$UID" -f "$pattern" >/dev/null 2>&1; then
     echo "正在退出旧版 Vital 客户端 ($1)..."
-    pkill -TERM -f "$target_bin" >/dev/null 2>&1 || true
+    osascript -e 'tell application id "plus.aimo.vital.mac" to quit' >/dev/null 2>&1 || true
     for _ in 1 2 3 4 5 6; do
-      if ! pgrep -f "$target_bin" >/dev/null 2>&1; then break; fi
+      if ! pgrep -u "$UID" -f "$pattern" >/dev/null 2>&1; then return 0; fi
       sleep 0.3
     done
-    if pgrep -f "$target_bin" >/dev/null 2>&1; then
-      pkill -KILL -f "$target_bin" >/dev/null 2>&1 || true
+    pkill -TERM -u "$UID" -f "$pattern" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6; do
+      if ! pgrep -u "$UID" -f "$pattern" >/dev/null 2>&1; then return 0; fi
+      sleep 0.3
+    done
+    if pgrep -u "$UID" -f "$pattern" >/dev/null 2>&1; then
+      pkill -KILL -u "$UID" -f "$pattern" >/dev/null 2>&1 || true
       sleep 0.3
     fi
   fi

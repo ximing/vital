@@ -11,11 +11,90 @@ private final class SyncSocketDelegateProxy: NSObject, URLSessionWebSocketDelega
 
     func urlSession(
         _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
         webSocketTask: URLSessionWebSocketTask,
         didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
         reason: Data?
     ) {
         onClose(webSocketTask, closeCode.rawValue)
+    }
+}
+
+private final class PingBoolWaiter: @unchecked Sendable {
+    private enum State {
+        case initial
+        case waiting(CheckedContinuation<Bool, Never>)
+        case earlyResult(Bool)
+        case resumed
+    }
+
+    private let lock = NSLock()
+    private var state: State = .initial
+    private var timeoutItem: DispatchWorkItem?
+
+    func setContinuation(_ continuation: CheckedContinuation<Bool, Never>) -> Bool {
+        lock.lock()
+        switch state {
+        case .initial:
+            state = .waiting(continuation)
+            lock.unlock()
+            return true
+        case .earlyResult(let value):
+            state = .resumed
+            let item = timeoutItem
+            timeoutItem = nil
+            lock.unlock()
+            item?.cancel()
+            continuation.resume(returning: value)
+            return false
+        case .waiting, .resumed:
+            lock.unlock()
+            return false
+        }
+    }
+
+    func scheduleTimeout(seconds: Double) {
+        let item = DispatchWorkItem { [self] in
+            self.resume(false)
+        }
+        lock.lock()
+        switch state {
+        case .initial, .waiting:
+            timeoutItem = item
+            lock.unlock()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: item)
+        case .earlyResult, .resumed:
+            lock.unlock()
+        }
+    }
+
+    func resume(_ value: Bool) {
+        lock.lock()
+        let continuation: CheckedContinuation<Bool, Never>?
+        let item = timeoutItem
+        timeoutItem = nil
+        switch state {
+        case .initial:
+            state = .earlyResult(value)
+            continuation = nil
+        case .waiting(let c):
+            state = .resumed
+            continuation = c
+        case .earlyResult, .resumed:
+            continuation = nil
+        }
+        lock.unlock()
+        item?.cancel()
+        continuation?.resume(returning: value)
     }
 }
 
@@ -180,8 +259,12 @@ final class SyncSocketClient {
         teardownSocketOnly()
         setState(.connecting)
 
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
         cfg.waitsForConnectivity = false
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.urlCredentialStorage = nil
         let proxy = SyncSocketDelegateProxy { [weak self] closedTask, code in
             Task { @MainActor in
                 self?.handleDisconnect(ws: closedTask, closeCode: code)
@@ -235,21 +318,17 @@ final class SyncSocketClient {
     }
 
     private func sendPingWithTimeout(ws: URLSessionWebSocketTask, timeoutSeconds: Double) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let pending = OSAllocatedUnfairLock(initialState: Optional(continuation))
-            let finish: @Sendable (Bool) -> Void = { ok in
-                let waiter = pending.withLock { slot in
-                    defer { slot = nil }
-                    return slot
+        let waiter = PingBoolWaiter()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard waiter.setContinuation(continuation) else { return }
+                ws.sendPing { error in
+                    waiter.resume(error == nil)
                 }
-                waiter?.resume(returning: ok)
+                waiter.scheduleTimeout(seconds: timeoutSeconds)
             }
-            ws.sendPing { error in
-                finish(error == nil)
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds) {
-                finish(false)
-            }
+        } onCancel: {
+            waiter.resume(false)
         }
     }
 

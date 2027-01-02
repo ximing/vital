@@ -73,6 +73,20 @@ extension MarkdownTokenizer {
         tokensLock.unlock()
     }
 
+    /// Thread-safe purge of all process-wide tokenizer caches (block-level and document-level).
+    static func clearCaches() {
+        blockTokenLock.lock()
+        blockTokenCache.removeAll()
+        blockTokenOrder.removeAll()
+        blockTokenLock.unlock()
+
+        tokensLock.lock()
+        cachedTokenChars = nil
+        cachedTokens = nil
+        cachedTokenFingerprint = ""
+        tokensLock.unlock()
+    }
+
     static func fullTokens(blocks: [Block], ns: NSString, registry: ExtensionRegistry = .empty) -> [MarkdownToken] {
         var result: [MarkdownToken] = []
         for block in blocks {

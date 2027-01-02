@@ -66,15 +66,15 @@ public extension MarkdownExtension {
 
 /// Precompiled, purely syntactic view of the registered extensions — the only
 /// thing the parser sees. Built once per parse entry from the configuration.
-struct ExtensionRegistry {
-    struct Entry {
+struct ExtensionRegistry: Sendable {
+    struct Entry: Sendable {
         let id: String
         let open: [unichar]
         let close: [unichar]
         let syntax: InlineSyntax
     }
 
-    struct BlockEntry {
+    struct BlockEntry: Sendable {
         let id: String
         let fence: String
         let fenceChars: [unichar]
@@ -168,9 +168,10 @@ struct ExtensionRegistry {
 }
 
 extension MarkdownEditorConfiguration {
-    /// The parser-facing registry derived from `extensions` and `directives`.
+    /// The parser-facing registry derived from `extensions` and `directives`
+    /// (cached on the configuration and updated on mutation).
     var extensionRegistry: ExtensionRegistry {
-        ExtensionRegistry(extensions: extensions, directives: directiveRegistry)
+        cachedExtensionRegistry
     }
 
     /// Styler-facing lookup: extension behavior by id.

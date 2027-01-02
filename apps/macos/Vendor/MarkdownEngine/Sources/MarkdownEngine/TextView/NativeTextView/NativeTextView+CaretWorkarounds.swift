@@ -32,7 +32,7 @@ extension NativeTextView {
             if sel.length != 0 || sel.location > ts.length {
                 hide = true
             } else if sel.location < ts.length {
-                let paraRange = (ts.string as NSString).paragraphRange(
+                let paraRange = ts.mutableString.paragraphRange(
                     for: NSRange(location: sel.location, length: 0)
                 )
                 ts.enumerateAttribute(.latexIsBlock, in: paraRange, options: []) { value, range, stop in
@@ -84,13 +84,16 @@ extension NativeTextView {
                 self.placeCaretPastMargin()
             }
         }
-        guard let ts = textStorage, let indicator = observedCaretIndicator,
+        guard let ts = textStorage else { return }
+        let sel = selectedRange()
+        guard sel.length == 0, sel.location == ts.length, ts.length > 0 else {
+            return
+        }
+        guard let indicator = observedCaretIndicator,
               let tlm = textLayoutManager,
               let tcs = tlm.textContentManager as? NSTextContentStorage else { return }
-        let sel = selectedRange()
-        let ns = ts.string as NSString
-        guard sel.length == 0, sel.location == ns.length, ns.length > 0,
-              ns.character(at: ns.length - 1) == 0x0A,
+        let ns = ts.mutableString
+        guard ns.character(at: ns.length - 1) == 0x0A,
               let trailingLoc = tcs.location(tcs.documentRange.location, offsetBy: ns.length - 1) else {
             return
         }

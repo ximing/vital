@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 struct InboxDraft: Codable, Equatable, Sendable {
@@ -21,7 +22,7 @@ private struct Recoverable<Record: Decodable>: Decodable {
 final class AccountStore: @unchecked Sendable {
     private let baseDirectory: URL
     private let fileManager = FileManager.default
-    private let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.account-store", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.account-store", qos: .userInitiated)
     private let lock = NSLock()
 
     private final class DraftCache<Record: Codable> {
@@ -52,6 +53,8 @@ final class AccountStore: @unchecked Sendable {
     private var shownNotifsCache: [String: [String]] = [:]
     private var offlineQueueCache: [String: [OfflineOperation]] = [:]
     private var cachedListsCache: [String: [VitalList]] = [:]
+    private var calendarSelectionCache: [String: CalendarSelectionState] = [:]
+    private var calendarSelectionWriteRevision: [String: UUID] = [:]
 
     private static func makeEncoder() -> JSONEncoder {
         let enc = JSONEncoder()
@@ -130,22 +133,78 @@ final class AccountStore: @unchecked Sendable {
         }
     }
 
+    private func ensureSecureDirectory(_ dir: URL) throws {
+        let accountsDir = baseDirectory.appendingPathComponent("accounts", isDirectory: true)
+        try fileManager.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        for candidate in [baseDirectory, accountsDir, dir] {
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
+                try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: candidate.path)
+            }
+        }
+    }
+
+    private func writeFileSecurely(_ data: Data, to path: String, exclusive: Bool = true) throws {
+        let flags: Int32 = O_WRONLY | O_CREAT | (exclusive ? O_EXCL : O_TRUNC)
+        let fd = open(path, flags, mode_t(0o600))
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var writeSucceeded = false
+        defer {
+            close(fd)
+            if !writeSucceeded {
+                unlink(path)
+            }
+        }
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var offset = 0
+            let count = rawBuffer.count
+            while offset < count {
+                let written = Darwin.write(fd, base.advanced(by: offset), count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                offset += written
+            }
+        }
+        writeSucceeded = true
+    }
+
+    private func writeSecureAtomically(_ data: Data, to url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        let tempURL = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        try writeFileSecurely(data, to: tempURL.path, exclusive: true)
+        if Darwin.rename(tempURL.path, url.path) != 0 {
+            let err = POSIXErrorCode(rawValue: errno) ?? .EIO
+            unlink(tempURL.path)
+            throw POSIXError(err)
+        }
+    }
+
     @discardableResult
     private func writeAtomicallyOnIOQueue<T: Encodable>(_ value: T, to url: URL) -> Bool {
         do {
-            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try ensureSecureDirectory(url.deletingLastPathComponent())
             let data = try Self.makeEncoder().encode(value)
             if needsBackup.contains(url) {
                 // Preserve even a completely unreadable file. Never replace it if copying fails.
                 do {
                     let original = try Data(contentsOf: url)
-                    try original.write(to: url.appendingPathExtension("recovery-\(UUID().uuidString)"), options: .withoutOverwriting)
+                    let backupURL = url.appendingPathExtension("recovery-\(UUID().uuidString)")
+                    try writeFileSecurely(original, to: backupURL.path, exclusive: true)
                 } catch CocoaError.fileReadNoSuchFile {
                     // A previously unavailable directory is now writable and no file exists.
                 }
                 needsBackup.remove(url)
             }
-            try data.write(to: url, options: [.atomic])
+            try writeSecureAtomically(data, to: url)
             return true
         } catch {
             report(.writeFailed, at: url)
@@ -222,6 +281,24 @@ final class AccountStore: @unchecked Sendable {
                 if !writePending(url, revision: write.id) { success = false }
             }
             return success
+        }
+    }
+
+    /// Flushes any pending debounced writes and clears in-memory RAM caches safely
+    /// (preserving only dirty draft entries whose flush failed so user edits are never dropped).
+    func clearInMemoryCaches() {
+        _ = flushAllSync()
+        lock.withLock {
+            let dirtyURLs = Set(pendingWrites.keys)
+            taskDrafts.values = taskDrafts.values.filter { dirtyURLs.contains($0.key) }
+            reportDrafts.values = reportDrafts.values.filter { dirtyURLs.contains($0.key) }
+            inboxDrafts.values = inboxDrafts.values.filter { dirtyURLs.contains($0.key) }
+            syncCursorCache.removeAll()
+            shownNotifsCache.removeAll()
+            offlineQueueCache.removeAll()
+            cachedListsCache.removeAll()
+            calendarSelectionCache.removeAll()
+            calendarSelectionWriteRevision.removeAll()
         }
     }
 
@@ -334,17 +411,25 @@ final class AccountStore: @unchecked Sendable {
         accountDirectory(origin: origin, userId: userId).appendingPathComponent("offline-queue.json")
     }
 
+    private func ensureOfflineQueueLoadedOnIOQueue(key: String, url: URL) {
+        if lock.withLock({ offlineQueueCache[key] }) != nil { return }
+        let loaded = readUserData([OfflineOperation].self, from: url) { data in
+            try? Self.makeDecoder().decode([Recoverable<OfflineOperation>].self, from: data).compactMap(\.value)
+        } ?? []
+        lock.withLock {
+            if offlineQueueCache[key] == nil {
+                offlineQueueCache[key] = loaded
+            }
+        }
+    }
+
     func loadOfflineQueue(origin: String, userId: String) -> [OfflineOperation] {
         let key = accountKey(origin: origin, userId: userId)
         if let cached = lock.withLock({ offlineQueueCache[key] }) { return cached }
         let url = offlineQueueURL(origin: origin, userId: userId)
         return ioQueue.sync {
-            if let cached = lock.withLock({ offlineQueueCache[key] }) { return cached }
-            let loaded = readUserData([OfflineOperation].self, from: url) { data in
-                try? Self.makeDecoder().decode([Recoverable<OfflineOperation>].self, from: data).compactMap(\.value)
-            } ?? []
-            lock.withLock { offlineQueueCache[key] = loaded }
-            return loaded
+            ensureOfflineQueueLoadedOnIOQueue(key: key, url: url)
+            return lock.withLock { offlineQueueCache[key] } ?? []
         }
     }
 
@@ -353,11 +438,27 @@ final class AccountStore: @unchecked Sendable {
     func saveOfflineQueue(_ queue: [OfflineOperation], origin: String, userId: String) -> Bool {
         let key = accountKey(origin: origin, userId: userId)
         let url = offlineQueueURL(origin: origin, userId: userId)
-        _ = loadOfflineQueue(origin: origin, userId: userId)
         return ioQueue.sync {
+            ensureOfflineQueueLoadedOnIOQueue(key: key, url: url)
             guard writeAtomicallyOnIOQueue(queue, to: url) else { return false }
             lock.withLock { offlineQueueCache[key] = queue }
             return true
+        }
+    }
+
+    func saveOfflineQueueAsync(_ ops: [OfflineOperation], origin: String, userId: String) async -> Bool {
+        let key = accountKey(origin: origin, userId: userId)
+        let url = offlineQueueURL(origin: origin, userId: userId)
+        return await withCheckedContinuation { continuation in
+            ioQueue.async { [self] in
+                self.ensureOfflineQueueLoadedOnIOQueue(key: key, url: url)
+                guard self.writeAtomicallyOnIOQueue(ops, to: url) else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                self.lock.withLock { self.offlineQueueCache[key] = ops }
+                continuation.resume(returning: true)
+            }
         }
     }
 
@@ -400,17 +501,33 @@ final class AccountStore: @unchecked Sendable {
         accountDirectory(origin: origin, userId: userId).appendingPathComponent("selected-calendars.json")
     }
 
-    enum CalendarSelectionState: Equatable {
+    enum CalendarSelectionState: Equatable, Sendable {
         case unrestricted, restricted(Set<String>), unavailable
     }
 
     func calendarSelection(origin: String, userId: String) -> CalendarSelectionState {
+        let key = accountKey(origin: origin, userId: userId)
         let url = selectedCalendarsURL(origin: origin, userId: userId)
-        return ioQueue.sync {
-            if let ids = readUserData([String].self, from: url, recover: { _ in nil }) {
-                return .restricted(Set(ids))
+        if let cached = lock.withLock({ calendarSelectionCache[key] }) {
+            // If no selection file existed when cached, verify it still does not exist
+            // so externally created/corrupted files are never silently treated as unrestricted.
+            if cached != .unrestricted || Darwin.access(url.path, F_OK) != 0 {
+                return cached
             }
-            return needsBackup.contains(url) ? .unavailable : .unrestricted
+        }
+        return ioQueue.sync {
+            if let cached = lock.withLock({ calendarSelectionCache[key] }),
+               cached != .unrestricted || Darwin.access(url.path, F_OK) != 0 {
+                return cached
+            }
+            let state: CalendarSelectionState
+            if let ids = readUserData([String].self, from: url, recover: { _ in nil }) {
+                state = .restricted(Set(ids))
+            } else {
+                state = needsBackup.contains(url) ? .unavailable : .unrestricted
+            }
+            lock.withLock { calendarSelectionCache[key] = state }
+            return state
         }
     }
 
@@ -423,9 +540,22 @@ final class AccountStore: @unchecked Sendable {
         _ ids: Set<String>, origin: String, userId: String,
         completion: (@MainActor @Sendable (Bool) -> Void)? = nil
     ) {
+        let key = accountKey(origin: origin, userId: userId)
         let url = selectedCalendarsURL(origin: origin, userId: userId)
+        let rev = UUID()
+        lock.withLock {
+            calendarSelectionWriteRevision[key] = rev
+            calendarSelectionCache[key] = .restricted(ids)
+        }
         ioQueue.async {
             let saved = self.writeAtomicallyOnIOQueue(Array(ids).sorted(), to: url)
+            if !saved {
+                self.lock.withLock {
+                    if self.calendarSelectionWriteRevision[key] == rev {
+                        self.calendarSelectionCache[key] = nil
+                    }
+                }
+            }
             if let completion { Task { @MainActor in completion(saved) } }
         }
     }

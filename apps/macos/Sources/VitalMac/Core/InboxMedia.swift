@@ -7,6 +7,68 @@ struct InboxMedia: Sendable {
     static let maxItems = 200 // MAX_INBOX_ASSETS in @vital/dto
     private static let maxBufferedBytes = 100 * 1024 * 1024
 
+    static let supportedInboxAssetMimes: Set<String> = [
+        "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif",
+        "video/mp4", "video/webm", "video/quicktime",
+    ]
+
+    static let supportedEditorAttachmentMimes: Set<String> = [
+        "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif",
+        "application/pdf", "text/plain", "text/markdown",
+        "video/mp4", "video/webm", "video/quicktime", "video/x-matroska",
+        "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/flac",
+    ]
+
+    static let supportedInboxFileMimes: Set<String> = supportedInboxAssetMimes.union([
+        "text/markdown", "text/plain",
+    ])
+
+    static func mimeType(for url: URL) -> String? {
+        switch url.pathExtension.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "heic": return "image/heic"
+        case "heif": return "image/heif"
+        case "mp4": return "video/mp4"
+        case "webm": return "video/webm"
+        case "mov": return "video/quicktime"
+        case "mkv": return "video/x-matroska"
+        case "pdf": return "application/pdf"
+        case "md", "markdown": return "text/markdown"
+        case "txt": return "text/plain"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "aac": return "audio/aac"
+        case "ogg": return "audio/ogg"
+        case "wav": return "audio/wav"
+        case "flac": return "audio/flac"
+        default: return nil
+        }
+    }
+
+    /// Resolves symlinks and validates that a local file is a regular file within `maxBytes`
+    /// and has an allowed MIME type (when `allowedMimes` is provided).
+    static func validatedLocalFile(
+        _ url: URL,
+        allowedMimes: Set<String>? = nil,
+        maxBytes: Int = InboxMedia.maxFileBytes
+    ) -> InboxMedia? {
+        guard url.isFileURL else { return nil }
+        let resolved = url.resolvingSymlinksInPath()
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize, size > 0, size <= maxBytes,
+              let mime = mimeType(for: resolved) else {
+            return nil
+        }
+        if let allowedMimes, !allowedMimes.contains(mime) {
+            return nil
+        }
+        return InboxMedia(fileURL: resolved, mime: mime, byteCount: size, modified: values.contentModificationDate)
+    }
+
     private enum Source: Sendable {
         case memory(Data)
         case file(URL, modified: Date?)

@@ -12,6 +12,7 @@ final class OfflineWriteQueue {
     @ObservationIgnored var onError: ((String) -> Void)?
     @ObservationIgnored private var account: (origin: String, userId: String)?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var mutationSequence = 0
     @ObservationIgnored private var sendingID: String?
     @ObservationIgnored private var nextRetry: Date?
     @ObservationIgnored private var backoffAttempt = 0
@@ -28,6 +29,7 @@ final class OfflineWriteQueue {
 
     func bind(to session: StoredSession?) {
         generation += 1
+        mutationSequence &+= 1
         sendingID = nil
         isFlushing = false
         resetBackoff()
@@ -51,6 +53,7 @@ final class OfflineWriteQueue {
             onError?("无法写入离线队列，请检查磁盘空间和权限后重试")
             return false
         }
+        mutationSequence &+= 1
         items = next
         if next.isEmpty { resetBackoff() }
         return true
@@ -138,9 +141,12 @@ final class OfflineWriteQueue {
             }
 
             guard generation == gen else { return nil }
-            sendingID = nil
             // Other operations can have been added or removed during the await.
-            guard let idx = items.firstIndex(where: { $0.id == opId }) else { continue }
+            guard let idx = items.firstIndex(where: { $0.id == opId }) else {
+                sendingID = nil
+                continue
+            }
+            let previousItems = items
             var next = items
             if let failure {
                 next[idx].attempts += 1
@@ -151,12 +157,31 @@ final class OfflineWriteQueue {
                 next.remove(at: idx)
                 result.succeeded += 1
             }
-            // Commit before sending the next item. If disk fails after a successful
-            // POST, stop automatic replays until the user can check server state.
-            guard persist(next) else {
-                items[idx].requiresReview = true
-                items[idx].lastError = "队列写入失败，请核对服务器上的结果"
+            guard let activeAccount = account else {
+                sendingID = nil
                 return nil
+            }
+            // Update in-memory items before awaiting disk persistence so concurrent synchronous
+            // enqueue/discard calls layer cleanly on top of the committed state along serial ioQueue.
+            items = next
+            let seqBefore = mutationSequence
+            let saved = await storage.saveOfflineQueueAsync(next, origin: activeAccount.origin, userId: activeAccount.userId)
+            guard generation == gen else { return nil }
+            sendingID = nil
+            if !saved {
+                // Only roll back if no subsequent synchronous write succeeded on top of `next`.
+                if mutationSequence == seqBefore {
+                    var restored = previousItems
+                    if idx < restored.count && restored[idx].id == opId {
+                        restored[idx].requiresReview = true
+                        restored[idx].lastError = "队列写入失败，请核对服务器上的结果"
+                    }
+                    items = restored
+                    onError?("无法写入离线队列，请检查磁盘空间和权限后重试")
+                    return nil
+                }
+            } else if items.isEmpty {
+                resetBackoff()
             }
             if hitTransientFailure { break }
         }

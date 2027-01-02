@@ -78,7 +78,9 @@ public struct MarkdownEditorConfiguration: Sendable {
     /// Opt-in constructs beyond pure markdown (e.g. `==highlight==`). Empty by
     /// default: unregistered syntax stays literal text. Order defines match
     /// precedence among extensions; built-in constructs always win first.
-    public var extensions: [any MarkdownExtension]
+    public var extensions: [any MarkdownExtension] {
+        didSet { rebuildExtensionRegistry() }
+    }
     /// Let the caret and the I-beam take the ink of the extension span they sit
     /// in, instead of `theme.bodyText` and the plain system pointer.
     ///
@@ -92,9 +94,23 @@ public struct MarkdownEditorConfiguration: Sendable {
     /// Opt-in inline commands (e.g. `@font(size: 18){text}`). Empty by
     /// default: an unregistered name stays literal text. Order defines match
     /// precedence among directives; built-in constructs always win first.
-    public var directives: [any MarkdownDirective]
+    public var directives: [any MarkdownDirective] {
+        didSet { rebuildExtensionRegistry() }
+    }
     /// Marker configuration for ``directives`` (default `@`).
-    public var directiveSettings: DirectiveRegistrySettings
+    public var directiveSettings: DirectiveRegistrySettings {
+        didSet { rebuildExtensionRegistry() }
+    }
+    /// Cached precompiled registry derived from `extensions`, `directives`, and
+    /// `directiveSettings`, rebuilt automatically on any mutation to those fields.
+    internal private(set) var cachedExtensionRegistry: ExtensionRegistry
+
+    private mutating func rebuildExtensionRegistry() {
+        cachedExtensionRegistry = ExtensionRegistry(
+            extensions: extensions,
+            directives: DirectiveRegistry(directives: directives, settings: directiveSettings)
+        )
+    }
 
     public init(
         theme: MarkdownEditorTheme = .default,
@@ -156,6 +172,10 @@ public struct MarkdownEditorConfiguration: Sendable {
         self.cursorFollowsSpanInk = cursorFollowsSpanInk
         self.directives = directives
         self.directiveSettings = directiveSettings
+        self.cachedExtensionRegistry = ExtensionRegistry(
+            extensions: extensions,
+            directives: DirectiveRegistry(directives: directives, settings: directiveSettings)
+        )
     }
 
     public static let `default` = MarkdownEditorConfiguration()

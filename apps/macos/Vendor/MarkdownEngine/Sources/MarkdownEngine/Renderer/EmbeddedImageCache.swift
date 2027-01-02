@@ -95,31 +95,37 @@ public struct ImageEmbedReference: Sendable {
 /// Caches images returned by an ``EmbeddedImageProvider``. The cache
 /// invalidates when the provider's fingerprint changes, so the engine
 /// stays correct even when the embedder swaps out its data source.
-final class EmbeddedImageCache {
+final class EmbeddedImageCache: @unchecked Sendable {
     static let shared = EmbeddedImageCache()
-    private init() {}
 
     private let lock = NSLock()
-    private var cache: [String: NSImage] = [:]
+    private let cache: NSCache<NSString, NSImage>
     private var lastFingerprint: AnyHashable?
+
+    private init() {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 32 * 1024 * 1024
+        self.cache = cache
+    }
 
     func clear() {
         lock.lock()
-        cache.removeAll()
+        cache.removeAllObjects()
         lastFingerprint = nil
         lock.unlock()
     }
 
     func image(for reference: ImageEmbedReference, services: MarkdownEditorServices) -> NSImage? {
         let currentFingerprint = services.images.fingerprint()
-        let cacheKey = reference.nodeID?.uuidString ?? reference.name
+        let cacheKey = (reference.nodeID?.uuidString ?? reference.name) as NSString
 
         lock.lock()
         if currentFingerprint != lastFingerprint {
-            cache.removeAll()
+            cache.removeAllObjects()
             lastFingerprint = currentFingerprint
         }
-        if let cached = cache[cacheKey] {
+        if let cached = cache.object(forKey: cacheKey) {
             lock.unlock()
             return cached
         }
@@ -129,11 +135,28 @@ final class EmbeddedImageCache {
             return nil
         }
 
+        let cost = Self.estimatedCost(for: image)
         lock.lock()
         if currentFingerprint == lastFingerprint {
-            cache[cacheKey] = image
+            cache.setObject(image, forKey: cacheKey, cost: cost)
         }
         lock.unlock()
         return image
+    }
+
+    private static func estimatedCost(for image: NSImage) -> Int {
+        var maxPixels: Double = 0
+        for rep in image.representations where rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
+            let pixels = Double(rep.pixelsWide) * Double(rep.pixelsHigh)
+            if pixels > maxPixels { maxPixels = pixels }
+        }
+        if maxPixels == 0 {
+            let w = max(0, image.size.width)
+            let h = max(0, image.size.height)
+            maxPixels = ceil(Double(w)) * ceil(Double(h))
+        }
+        let bytes = maxPixels * 4.0
+        guard bytes.isFinite, bytes > 0 else { return 1 }
+        return bytes >= Double(Int.max) ? Int.max : max(1, Int(bytes))
     }
 }

@@ -7,7 +7,7 @@ import Security
 enum KeychainStore {
     private static let service = VitalProtocol.bundleIdentifier
     private static let account = "session-v1"
-    private static let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.keychain", qos: .utility)
+    private static let ioQueue = DispatchQueue(label: "plus.aimo.vital.mac.keychain", qos: .userInitiated)
 
     private static var baseQuery: [String: Any] {
         [
@@ -39,17 +39,30 @@ enum KeychainStore {
         }
     }
 
+    private static func readOnQueue() throws -> StoredSession? {
+        var query = baseQuery
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw VitalError.keychain(status)
+        }
+        return try? JSONDecoder().decode(StoredSession.self, from: data)
+    }
+
     static func readSession() throws -> StoredSession? {
         try ioQueue.sync {
-            var query = baseQuery
-            query[kSecReturnData as String] = true
-            var result: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            if status == errSecItemNotFound { return nil }
-            guard status == errSecSuccess, let data = result as? Data else {
-                throw VitalError.keychain(status)
+            try readOnQueue()
+        }
+    }
+
+    static func readSessionAsync() async -> StoredSession? {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let session = try? readOnQueue()
+                continuation.resume(returning: session)
             }
-            return try? JSONDecoder().decode(StoredSession.self, from: data)
         }
     }
 
@@ -88,10 +101,42 @@ enum PKCEHelper {
 
 @MainActor
 final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextProviding {
+    private static let verifierTTL: TimeInterval = 95
+
     private var activeSession: ASWebAuthenticationSession?
     private(set) var lastVerifier: String?
     private(set) var lastOrigin: String?
+    private var lastAttemptStartedAt: Date?
     weak var anchorWindow: NSWindow?
+
+    var hasActiveWebAuthSession: Bool {
+        activeSession != nil
+    }
+
+    private func expirePendingAttemptIfNeeded(now: Date = Date()) -> Bool {
+        guard let startedAt = lastAttemptStartedAt else {
+            if lastVerifier != nil || lastOrigin != nil {
+                lastVerifier = nil
+                lastOrigin = nil
+                return true
+            }
+            return false
+        }
+        if now.timeIntervalSince(startedAt) > Self.verifierTTL {
+            lastVerifier = nil
+            lastOrigin = nil
+            lastAttemptStartedAt = nil
+            return true
+        }
+        return false
+    }
+
+    func clearPendingAttempt() {
+        cancel()
+        lastVerifier = nil
+        lastOrigin = nil
+        lastAttemptStartedAt = nil
+    }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         anchorWindow ?? NSApp.keyWindow ?? NSApp.windows.first ?? NSWindow()
@@ -104,8 +149,6 @@ final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextP
         let cleanOrigin = try VitalProtocol.normalizedOrigin(origin)
         let verifier = PKCEHelper.randomHex(byteCount: 32)
         let challenge = PKCEHelper.sha256Hex(verifier)
-        self.lastVerifier = verifier
-        self.lastOrigin = cleanOrigin
 
         var components = URLComponents(string: "\(cleanOrigin)/api/auth/oidc/start")
         components?.queryItems = [
@@ -115,6 +158,10 @@ final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextP
         guard let startURL = components?.url else {
             throw VitalError.invalidURL
         }
+
+        self.lastVerifier = verifier
+        self.lastOrigin = cleanOrigin
+        self.lastAttemptStartedAt = Date()
 
         let callbackURL: URL = try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(
@@ -144,32 +191,48 @@ final class OIDCAuthenticator: NSObject, ASWebAuthenticationPresentationContextP
             self.activeSession = session
             if !session.start() {
                 self.activeSession = nil
+                self.lastVerifier = nil
+                self.lastOrigin = nil
+                self.lastAttemptStartedAt = nil
                 continuation.resume(throwing: VitalError.network("无法启动系统统一登录窗口。"))
             }
         }
 
         guard let code = VitalProtocol.extractOidcCode(from: callbackURL) else {
+            _ = expirePendingAttemptIfNeeded()
             throw VitalError.server(status: 401, code: nil, message: "统一登录未能完成，请重试或使用邮箱/扫码登录。")
         }
 
         let api = VitalAPI(origin: cleanOrigin, transport: transport)
         let response = try await api.exchangeOidcMobile(code: code, verifier: verifier)
-        self.lastVerifier = nil
+        if self.lastVerifier == verifier {
+            self.lastVerifier = nil
+            self.lastOrigin = nil
+            self.lastAttemptStartedAt = nil
+        }
         return response
     }
 
     func redeemManualCode(_ rawCode: String, transport: URLSession = VitalAPI.defaultSession) async throws -> AuthResponse {
-        cancel()
         let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard code.range(of: #"^[0-9]{8}\z"#, options: .regularExpression) != nil else {
             throw VitalError.server(status: 400, code: nil, message: "请输入 8 位数字登录码。")
         }
+        if expirePendingAttemptIfNeeded() {
+            cancel()
+            throw VitalError.server(status: 401, code: nil, message: "本次统一登录已过期，请重新点击「使用统一账号登录」。")
+        }
         guard let verifier = lastVerifier, let origin = lastOrigin else {
             throw VitalError.server(status: 401, code: nil, message: "请先点击「使用统一账号登录」发起本次登录。")
         }
+        cancel()
         let api = VitalAPI(origin: origin, transport: transport)
         let response = try await api.exchangeOidcMobile(code: code, verifier: verifier)
-        self.lastVerifier = nil
+        if self.lastVerifier == verifier {
+            self.lastVerifier = nil
+            self.lastOrigin = nil
+            self.lastAttemptStartedAt = nil
+        }
         return response
     }
 

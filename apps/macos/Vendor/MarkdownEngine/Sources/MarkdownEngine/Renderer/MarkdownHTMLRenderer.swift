@@ -137,7 +137,7 @@ public enum MarkdownHTMLRenderer {
 
     /// Drop leading indent (≤3 spaces/tabs) then one-or-more `>` each with an
     /// optional trailing space, matching the block styler's marker scan.
-    private static func stripQuoteMarkers(_ line: String) -> String {
+    static func stripQuoteMarkers(_ line: String) -> String {
         var s = Substring(line)
         var indent = 0
         while let c = s.first, c == " " || c == "\t", indent < 3 { s = s.dropFirst(); indent += 1 }
@@ -300,17 +300,29 @@ public enum MarkdownHTMLRenderer {
             }
 
         case .link(_, _, let url, _, let children):
-            return "<a href=\"\(escape(ns.substring(with: url)))\">\(renderInlines(children, ns: ns, env: env, linkable: false))</a>"
+            let inner = renderInlines(children, ns: ns, env: env, linkable: false)
+            if let safeURL = sanitizedLinkURL(ns.substring(with: url)) {
+                return "<a href=\"\(escape(safeURL))\">\(inner)</a>"
+            }
+            return inner
 
         case .image(_, let alt, let url, _):
-            return "<img src=\"\(escape(ns.substring(with: url)))\" alt=\"\(escape(ns.substring(with: alt)))\">"
+            let altText = escape(ns.substring(with: alt))
+            if let safeURL = sanitizedImageURL(ns.substring(with: url)) {
+                return "<img src=\"\(escape(safeURL))\" alt=\"\(altText)\">"
+            }
+            return altText
 
         case .wikiLink(_, let name, _, _):
             return escape(ns.substring(with: name))
 
         case .imageEmbed(_, let target, _):
-            let t = escape(ns.substring(with: target))
-            return "<img src=\"\(t)\" alt=\"\(t)\">"
+            let rawTarget = ns.substring(with: target)
+            let escapedTarget = escape(rawTarget)
+            if let safeURL = sanitizedImageURL(rawTarget) {
+                return "<img src=\"\(escape(safeURL))\" alt=\"\(escapedTarget)\">"
+            }
+            return escapedTarget
 
         case .ext(let node):
             // A self-contained directive has no body; a container's body is
@@ -339,11 +351,102 @@ public enum MarkdownHTMLRenderer {
         }
     }
 
+    // MARK: - URL Sanitization
+
+    /// Returns a sanitized link URL suitable for `href`, or `nil` when the URL uses
+    /// an unsafe or unsupported scheme (e.g. `javascript:`, `data:`, `file:`, `smb:`).
+    /// Allows `https://`, `http://`, `mailto:`, relative `#...`, and relative `/...`
+    /// (excluding protocol-relative `//...` and `/\...`).
+    static func sanitizedLinkURL(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 2, trimmed.hasPrefix("<"), trimmed.hasSuffix(">") {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !trimmed.isEmpty, !containsASCIIControl(trimmed) else { return nil }
+        if trimmed.hasPrefix("#") {
+            return trimmed
+        }
+        if trimmed.hasPrefix("/") {
+            guard !trimmed.hasPrefix("//"), !trimmed.hasPrefix("/\\") else { return nil }
+            return trimmed
+        }
+        guard let scheme = extractURLScheme(trimmed) else { return nil }
+        switch scheme {
+        case "https", "http":
+            let afterScheme = trimmed.dropFirst(scheme.count)
+            guard afterScheme.hasPrefix("://"), afterScheme.count > 3 else { return nil }
+            return trimmed
+        case "mailto":
+            let afterScheme = trimmed.dropFirst(scheme.count)
+            guard afterScheme.hasPrefix(":"), afterScheme.count > 1 else { return nil }
+            return trimmed
+        default:
+            return nil
+        }
+    }
+
+    /// Returns a sanitized image URL suitable for `img src`, or `nil` when unsafe.
+    /// Allows only `https://...` and relative `/api/v1/uploads/...` (without `..` traversal).
+    static func sanitizedImageURL(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 2, trimmed.hasPrefix("<"), trimmed.hasSuffix(">") {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !trimmed.isEmpty, !containsASCIIControl(trimmed) else { return nil }
+        if trimmed.hasPrefix("/api/v1/uploads/") {
+            guard trimmed.count > "/api/v1/uploads/".count,
+                  !trimmed.contains(".."),
+                  !trimmed.contains("\\") else { return nil }
+            return trimmed
+        }
+        guard let scheme = extractURLScheme(trimmed), scheme == "https" else { return nil }
+        let afterScheme = trimmed.dropFirst(5)
+        guard afterScheme.hasPrefix("://"), afterScheme.count > 3 else { return nil }
+        return trimmed
+    }
+
+    private static func containsASCIIControl(_ s: String) -> Bool {
+        s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
+    private static func extractURLScheme(_ s: String) -> String? {
+        guard let colon = s.firstIndex(of: ":") else { return nil }
+        let prefix = s[..<colon]
+        guard !prefix.isEmpty else { return nil }
+        var iter = prefix.unicodeScalars.makeIterator()
+        guard let first = iter.next(),
+              (first.value >= 0x41 && first.value <= 0x5A)
+                || (first.value >= 0x61 && first.value <= 0x7A) else {
+            return nil
+        }
+        while let sc = iter.next() {
+            let v = sc.value
+            let ok = (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+                || (v >= 0x30 && v <= 0x39) || v == 0x2B || v == 0x2D || v == 0x2E
+            if !ok { return nil }
+        }
+        return String(prefix).lowercased()
+    }
+
     // MARK: - Autolinking
 
     // Built once: rebuilding the detector per render is the styler's documented
     // 43ms trap (ENG-8g1b).
     private static let autoLinkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// Returns autolink matches whose resolved URLs pass `sanitizedLinkURL`.
+    static func safeAutolinkMatches(in s: String) -> [(range: NSRange, url: String)] {
+        guard let detector = autoLinkDetector else { return [] }
+        let ns = s as NSString
+        guard ns.length > 0 else { return [] }
+        var results: [(range: NSRange, url: String)] = []
+        for match in detector.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            guard let url = match.url,
+                  let safeURL = sanitizedLinkURL(url.absoluteString) else { continue }
+            results.append((range: match.range, url: safeURL))
+        }
+        return results
+    }
 
     /// Escape a text run, wrapping bare URLs/emails in anchors. The editor's
     /// styler linkifies these via the same system detector, but rich-paste
@@ -353,17 +456,15 @@ public enum MarkdownHTMLRenderer {
     /// never reach this path (they are their own inline node), matching the
     /// styler's in-code exclusion.
     private static func escapeAndAutolink(_ s: String) -> String {
-        guard let detector = autoLinkDetector else { return escape(s) }
-        let ns = s as NSString
-        let matches = detector.matches(in: s, range: NSRange(location: 0, length: ns.length))
+        let matches = safeAutolinkMatches(in: s)
         guard !matches.isEmpty else { return escape(s) }
+        let ns = s as NSString
 
         var out = ""
         var cursor = 0
         for match in matches {
-            guard let url = match.url else { continue }
             out += escape(ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
-            out += "<a href=\"\(escape(url.absoluteString))\">\(escape(ns.substring(with: match.range)))</a>"
+            out += "<a href=\"\(escape(match.url))\">\(escape(ns.substring(with: match.range)))</a>"
             cursor = NSMaxRange(match.range)
         }
         out += escape(ns.substring(from: cursor))

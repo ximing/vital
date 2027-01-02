@@ -733,18 +733,34 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 }
             }
         }
-        textView.linkTextAttributes = [
-            .foregroundColor: configuration.theme.link,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand
-        ]
-        textView.isEditable = isEditable
-        textView.isSelectable = true
+        let currentLinkAttrs = textView.linkTextAttributes
+        let currentLinkColor = currentLinkAttrs?[.foregroundColor] as? NSColor
+        let currentLinkUnderline = currentLinkAttrs?[.underlineStyle] as? Int
+        let currentLinkCursor = currentLinkAttrs?[.cursor] as? NSCursor
+        if currentLinkAttrs?.count != 3
+            || currentLinkColor != configuration.theme.link
+            || currentLinkUnderline != NSUnderlineStyle.single.rawValue
+            || currentLinkCursor != NSCursor.pointingHand {
+            textView.linkTextAttributes = [
+                .foregroundColor: configuration.theme.link,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .cursor: NSCursor.pointingHand
+            ]
+        }
+        if textView.isEditable != isEditable {
+            textView.isEditable = isEditable
+        }
+        if !textView.isSelectable {
+            textView.isSelectable = true
+        }
         // Keep the caret ink the selection handler resolved (an extension span
         // can invert it); a plain bodyText reset here stomps it on every pass.
-        textView.insertionPointColor = isEditable
+        let desiredInsertionPointColor: NSColor = isEditable
             ? (context.coordinator.resolvedCaretColor ?? context.coordinator.configuration.theme.bodyText)
             : .clear
+        if textView.insertionPointColor != desiredInsertionPointColor {
+            textView.insertionPointColor = desiredInsertionPointColor
+        }
         let fontChanged = (context.coordinator.fontName != fontName) || (context.coordinator.fontSize != fontSize)
         if let pendingDirectiveCompletion {
             if pendingDirectiveCompletion.documentId == documentId,
