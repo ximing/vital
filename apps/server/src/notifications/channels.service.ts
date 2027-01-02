@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   type CreateNotificationChannelInput,
   type NotificationChannel,
@@ -7,10 +6,8 @@ import {
 } from '@vital/dto';
 import { and, asc, eq } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
-import { isUniqueViolation } from '../db/pg.js';
 import { notificationChannels, notificationDeliveries, type NotificationChannelRow } from '../db/schema.js';
 import { AppError } from '../errors.js';
-import { sendMeow } from './meow.js';
 
 function toDto(row: NotificationChannelRow): NotificationChannel {
   return {
@@ -44,45 +41,20 @@ export async function listChannels(userId: string): Promise<NotificationChannelC
   return { items: rows.map(toDto) };
 }
 
-export async function createChannel(
-  userId: string,
-  input: CreateNotificationChannelInput,
+export function createChannel(
+  _userId: string,
+  _input: CreateNotificationChannelInput,
 ): Promise<NotificationChannel> {
-  const now = new Date();
-  const row = {
-    id: randomUUID(),
-    userId,
-    type: input.type,
-    enabled: input.enabled ?? true,
-    config: { nickname: input.config.nickname },
-    lastSuccessAt: null,
-    lastError: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-  try {
-    await getDb().insert(notificationChannels).values(row);
-  } catch (err) {
-    if (isUniqueViolation(err)) throw AppError.of(409, 'CHANNEL_EXISTS');
-    throw err;
-  }
-  return toDto(row);
+  throw AppError.of(400, 'CHANNEL_TYPE_UNSUPPORTED');
 }
 
 export async function patchChannel(
   userId: string,
   id: string,
-  input: PatchNotificationChannelInput,
+  _input: PatchNotificationChannelInput,
 ): Promise<NotificationChannel> {
-  const row = await owned(userId, id);
-  const now = new Date();
-  const next = {
-    enabled: input.enabled ?? row.enabled,
-    config: input.config ?? row.config,
-    updatedAt: now,
-  };
-  await getDb().update(notificationChannels).set(next).where(eq(notificationChannels.id, row.id));
-  return toDto({ ...row, ...next });
+  await owned(userId, id);
+  throw AppError.of(400, 'CHANNEL_TYPE_UNSUPPORTED');
 }
 
 export async function deleteChannel(userId: string, id: string): Promise<void> {
@@ -96,22 +68,6 @@ export async function deleteChannel(userId: string, id: string): Promise<void> {
 }
 
 export async function testChannel(userId: string, id: string): Promise<void> {
-  const row = await owned(userId, id);
-  const result = await sendMeow({
-    nickname: row.config.nickname,
-    title: 'Vital 测试',
-    msg: '通知渠道已接通',
-  });
-  const now = new Date();
-  if (!result.ok) {
-    await getDb()
-      .update(notificationChannels)
-      .set({ lastError: result.error.slice(0, 500), updatedAt: now })
-      .where(eq(notificationChannels.id, row.id));
-    throw AppError.of(400, 'CHANNEL_DELIVERY_FAILED', { message: result.error });
-  }
-  await getDb()
-    .update(notificationChannels)
-    .set({ lastSuccessAt: now, lastError: null, updatedAt: now })
-    .where(eq(notificationChannels.id, row.id));
+  await owned(userId, id);
+  throw AppError.of(400, 'CHANNEL_TYPE_UNSUPPORTED');
 }

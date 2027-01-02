@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { buildFastify } from '../src/app.js';
 import { db } from '../src/db/index.js';
-import { notificationOutbox } from '../src/db/schema.js';
+import { notificationChannels, notificationDeliveries, notificationOutbox } from '../src/db/schema.js';
 import { processDueNotifications } from '../src/notifications/dispatch.js';
-import { setMeowTransport } from '../src/notifications/meow.js';
+import * as huawei from '../src/notifications/huawei-push.js';
+import { upsertPushDevice } from '../src/notifications/push-devices.service.js';
 import { resetDb } from './helpers/db.js';
 import { injectJson } from './helpers/http.js';
 import { inboxId, registerUser } from './helpers/session.js';
@@ -18,13 +20,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetDb();
-  setMeowTransport({
-    postJson: () => Promise.resolve({ httpStatus: 200, json: { status: 200, message: '推送成功' } }),
-  });
 });
 
 afterEach(() => {
-  setMeowTransport(null);
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -32,7 +31,7 @@ afterAll(async () => {
 });
 
 describe('notification channels and outbox', () => {
-  it('creates a meow channel, rejects duplicates, and test-sends', async () => {
+  it('rejects creating, updating, and testing a meow channel', async () => {
     const alice = await registerUser(app);
     const created = await injectJson(app, {
       method: 'POST',
@@ -40,35 +39,57 @@ describe('notification channels and outbox', () => {
       token: alice.token,
       payload: { type: 'meow', config: { nickname: 'Ada' } },
     });
-    expect(created.statusCode).toBe(201);
-    expect(created.json().config.nickname).toBe('Ada');
+    expect(created.statusCode).toBe(400);
+    expect(created.json().error.code).toBe('CHANNEL_TYPE_UNSUPPORTED');
+    expect(await db.select().from(notificationChannels)).toHaveLength(0);
 
-    const dup = await injectJson(app, {
-      method: 'POST',
-      url: '/api/v1/notification-channels',
-      token: alice.token,
-      payload: { type: 'meow', config: { nickname: 'Bob' } },
+    const id = randomUUID();
+    const now = new Date();
+    await db.insert(notificationChannels).values({
+      id,
+      userId: alice.id,
+      type: 'meow',
+      enabled: true,
+      config: { nickname: 'Ada' },
+      createdAt: now,
+      updatedAt: now,
     });
-    expect(dup.statusCode).toBe(409);
-    expect(dup.json().error.code).toBe('CHANNEL_EXISTS');
-
-    const test = await injectJson(app, {
+    const patched = await injectJson(app, {
+      method: 'PATCH',
+      url: `/api/v1/notification-channels/${id}`,
+      token: alice.token,
+      payload: { enabled: false, config: { nickname: 'Bob' } },
+    });
+    expect(patched.statusCode).toBe(400);
+    expect(patched.json().error.code).toBe('CHANNEL_TYPE_UNSUPPORTED');
+    const tested = await injectJson(app, {
       method: 'POST',
-      url: `/api/v1/notification-channels/${created.json().id}/test`,
+      url: `/api/v1/notification-channels/${id}/test`,
       token: alice.token,
     });
-    expect(test.statusCode).toBe(204);
+    expect(tested.statusCode).toBe(400);
+    expect(tested.json().error.code).toBe('CHANNEL_TYPE_UNSUPPORTED');
+    const [row] = await db.select().from(notificationChannels);
+    expect(row?.enabled).toBe(true);
+    expect(row?.config).toEqual({ nickname: 'Ada' });
   });
 
-  it('writes outbox on create, worker delivers, complete cancels leftover pending', async () => {
+  it('writes outbox on create, worker delivers to Huawei, complete cancels leftover pending', async () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
-    await injectJson(app, {
-      method: 'POST',
-      url: '/api/v1/notification-channels',
-      token: alice.token,
-      payload: { type: 'meow', config: { nickname: 'Ada' } },
+    const now = new Date();
+    await db.insert(notificationChannels).values({
+      id: randomUUID(),
+      userId: alice.id,
+      type: 'meow',
+      enabled: true,
+      config: { nickname: 'Ada' },
+      createdAt: now,
+      updatedAt: now,
     });
+    vi.spyOn(huawei, 'huaweiPushConfigured').mockReturnValue(true);
+    const send = vi.spyOn(huawei, 'sendHuaweiPush').mockResolvedValue({ ok: true });
+    await upsertPushDevice(alice.id, 'huawei', 'phone-token');
 
     const dueAt = new Date(Date.now() + 60_000).toISOString();
     const created = await injectJson(app, {
@@ -94,6 +115,9 @@ describe('notification channels and outbox', () => {
     expect(n).toBe(1);
     const sent = await db.select().from(notificationOutbox).where(eq(notificationOutbox.entityId, taskId));
     expect(sent[0]?.status).toBe('sent');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ title: '任务到期', token: 'phone-token' });
+    expect(await db.select().from(notificationDeliveries)).toEqual([]);
 
     const later = new Date(Date.now() + 3600_000).toISOString();
     const second = await injectJson(app, {
@@ -198,12 +222,6 @@ describe('notification channels and outbox', () => {
   it('cancels an unattempted notification that is already past the missed grace', async () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
-    await injectJson(app, {
-      method: 'POST',
-      url: '/api/v1/notification-channels',
-      token: alice.token,
-      payload: { type: 'meow', config: { nickname: 'Ada' } },
-    });
     const dueAt = new Date(Date.now() + 60_000).toISOString();
     const created = await injectJson(app, {
       method: 'POST',

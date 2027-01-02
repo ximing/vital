@@ -676,7 +676,9 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     func presentMainWindow(section: AppSection, skipStaleRefresh: Bool = false) {
         hiddenCloseFallbackTask?.cancel()
         hiddenCloseFallbackTask = nil
-        store.activeSection = section
+        if store.activeSection != section {
+            store.activeSection = section
+        }
         if mainWindow == nil {
             let hosting = NSHostingController(rootView: RootView(store: store))
             let window = NSWindow(contentViewController: hosting)

@@ -1490,7 +1490,7 @@ struct VitalCompactListMenu: View {
 /// Reusable inline quick-add bar shared by `TodayView` and `TodosView` (aligned with Web's `QuickAdd`).
 /// Bundles title entry with inline Schedule Popover, Priority menu, and optional AI natural-language toggle.
 struct VitalTaskQuickAddBar: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     let placeholder: String
     var aiPlaceholder: String = "输入自然语言，如「明天下午三点开评审会 高优先级」…"
     var showAIToggle: Bool = false
@@ -1658,7 +1658,7 @@ struct VitalTaskQuickAddBar: View {
 /// Shared context-menu reschedule submenu (今天 / 明天 / 下周一 / 清除日期) reused across `TodayView` and `TodosView`.
 struct VitalTaskRescheduleMenu: View {
     let task: VitalTask
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
 
     var body: some View {
         if task.calendarKey == nil && task.habitId == nil {

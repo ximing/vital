@@ -154,7 +154,7 @@ export const settings = {
   dailyModelCallLimitInvalid: '请填写 {min} 到 {max} 之间的整数',
   notify: {
     title: '通知',
-    hint: '到点通过你配置的渠道推送。先接通 MeoW。',
+    hint: '到点通过本机通知提醒。',
     taskRemind: '有提醒时间时推送',
     taskDue: '没有提醒时按到期推送',
     dayRemind: '日子提醒',
@@ -171,11 +171,6 @@ export const settings = {
     allDayTime: '全天任务默认推送时刻',
     quietStart: '免打扰开始',
     quietEnd: '免打扰结束',
-    nickname: 'MeoW 昵称',
-    enabled: '启用',
-    saveChannel: '保存渠道',
-    test: '发送测试',
-    testOk: '测试已发出',
   },
   activity: {
     accept: '采纳',

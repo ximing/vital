@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import ImageIO
 import SwiftUI
 
@@ -379,8 +378,11 @@ struct MarkdownDocumentView: View {
     var fontSize: CGFloat = 14.5
     var embeds: ReportEmbeds? = nil
     var assets: [InboxAsset]? = nil
+    var resolveEntity: ((String, String) -> (title: String, isDone: Bool)?)? = nil
     var resolveUploadURL: ((String) async -> URL?)? = nil
     var onOpenEntity: ((String, String) -> Void)? = nil
+
+    @State private var blockMemo = BlockMemo()
 
     private struct Block: Identifiable {
         enum Kind {
@@ -435,15 +437,119 @@ struct MarkdownDocumentView: View {
         init(_ blocks: [Block]) { self.blocks = blocks }
     }
 
-    private static let blockCache: NSCache<NSString, ParsedBlocksBox> = {
-        let c = NSCache<NSString, ParsedBlocksBox>()
+    /// O(1) sampled-hash cache key avoiding full-document `Data` copies and SHA-256 on every render.
+    /// Both `hash` and `isEqual` operate strictly on raw UTF-8 bytes so the `NSObject` contract holds
+    /// even for canonically equivalent NFC vs NFD strings.
+    private final class MarkdownCacheKey: NSObject, @unchecked Sendable {
+        let text: String
+        private let cachedHash: Int
+
+        init(_ text: String) {
+            self.text = text
+            self.cachedHash = Self.sampleHash(text)
+        }
+
+        private static func sampleHash(_ text: String) -> Int {
+            var hasher = Hasher()
+            let utf8 = text.utf8
+            let count = utf8.count
+            hasher.combine(count)
+            if count <= 192 {
+                let hashedContiguous: Bool = utf8.withContiguousStorageIfAvailable { buf in
+                    for i in 0..<buf.count { hasher.combine(buf[i]) }
+                    return true
+                } ?? false
+                if !hashedContiguous {
+                    for b in utf8 { hasher.combine(b) }
+                }
+            } else {
+                let hashedContiguous: Bool = utf8.withContiguousStorageIfAvailable { buf in
+                    let n = buf.count
+                    for i in 0..<64 { hasher.combine(buf[i]) }
+                    let midStart = (n - 64) / 2
+                    for i in midStart..<(midStart + 64) { hasher.combine(buf[i]) }
+                    for i in (n - 64)..<n { hasher.combine(buf[i]) }
+                    return true
+                } ?? false
+                if !hashedContiguous {
+                    let headEnd = utf8.index(utf8.startIndex, offsetBy: 64)
+                    let midStart = utf8.index(utf8.startIndex, offsetBy: (count - 64) / 2)
+                    let midEnd = utf8.index(midStart, offsetBy: 64)
+                    let tailStart = utf8.index(utf8.endIndex, offsetBy: -64)
+                    for b in utf8[utf8.startIndex..<headEnd] { hasher.combine(b) }
+                    for b in utf8[midStart..<midEnd] { hasher.combine(b) }
+                    for b in utf8[tailStart..<utf8.endIndex] { hasher.combine(b) }
+                }
+            }
+            return hasher.finalize()
+        }
+
+        override var hash: Int { cachedHash }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? MarkdownCacheKey else { return false }
+            if self === other { return true }
+            guard cachedHash == other.cachedHash else { return false }
+            let fastResult: Bool? = text.utf8.withContiguousStorageIfAvailable { bufA -> Bool? in
+                other.text.utf8.withContiguousStorageIfAvailable { bufB -> Bool in
+                    guard bufA.count == bufB.count else { return false }
+                    if bufA.count == 0 || bufA.baseAddress == bufB.baseAddress { return true }
+                    guard let ptrA = bufA.baseAddress, let ptrB = bufB.baseAddress else { return false }
+                    return memcmp(ptrA, ptrB, bufA.count) == 0
+                }
+            } ?? nil
+            if let fastResult { return fastResult }
+            return text.utf8.elementsEqual(other.text.utf8)
+        }
+    }
+
+    /// Per-view L1 memo so repeated `body` evaluations with the same String skip even `NSCache` locking.
+    @MainActor
+    private final class BlockMemo {
+        private var hasValue = false
+        private var generation: UInt64 = 0
+        private var lastMarkdown: String = ""
+        private var lastBlocks: [Block] = []
+
+        func blocks(for markdown: String) -> [Block] {
+            let currentGen = MarkdownDocumentView.cacheGeneration
+            if hasValue && generation == currentGen && lastMarkdown == markdown {
+                return lastBlocks
+            }
+            let resolved = MarkdownDocumentView.cachedBlocks(for: markdown)
+            hasValue = true
+            generation = currentGen
+            lastMarkdown = markdown
+            lastBlocks = resolved
+            return resolved
+        }
+    }
+
+    private static let maxCachedMarkdownBytes = 2 * 1024 * 1024
+
+    @MainActor
+    private static var cacheGeneration: UInt64 = 0
+
+    @MainActor
+    private static let blockCache: NSCache<MarkdownCacheKey, ParsedBlocksBox> = {
+        let c = NSCache<MarkdownCacheKey, ParsedBlocksBox>()
         c.countLimit = 40
         c.totalCostLimit = 16 * 1024 * 1024
         return c
     }()
 
+    @MainActor
+    private(set) static var parseCountForTesting: Int = 0
+
+    @MainActor
     static func clearCache() {
+        cacheGeneration &+= 1
         blockCache.removeAllObjects()
+    }
+
+    @MainActor
+    static func cachedBlockCountForTesting(for markdown: String) -> Int {
+        cachedBlocks(for: markdown).count
     }
 
     private static func parseInline(_ raw: String) -> AttributedString {
@@ -453,19 +559,20 @@ struct MarkdownDocumentView: View {
         return AttributedString(raw)
     }
 
-    private static func cacheKey(for markdown: String) -> NSString {
-        let digest = SHA256.hash(data: Data(markdown.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return "\(markdown.utf8.count):\(hex)" as NSString
-    }
-
+    @MainActor
     private static func cachedBlocks(for markdown: String) -> [Block] {
-        let key = cacheKey(for: markdown)
+        let byteCount = markdown.utf8.count
+        if byteCount > maxCachedMarkdownBytes {
+            parseCountForTesting += 1
+            return parseBlocks(from: markdown)
+        }
+        let key = MarkdownCacheKey(markdown)
         if let hit = blockCache.object(forKey: key) {
             return hit.blocks
         }
         let parsed = parseBlocks(from: markdown)
-        let cost = min(4 * 1024 * 1024, max(256, markdown.utf8.count * 2))
+        parseCountForTesting += 1
+        let cost = max(256, byteCount * 6)
         blockCache.setObject(ParsedBlocksBox(parsed), forKey: key, cost: cost)
         return parsed
     }
@@ -693,7 +800,7 @@ struct MarkdownDocumentView: View {
     }
 
     var body: some View {
-        let parsedBlocks = Self.cachedBlocks(for: markdown)
+        let parsedBlocks = blockMemo.blocks(for: markdown)
         LazyVStack(alignment: .leading, spacing: 10) {
             ForEach(parsedBlocks) { block in
                 switch block.kind {
@@ -827,15 +934,19 @@ struct MarkdownDocumentView: View {
 
     @ViewBuilder
     private func entityChip(kind: String, id: String) -> some View {
-        let resolvedTitle: String = {
-            if kind == "task", let t = embeds?.tasks[id] { return t.title }
-            if kind == "inbox", let i = embeds?.inbox[id] { return i.title }
-            return "\(kind == "task" ? "任务" : "收集") #\(id.prefix(8))"
+        let resolved: (title: String, isDone: Bool)? = {
+            if kind == "task", let t = embeds?.tasks[id] {
+                return (t.title, t.status == .done)
+            }
+            if kind == "inbox", let i = embeds?.inbox[id] {
+                return (i.title, false)
+            }
+            return resolveEntity?(kind, id)
         }()
+        let resolvedTitle = resolved?.title ?? "\(kind == "task" ? "任务" : "收集") #\(id.prefix(8))"
         let icon: String = {
             if kind == "task" {
-                let done = embeds?.tasks[id]?.status == .done
-                return done ? "checkmark.circle.fill" : "circle"
+                return (resolved?.isDone == true) ? "checkmark.circle.fill" : "circle"
             }
             return "doc.text"
         }()

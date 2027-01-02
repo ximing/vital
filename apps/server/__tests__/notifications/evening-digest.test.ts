@@ -8,7 +8,6 @@ import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import {
   agentModelBudgets,
-  notificationChannels,
   notificationOutbox,
   outcomes,
   taskCompletions,
@@ -16,7 +15,7 @@ import {
   users,
 } from '../../src/db/schema.js';
 import { reserveBackgroundModelCall } from '../../src/agent/model-budget.js';
-import { renderMeowMessage, processDueNotifications } from '../../src/notifications/dispatch.js';
+import { renderNotificationCopy, processDueNotifications } from '../../src/notifications/dispatch.js';
 import {
   acceptEveningDigestText,
   countEveningDigestTasks,
@@ -27,13 +26,18 @@ import {
   setEveningDigestRewrite,
   type EveningDigestFacts,
 } from '../../src/notifications/evening-digest.js';
-import { pushTargetOf } from '../../src/notifications/huawei-push.js';
+import * as huawei from '../../src/notifications/huawei-push.js';
+import { upsertPushDevice } from '../../src/notifications/push-devices.service.js';
 import { syncTaskNotifications } from '../../src/notifications/outbox.js';
-import { setMeowTransport } from '../../src/notifications/meow.js';
 import { subscribe, unsubscribe, type SyncSocket } from '../../src/sync/sync.hub.js';
 import { getUserEntity } from '../../src/auth/auth.service.js';
 import { resetDb } from '../helpers/db.js';
 import { inboxId, registerUser } from '../helpers/session.js';
+
+function delivered(send: { mock: { calls: ReadonlyArray<readonly [ { title?: string; body?: string; target?: { kind: string } } ]> } }) {
+  const input = send.mock.calls[0]?.[0];
+  return { title: input?.title, msg: input?.body, target: input?.target };
+}
 
 const TZ = 'Asia/Shanghai';
 const afternoon = DateTime.fromISO('2026-09-24T16:00:00', { zone: TZ }).toJSDate();
@@ -131,7 +135,7 @@ describe('evening digest', () => {
   });
 
   afterEach(() => {
-    setMeowTransport(null);
+    vi.restoreAllMocks();
     setEveningDigestRewrite(null);
   });
 
@@ -140,20 +144,10 @@ describe('evening digest', () => {
   });
 
   async function channel(userId: string) {
-    const postJson = vi.fn((_url: string, _body: Record<string, unknown>) =>
-      Promise.resolve({ httpStatus: 200, json: { status: 200, message: 'ok' } }),
-    );
-    setMeowTransport({ postJson });
-    await getDb().insert(notificationChannels).values({
-      id: randomUUID(),
-      userId,
-      type: 'meow',
-      enabled: true,
-      config: { nickname: 'Ada' },
-      createdAt: afternoon,
-      updatedAt: afternoon,
-    });
-    return postJson;
+    vi.spyOn(huawei, 'huaweiPushConfigured').mockReturnValue(true);
+    const send = vi.spyOn(huawei, 'sendHuaweiPush').mockResolvedValue({ ok: true });
+    await upsertPushDevice(userId, 'huawei', `device-${userId}`);
+    return send;
   }
 
   async function seedLeftover(userId: string, listId: string): Promise<void> {
@@ -333,10 +327,10 @@ describe('evening digest', () => {
     expect(slot.idempotencyKey).toBe(`task.digest:${alice.id}:2026-09-24`);
     expect(DateTime.fromJSDate(slot.scheduledAt, { zone: TZ }).toFormat('HH:mm')).toBe('21:00');
 
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await processDueNotifications(evening)).toBe(1);
-    expect(postJson).toHaveBeenCalledTimes(1);
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string; url?: string };
+    expect(send).toHaveBeenCalledTimes(1);
+    const body = delivered(send);
     expect(body.title).toBe('晚间提醒');
     expect(body.title).not.toBe('晨报');
     expect(body.msg).toContain('今天完成了 1 件');
@@ -346,13 +340,13 @@ describe('evening digest', () => {
     expect(body.msg).toContain('写提纲');
     expect(body.msg).not.toContain('没处理');
     expect(body.msg).not.toContain('只推迟了两次');
-    expect(body.url).toBe('http://localhost:5180/today');
+    expect(body.target).toEqual({ kind: 'today' });
     const [sent] = await getDb().select().from(notificationOutbox);
     expect(sent?.status).toBe('sent');
     expect(sent?.payload.message).toBe(body.msg);
     expect(sent?.payload.digestRule).toBe(body.msg);
-    expect(renderMeowMessage(present(sent).payload)).toEqual({ title: '晚间提醒', msg: body.msg });
-    expect(pushTargetOf({ eventType: 'task.digest', entityId: alice.id })).toEqual({ kind: 'today' });
+    expect(renderNotificationCopy(present(sent).payload)).toEqual({ title: '晚间提醒', msg: body.msg });
+    expect(huawei.pushTargetOf({ eventType: 'task.digest', entityId: alice.id })).toEqual({ kind: 'today' });
 
     expect(await enqueueEveningDigests(evening)).toBe(0);
     expect(await processDueNotifications(evening)).toBe(0);
@@ -362,10 +356,10 @@ describe('evening digest', () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedDone(alice.id, listId);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     expect(await processDueNotifications(evening)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string };
+    const body = delivered(send);
     expect(body.title).toBe('晚间提醒');
     expect(body.msg).toContain('今天的都做完了，完成了 1 件');
     expect(body.msg).toContain('写作有推进');
@@ -402,10 +396,10 @@ describe('evening digest', () => {
       completedAt: afternoon,
       dueWasNull: false,
     });
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     expect(await processDueNotifications(evening)).toBe(1);
-    expect(postJson).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     const [row] = await getDb().select().from(notificationOutbox);
     expect(row?.status).toBe('cancelled');
     expect(row?.lastError).toBe('no activity');
@@ -430,10 +424,10 @@ describe('evening digest', () => {
       updatedAt: afternoon,
       sortOrder: 1,
     });
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     expect(await processDueNotifications(evening)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const body = delivered(send);
     expect(body.msg).toContain('写作有推进');
     expect(body.msg).not.toContain('都做完了');
     expect(body.msg).not.toContain('没处理');
@@ -476,11 +470,11 @@ describe('evening digest', () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedDone(alice.id, listId);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     setEveningDigestRewrite(() => Promise.reject(new Error('down')));
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     expect(await processDueNotifications(evening)).toBe(1);
-    const failed = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string };
+    const failed = delivered(send);
     expect(failed.title).toBe('晚间提醒');
     expect(failed.msg).toContain('今天的都做完了，完成了 1 件');
     expect(failed.msg).toContain('写提纲');
@@ -489,16 +483,16 @@ describe('evening digest', () => {
     expect(sent?.lastError).toBeNull();
 
     await getDb().delete(notificationOutbox);
-    postJson.mockClear();
+    send.mockClear();
     setEveningDigestRewrite(() => Promise.resolve('今天加油'));
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     expect(await processDueNotifications(evening)).toBe(1);
-    const vague = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const vague = delivered(send);
     expect(vague.msg).toContain('写提纲');
     expect(vague.msg).not.toContain('今天加油');
 
     await getDb().delete(notificationOutbox);
-    postJson.mockClear();
+    send.mockClear();
     const called = vi.fn(() => Promise.resolve('不应调用'));
     setEveningDigestRewrite(called);
     await getDb().delete(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
@@ -507,7 +501,7 @@ describe('evening digest', () => {
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     expect(await processDueNotifications(evening)).toBe(1);
     expect(called).not.toHaveBeenCalled();
-    const capped = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const capped = delivered(send);
     expect(capped.msg).toContain('今天的都做完了');
     const [cappedRow] = await getDb().select().from(notificationOutbox);
     expect(cappedRow?.status).toBe('sent');
@@ -517,12 +511,12 @@ describe('evening digest', () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedDone(alice.id, listId);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     const line = '今天的都做完了，完成了 1 件。写作有推进。明天先做「写提纲」。';
     setEveningDigestRewrite(() => Promise.resolve(line));
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     expect(await processDueNotifications(evening)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const body = delivered(send);
     expect(body.msg).toBe(line);
     const [sent] = await getDb().select().from(notificationOutbox);
     expect(sent?.payload.digestRule).toContain('今天的都做完了');
@@ -531,7 +525,7 @@ describe('evening digest', () => {
 
   it('does not call the model again when a crash already saved the rule', async () => {
     const alice = await registerUser(app);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
     const called = vi.fn(() => Promise.resolve('不应再调用'));
     setEveningDigestRewrite(called);
@@ -554,7 +548,7 @@ describe('evening digest', () => {
       .where(eq(notificationOutbox.userId, alice.id));
     expect(await processDueNotifications(evening)).toBe(1);
     expect(called).not.toHaveBeenCalled();
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string };
+    const body = delivered(send);
     expect(body.title).toBe('晚间提醒');
     expect(body.msg).toBe('规则兜底原文');
   });
@@ -579,9 +573,9 @@ describe('evening digest', () => {
       .set({ quietHoursStart: '20:00', quietHoursEnd: '08:00' })
       .where(eq(users.id, alice.id));
     expect(await enqueueEveningDigests(afternoon)).toBe(1);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await processDueNotifications(evening)).toBe(1);
-    expect(postJson).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     const [row] = await getDb().select().from(notificationOutbox);
     expect(row?.status).toBe('cancelled');
     expect(row?.lastError).toBe('quiet hours crossed midnight');

@@ -9,7 +9,6 @@ import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import {
   agentModelBudgets,
-  notificationChannels,
   notificationOutbox,
   tasks,
   todayLayouts,
@@ -18,9 +17,10 @@ import {
 } from '../../src/db/schema.js';
 import { saveTodayLayoutContext } from '../../src/agent/today-layout.js';
 import { reserveBackgroundModelCall } from '../../src/agent/model-budget.js';
-import { renderMeowMessage, processDueNotifications } from '../../src/notifications/dispatch.js';
+import { renderNotificationCopy, processDueNotifications } from '../../src/notifications/dispatch.js';
 import { subscribe, unsubscribe, type SyncSocket } from '../../src/sync/sync.hub.js';
-import { pushTargetOf } from '../../src/notifications/huawei-push.js';
+import * as huawei from '../../src/notifications/huawei-push.js';
+import { upsertPushDevice } from '../../src/notifications/push-devices.service.js';
 import {
   acceptMorningBriefText,
   enqueueMorningBriefs,
@@ -31,9 +31,13 @@ import {
   todayPageRecentlyOpen,
   TODAY_PAGE_OPEN_MS,
 } from '../../src/notifications/morning-brief.js';
-import { setMeowTransport } from '../../src/notifications/meow.js';
 import { resetDb } from '../helpers/db.js';
 import { inboxId, registerUser } from '../helpers/session.js';
+
+function delivered(send: { mock: { calls: ReadonlyArray<readonly [ { title?: string; body?: string; target?: { kind: string } } ]> } }) {
+  const input = send.mock.calls[0]?.[0];
+  return { title: input?.title, msg: input?.body, target: input?.target };
+}
 
 const TZ = 'Asia/Shanghai';
 const early = DateTime.fromISO('2026-09-24T06:00:00', { zone: TZ }).toJSDate();
@@ -60,7 +64,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  setMeowTransport(null);
+  vi.restoreAllMocks();
   setMorningBriefComplete(null);
 });
 
@@ -181,22 +185,9 @@ describe('morning brief delivery', () => {
   }
 
   function channel(userId: string) {
-    const postJson = vi.fn((_url: string, _body: Record<string, unknown>) =>
-      Promise.resolve({ httpStatus: 200, json: { status: 200, message: 'ok' } }),
-    );
-    setMeowTransport({ postJson });
-    return getDb()
-      .insert(notificationChannels)
-      .values({
-        id: randomUUID(),
-        userId,
-        type: 'meow',
-        enabled: true,
-        config: { nickname: 'Ada' },
-        createdAt: early,
-        updatedAt: early,
-      })
-      .then(() => postJson);
+    vi.spyOn(huawei, 'huaweiPushConfigured').mockReturnValue(true);
+    const send = vi.spyOn(huawei, 'sendHuaweiPush').mockResolvedValue({ ok: true });
+    return upsertPushDevice(userId, 'huawei', `device-${userId}`).then(() => send);
   }
 
   it('stores one row per user per day and can point the clock', async () => {
@@ -232,21 +223,21 @@ describe('morning brief delivery', () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedGap(alice.id, listId);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
-    expect(postJson).toHaveBeenCalledTimes(1);
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string; url?: string };
+    expect(send).toHaveBeenCalledTimes(1);
+    const body = delivered(send);
     expect(body.title).toBe('晨报');
     expect(body.msg).toContain('空档');
     expect(body.msg).toContain('建议');
     expect(body.msg).toContain('写报告');
-    expect(body.url).toBe('http://localhost:5180/today');
+    expect(body.target).toEqual({ kind: 'today' });
     const [sent] = await getDb().select().from(notificationOutbox);
     expect(sent?.status).toBe('sent');
     expect(sent?.payload.message).toBe(body.msg);
-    expect(pushTargetOf({ eventType: 'agent.briefing', entityId: alice.id })).toEqual({ kind: 'today' });
-    expect(renderMeowMessage(present(sent).payload)).toEqual({ title: '晨报', msg: body.msg });
+    expect(huawei.pushTargetOf({ eventType: 'agent.briefing', entityId: alice.id })).toEqual({ kind: 'today' });
+    expect(renderNotificationCopy(present(sent).payload)).toEqual({ title: '晨报', msg: body.msg });
     expect(await enqueueMorningBriefs(briefAt)).toBe(0);
     expect(await processDueNotifications(briefAt)).toBe(0);
   });
@@ -288,25 +279,25 @@ describe('morning brief delivery', () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedGap(alice.id, listId);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     setMorningBriefComplete(() => Promise.reject(new Error('down')));
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
-    const failed = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const failed = delivered(send);
     expect(failed.msg).toContain('空档');
     expect(failed.msg).toContain('建议');
 
     await getDb().delete(notificationOutbox);
-    postJson.mockClear();
+    send.mockClear();
     setMorningBriefComplete(() => Promise.resolve('今天加油'));
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
-    const vague = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const vague = delivered(send);
     expect(vague.msg).toContain('空档');
     expect(vague.msg).not.toContain('今天加油');
 
     await getDb().delete(notificationOutbox);
-    postJson.mockClear();
+    send.mockClear();
     const called = vi.fn(() => Promise.resolve('不应调用'));
     setMorningBriefComplete(called);
     await getDb().delete(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));
@@ -315,7 +306,7 @@ describe('morning brief delivery', () => {
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
     expect(called).not.toHaveBeenCalled();
-    const capped = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const capped = delivered(send);
     expect(capped.msg).toContain('空档');
     const [row] = await getDb().select().from(notificationOutbox);
     expect(row?.status).toBe('sent');
@@ -325,11 +316,11 @@ describe('morning brief delivery', () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedGap(alice.id, listId);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     setMorningBriefComplete(() => Promise.resolve('三个会中间只有 1 小时空档，建议把写报告挪到明天'));
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const body = delivered(send);
     expect(body.msg).toBe('三个会中间只有 1 小时空档，建议把写报告挪到明天');
     const [sent] = await getDb().select().from(notificationOutbox);
     expect(sent?.payload.briefRule).toContain('空档');
@@ -341,11 +332,11 @@ describe('morning brief delivery', () => {
     const alice = await registerUser(app);
     const called = vi.fn(() => Promise.resolve('建议你休息'));
     setMorningBriefComplete(called);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
     expect(called).not.toHaveBeenCalled();
-    const body = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const body = delivered(send);
     expect(body.msg).toBe('今天 0 件，没有逾期');
     expect(body.msg).not.toContain('建议');
     const [sent] = await getDb().select().from(notificationOutbox);
@@ -361,10 +352,10 @@ describe('morning brief delivery', () => {
       .update(todayLayouts)
       .set({ context: { meetings, reportedAt: opened.toISOString() } })
       .where(eq(todayLayouts.userId, alice.id));
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
-    expect(postJson).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     const [row] = await getDb().select().from(notificationOutbox);
     expect(row?.status).toBe('cancelled');
     expect(row?.lastError).toBe('today page open');
@@ -379,19 +370,19 @@ describe('morning brief delivery', () => {
       .update(todayLayouts)
       .set({ context: { meetings, reportedAt: opened.toISOString() } })
       .where(eq(todayLayouts.userId, alice.id));
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueMorningBriefs(early)).toBe(1);
     expect(await processDueNotifications(briefAt)).toBe(1);
-    expect(postJson).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('cancels a pending brief after the switch is turned off', async () => {
     const alice = await registerUser(app);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueMorningBriefs(early)).toBe(1);
     await getDb().update(users).set({ notifyMorningBrief: false }).where(eq(users.id, alice.id));
     expect(await processDueNotifications(briefAt)).toBe(1);
-    expect(postJson).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     const [row] = await getDb().select().from(notificationOutbox);
     expect(row?.status).toBe('cancelled');
     expect(row?.lastError).toBe('morning brief off');
@@ -401,14 +392,14 @@ describe('morning brief delivery', () => {
     const alice = await registerUser(app);
     const listId = await inboxId(app, alice.token);
     await seedGap(alice.id, listId);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueMorningBriefs(early)).toBe(1);
     await getDb()
       .update(users)
       .set({ quietHoursStart: '07:00', quietHoursEnd: '08:00' })
       .where(eq(users.id, alice.id));
     expect(await processDueNotifications(briefAt)).toBe(1);
-    expect(postJson).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     const [delayed] = await getDb().select().from(notificationOutbox);
     expect(delayed?.status).toBe('pending');
     expect(DateTime.fromJSDate(present(delayed).scheduledAt, { zone: TZ }).toFormat('HH:mm')).toBe('08:00');
@@ -431,7 +422,7 @@ describe('morning brief delivery', () => {
 
   it('does not call the model again when a crash already saved the rule', async () => {
     const alice = await registerUser(app);
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     expect(await enqueueMorningBriefs(early)).toBe(1);
     const called = vi.fn(() => Promise.resolve('不应再调用'));
     setMorningBriefComplete(called);
@@ -448,7 +439,7 @@ describe('morning brief delivery', () => {
       .where(eq(notificationOutbox.userId, alice.id));
     expect(await processDueNotifications(briefAt)).toBe(1);
     expect(called).not.toHaveBeenCalled();
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string };
+    const body = delivered(send);
     expect(body.title).toBe('晨报');
     expect(body.msg).toBe('已写好的晨报');
     const [budget] = await getDb().select().from(agentModelBudgets).where(eq(agentModelBudgets.userId, alice.id));

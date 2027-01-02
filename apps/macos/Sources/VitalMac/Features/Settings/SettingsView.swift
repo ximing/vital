@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
-    @ObservedObject var store: VitalStore
+    @Bindable var store: VitalStore
     @State private var displayNameInput: String = ""
     @State private var weekStartsOnInput: Int = 1
     @State private var notifyTaskRemind: Bool = true

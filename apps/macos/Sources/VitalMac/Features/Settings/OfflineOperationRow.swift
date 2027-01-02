@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct OfflineOperationRow: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     let operation: OfflineOperation
     @State private var editing = false
     @State private var title = ""

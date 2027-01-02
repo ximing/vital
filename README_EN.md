@@ -265,7 +265,7 @@ Android release: push a `vMAJOR.MINOR.PATCH` tag; `.github/workflows/android-rel
 
 - **Natural-language create:** "Reply to the design review by Friday" fills date, priority, and a summary.
 - **Tags and list icons:** shared tags on tasks and inbox items; lists take an emoji or an uploaded icon, and can nest.
-- **Notifications:** OS notifications plus optional [MeoW](https://meow.cc); a default clock for all-day tasks; quiet hours; agent insights can be toggled separately.
+- **Notifications:** OS notifications plus Huawei/Harmony device push; a default clock for all-day tasks; quiet hours; agent insights can be toggled separately.
 - **Usage and cost:** every model request is logged by day and capability (connection tests, task parse, background work). Unknown usage is not treated as zero. See the **Usage** page.
 
 ![Token usage](docs/screenshots/usage.png)

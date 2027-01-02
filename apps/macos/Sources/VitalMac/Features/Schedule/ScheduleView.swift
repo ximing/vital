@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct ScheduleView: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @State private var draftSheetContext: NewEventContext?
     @State private var expandedAllDayKey: String?
     @State private var layoutCache = ScheduleLayout.Cache()
@@ -36,9 +36,21 @@ struct ScheduleView: View {
     }
 
     var body: some View {
-        let columns = layoutCache.layout(store.calendarInstances, days: visibleDays, calendar: tzCalendar)
+        let days = visibleDays
+        let cal = tzCalendar
+        let columns = layoutCache.layout(
+            store.calendarInstances,
+            revision: store.calendarInstancesRevision,
+            days: days,
+            calendar: cal
+        )
         VStack(spacing: 0) {
-            toolbarHeader
+            ScheduleToolbarHeaderView(
+                store: store,
+                visibleDays: days,
+                onShiftPeriod: { shiftPeriod($0) },
+                onNewEvent: { draftSheetContext = NewEventContext(start: Date(), allDay: false) }
+            )
             allDayStrip(columns)
             VitalDivider(style: .pane, axis: .horizontal)
             timelineGrid(columns)
@@ -52,122 +64,6 @@ struct ScheduleView: View {
         .sheet(item: $draftSheetContext) { ctx in
             NewScheduleEventSheet(store: store, initialStart: ctx.start, initialAllDay: ctx.allDay)
         }
-    }
-
-    private var toolbarHeader: some View {
-        let isDrawerOpen = store.isInspectorOpen(in: .schedule)
-        return HStack(spacing: 8) {
-            Text("日程")
-                .font(.system(size: 19, weight: .bold))
-                .foregroundStyle(Theme.ink)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-            HStack(spacing: 3) {
-                Button { shiftPeriod(-1) } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Theme.ink)
-                        .frame(width: 26, height: 26)
-                        .vitalHover(cornerRadius: 7)
-                        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help(store.scheduleMode == .day ? "上一天" : "上一周")
-
-                Button {
-                    store.scheduleAnchorDate = Date()
-                    Task { await store.refreshSchedule() }
-                } label: {
-                    Text("今天")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-                .fixedSize(horizontal: true, vertical: false)
-
-                Button { shiftPeriod(1) } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Theme.ink)
-                        .frame(width: 26, height: 26)
-                        .vitalHover(cornerRadius: 7)
-                        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help(store.scheduleMode == .day ? "下一天" : "下一周")
-            }
-
-            if let first = visibleDays.first, let last = visibleDays.last {
-                Text(
-                    store.scheduleMode == .day
-                        ? VitalDate.fullHeader(first, timeZone: store.userTimeZone)
-                        : "\(VitalDate.shortDate(first, timeZone: store.userTimeZone)) – \(VitalDate.shortDate(last, timeZone: store.userTimeZone))"
-                )
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .minimumScaleFactor(0.9)
-            }
-
-            Spacer(minLength: 4)
-
-            let authState = store.calendarAuthState
-            let syncButtonTitle: String = {
-                if authState == .denied || authState == .restricted {
-                    return isDrawerOpen ? "日历权限" : "系统日历权限"
-                }
-                return store.calendarSyncEnabled ? (isDrawerOpen ? "同步" : "立即同步") : (isDrawerOpen ? "日历同步" : "开启同步")
-            }()
-
-            Button {
-                if authState == .denied || authState == .restricted {
-                    Task {
-                        _ = await store.calendarService.openSystemCalendarPrivacySettingsEnsuringEntry()
-                        store.refreshCalendarAuthState()
-                    }
-                } else if !store.calendarSyncEnabled {
-                    store.setCalendarSyncEnabled(true)
-                } else {
-                    store.requestCalendarSync()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: store.calendarSyncEnabled && authState == .authorized ? "calendar.badge.checkmark" : "calendar")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(authState == .denied ? Theme.warning : (store.calendarSyncEnabled ? Theme.accent : Theme.muted))
-                    Text(syncButtonTitle)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
-            .fixedSize(horizontal: true, vertical: false)
-            .help(store.calendarSyncEnabled ? store.calendarSyncStatus : "只读同步 macOS 系统日历未来 8 天日程")
-
-            VitalSegmentedControl(
-                options: VitalStore.ScheduleMode.allCases.map { VitalSegmentedOption(value: $0, label: $0.rawValue) },
-                selection: $store.scheduleMode,
-                compact: true
-            )
-            .frame(width: 72)
-            .onChange(of: store.scheduleMode) { _, _ in
-                Task { await store.refreshSchedule() }
-            }
-
-            Button {
-                draftSheetContext = NewEventContext(start: Date(), allDay: false)
-            } label: {
-                Label(isDrawerOpen ? "新建" : "新建日程", systemImage: "plus")
-            }
-            .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-            .fixedSize(horizontal: true, vertical: false)
-            .help("新建日程")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(Theme.surface)
     }
 
     private func allDayStrip(_ columns: [ScheduleLayout.Day]) -> some View {
@@ -189,30 +85,17 @@ struct ScheduleView: View {
                         .font(.system(size: 12, weight: isToday ? .bold : .medium))
                         .foregroundStyle(isToday ? Theme.accent : Theme.muted)
                     ForEach(allDayItems.prefix(3)) { item in
-                        let isClosed = (item.status == .done || item.status == .canceled)
-                        let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == item.taskId
-                        Button {
-                            openInstanceInDrawer(item)
-                        } label: {
-                            Text(item.title)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .strikethrough(isClosed)
-                                .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
-                                .lineLimit(1)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2.5)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    (item.calendarKey != nil ? Theme.warningSoft : Theme.selected).opacity(isClosed ? 0.55 : 1),
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .strokeBorder(isInspecting ? Theme.accent : .clear, lineWidth: isInspecting ? 1.5 : 0)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu { allDayContextMenu(for: item) }
+                        ScheduleAllDayChipView(
+                            item: item,
+                            store: store,
+                            style: .strip,
+                            onDismissPopover: nil,
+                            onOpenInDrawer: { openInstanceInDrawer($0) },
+                            onOpenInTodos: { openInstanceInTodos($0) },
+                            onToggleCompletion: { toggleInstanceCompletion($0) },
+                            onReschedule: { rescheduleAllDayInstance($0, mode: $1) },
+                            onDelete: { deleteInstance($0) }
+                        )
                     }
                     if allDayItems.count > 3 {
                         Button {
@@ -234,33 +117,17 @@ struct ScheduleView: View {
                                     .font(.system(size: 12.5, weight: .bold))
                                     .foregroundStyle(Theme.ink)
                                 ForEach(allDayItems) { item in
-                                    let isClosed = (item.status == .done || item.status == .canceled)
-                                    let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == item.taskId
-                                    Button {
-                                        expandedAllDayKey = nil
-                                        openInstanceInDrawer(item)
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Circle()
-                                                .fill(item.calendarKey != nil ? Theme.warning : Theme.accent)
-                                                .frame(width: 6, height: 6)
-                                            Text(item.title)
-                                                .font(.system(size: 12.5))
-                                                .strikethrough(isClosed)
-                                                .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
-                                                .lineLimit(2)
-                                            Spacer()
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .background(isInspecting ? Theme.selected : Theme.canvas, in: RoundedRectangle(cornerRadius: 6))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6)
-                                                .strokeBorder(isInspecting ? Theme.accent.opacity(0.6) : .clear, lineWidth: isInspecting ? 1 : 0)
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu { allDayContextMenu(for: item, dismissPopover: true) }
+                                    ScheduleAllDayChipView(
+                                        item: item,
+                                        store: store,
+                                        style: .popover,
+                                        onDismissPopover: { expandedAllDayKey = nil },
+                                        onOpenInDrawer: { openInstanceInDrawer($0) },
+                                        onOpenInTodos: { openInstanceInTodos($0) },
+                                        onToggleCompletion: { toggleInstanceCompletion($0) },
+                                        onReschedule: { rescheduleAllDayInstance($0, mode: $1) },
+                                        onDelete: { deleteInstance($0) }
+                                    )
                                 }
                             }
                             .padding(12)
@@ -381,168 +248,21 @@ struct ScheduleView: View {
 
                 // Side-by-side non-overlapping timed event blocks (with stable named coordinateSpace 15m snap drag)
                 let usableWidth = max(44, geo.size.width - 8)
-                let maxColumnY = hourHeight * 24
                 ForEach(placements) { block in
-                    let colWidth = usableWidth / CGFloat(block.columnCount)
-                    let xOffset = 4 + CGFloat(block.column) * colWidth
-                    let blockWidth = max(28, colWidth - (block.columnCount > 1 ? 3 : 0))
-                    let topMinutes = block.topMinutes
-                    let durationMinutes = max(25.0, block.endMinutes - topMinutes)
-                    let isDraggingThis = (draggingBlockId == block.id)
-                    let h = CGFloat(durationMinutes / 60.0) * hourHeight
-                    let dragOffsetY = isDraggingThis ? CGFloat(dragDeltaMinutes) / 60.0 * hourHeight : 0
-                    let rawY = CGFloat(topMinutes / 60.0) * hourHeight + dragOffsetY
-                    let y = max(0, min(maxColumnY - max(22, h - 2), rawY))
-                    let isCalendarMirror = (block.instance.calendarKey != nil)
-                    let isHabitBlock = (block.instance.habitId != nil)
-                    let isDone = (block.instance.status == .done)
-                    let isCanceled = (block.instance.status == .canceled)
-                    let isClosed = isDone || isCanceled
-                    let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == block.instance.taskId
-                    let dragInterval = isDraggingThis
-                        ? ScheduleLayout.dragInterval(from: block.start, minutes: dragDeltaMinutes, calendar: cal) : 0
-                    let displayStart = block.start.addingTimeInterval(dragInterval)
-                    let displayEnd = block.end.addingTimeInterval(dragInterval)
-                    let useCompactTime = (block.columnCount > 1) || (blockWidth < 95)
-                    let timeText = useCompactTime
-                        ? VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)
-                        : "\(VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)) – \(VitalDate.shortTime(displayEnd, timeZone: store.userTimeZone))"
-
-                    Button {
-                        openInstanceInDrawer(block.instance)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 4) {
-                                if isDone {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(Theme.accent)
-                                } else if isCanceled {
-                                    Image(systemName: "xmark.circle")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(Theme.tertiary)
-                                }
-                                Text(block.instance.title)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .strikethrough(isClosed)
-                                    .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
-                                    .lineLimit(h < 36 ? 1 : 2)
-                            }
-                            if h >= 36 || isDraggingThis {
-                                Text(timeText)
-                                    .font(.system(size: 10.5).monospacedDigit())
-                                    .foregroundStyle(isDraggingThis ? Theme.accent : Theme.muted)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .padding(.leading, 7)
-                        .padding(.trailing, 5)
-                        .padding(.vertical, 4)
-                        .frame(width: blockWidth, height: max(22, h - 2), alignment: .topLeading)
-                        .background(
-                            (isCalendarMirror ? Theme.warningSoft : Theme.selected).opacity(isClosed ? 0.55 : (isDraggingThis ? 0.92 : 1)),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(
-                                    (isDraggingThis || isInspecting) ? Theme.accent : (isCalendarMirror ? Theme.warning.opacity(0.35) : Theme.accent.opacity(0.3)),
-                                    lineWidth: (isDraggingThis || isInspecting) ? 1.5 : 0.75
-                                )
-                        )
-                        .overlay(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(isCalendarMirror ? Theme.warning : Theme.accent)
-                                .frame(width: 3)
-                                .padding(.vertical, 3)
-                        }
-                        .shadow(color: isDraggingThis ? .black.opacity(0.18) : (isInspecting ? Theme.accent.opacity(0.22) : .clear), radius: isDraggingThis ? 6 : 4, y: isDraggingThis ? 3 : 1)
-                    }
-                    .buttonStyle(.plain)
-                    .zIndex(isDraggingThis ? 10 : (isInspecting ? 5 : 1))
-                    .highPriorityGesture(
-                        DragGesture(minimumDistance: 10, coordinateSpace: .named("schedule-col"))
-                            .onChanged { val in
-                                // Never drag read-only system calendar mirrors or habit blocks (habits belong to a fixed date key).
-                                guard !isCalendarMirror && !isHabitBlock else { return }
-                                let rawMins = Double(val.translation.height / hourHeight) * 60.0
-                                let snapped = Int((rawMins / 15.0).rounded()) * 15
-                                let minDelta = -Int(floor(topMinutes / 15.0)) * 15
-                                let maxDelta = Int(floor((24.0 * 60.0 - topMinutes - 15.0) / 15.0)) * 15
-                                let clamped = max(minDelta, min(maxDelta, snapped))
-                                if clamped != dragDeltaMinutes || draggingBlockId != block.id {
-                                    draggingBlockId = block.id
-                                    dragDeltaMinutes = clamped
-                                }
-                            }
-                            .onEnded { _ in
-                                guard draggingBlockId == block.id else { return }
-                                let delta = dragDeltaMinutes
-                                draggingBlockId = nil
-                                dragDeltaMinutes = 0
-                                if delta != 0 {
-                                    let interval = ScheduleLayout.dragInterval(from: block.start, minutes: delta, calendar: cal)
-                                    shiftInstance(block, bySeconds: interval)
-                                }
-                            }
+                    ScheduleTimedBlockView(
+                        block: block,
+                        store: store,
+                        calendar: cal,
+                        usableWidth: usableWidth,
+                        hourHeight: hourHeight,
+                        draggingBlockId: $draggingBlockId,
+                        dragDeltaMinutes: $dragDeltaMinutes,
+                        onOpenInDrawer: { openInstanceInDrawer($0) },
+                        onOpenInTodos: { openInstanceInTodos($0) },
+                        onToggleCompletion: { toggleInstanceCompletion($0) },
+                        onShiftInstance: { shiftInstance($0, bySeconds: $1) },
+                        onDeleteInstance: { deleteInstance($0) }
                     )
-                    .contextMenu {
-                        if isHabitBlock {
-                            Button("查看习惯详情") {
-                                openInstanceInDrawer(block.instance)
-                            }
-                            Button("在习惯页管理") {
-                                VitalMarkdownEditorRegistry.commitActiveIME()
-                                NSApp.keyWindow?.makeFirstResponder(nil)
-                                store.closeTaskInspector()
-                                store.activeSection = .habits
-                                Task { await store.refreshHabits() }
-                            }
-                            Divider()
-                            Button(isDone ? "标记为未完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
-                                toggleInstanceCompletion(block.instance)
-                            }
-                        } else if isCalendarMirror {
-                            Button("在右侧浮层查看") {
-                                openInstanceInDrawer(block.instance)
-                            }
-                            Button("在待办页查看") {
-                                openInstanceInTodos(block.instance)
-                            }
-                            Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
-                                toggleInstanceCompletion(block.instance)
-                            }
-                            Divider()
-                            Text("标题与时间由系统日历同步")
-                        } else {
-                            Button("在右侧浮层查看") {
-                                openInstanceInDrawer(block.instance)
-                            }
-                            Button("在待办页查看") {
-                                openInstanceInTodos(block.instance)
-                            }
-                            Button(isDone ? "标记为未完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
-                                toggleInstanceCompletion(block.instance)
-                            }
-                            Divider()
-                            Button("提前 30 分钟") {
-                                shiftInstance(block, bySeconds: -1800)
-                            }
-                            Button("推迟 30 分钟") {
-                                shiftInstance(block, bySeconds: 1800)
-                            }
-                            Button("推迟到明天此时") {
-                                if let next = cal.date(byAdding: .day, value: 1, to: block.start) {
-                                    shiftInstance(block, bySeconds: next.timeIntervalSince(block.start))
-                                }
-                            }
-                            Divider()
-                            Button("删除日程", role: .destructive) {
-                                deleteInstance(block.instance)
-                            }
-                        }
-                    }
-                    .offset(x: xOffset, y: y)
                 }
 
                 if isToday {
@@ -607,78 +327,7 @@ struct ScheduleView: View {
         }
     }
 
-    private enum AllDayRescheduleMode {
-        case tomorrow
-        case nextWeek
-        case clearDate
-    }
-
-    @ViewBuilder
-    private func allDayContextMenu(for item: CalendarInstance, dismissPopover: Bool = false) -> some View {
-        let isCalendarMirror = (item.calendarKey != nil)
-        let isHabitBlock = (item.habitId != nil)
-        let isDone = (item.status == .done)
-        let isCanceled = (item.status == .canceled)
-
-        if isHabitBlock {
-            Button("查看习惯详情") {
-                if dismissPopover { expandedAllDayKey = nil }
-                openInstanceInDrawer(item)
-            }
-            Button("在习惯页管理") {
-                if dismissPopover { expandedAllDayKey = nil }
-                VitalMarkdownEditorRegistry.commitActiveIME()
-                NSApp.keyWindow?.makeFirstResponder(nil)
-                store.closeTaskInspector()
-                store.activeSection = .habits
-                Task { await store.refreshHabits() }
-            }
-            Divider()
-            Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
-                toggleInstanceCompletion(item)
-            }
-        } else {
-            Button("在右侧浮层查看") {
-                if dismissPopover { expandedAllDayKey = nil }
-                openInstanceInDrawer(item)
-            }
-            Button("在待办页查看") {
-                if dismissPopover { expandedAllDayKey = nil }
-                openInstanceInTodos(item)
-            }
-            Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
-                toggleInstanceCompletion(item)
-            }
-            if isCalendarMirror {
-                Divider()
-                Text("标题与时间由系统日历同步")
-            } else {
-                Divider()
-                Menu("改期") {
-                    Button("明天") {
-                        if dismissPopover { expandedAllDayKey = nil }
-                        rescheduleAllDayInstance(item, mode: .tomorrow)
-                    }
-                    Button("下周一") {
-                        if dismissPopover { expandedAllDayKey = nil }
-                        rescheduleAllDayInstance(item, mode: .nextWeek)
-                    }
-                    Divider()
-                    Button("清除日期") {
-                        if dismissPopover { expandedAllDayKey = nil }
-                        rescheduleAllDayInstance(item, mode: .clearDate)
-                    }
-                }
-                Divider()
-                Button("删除日程", role: .destructive) {
-                    if dismissPopover { expandedAllDayKey = nil }
-                    deleteInstance(item)
-                }
-            }
-        }
-    }
-
-    private func rescheduleAllDayInstance(_ inst: CalendarInstance, mode: AllDayRescheduleMode) {
+    private func rescheduleAllDayInstance(_ inst: CalendarInstance, mode: ScheduleAllDayRescheduleMode) {
         Task {
             var target = store.cachedTask(id: inst.taskId)
             if target == nil { target = await store.fetchTaskReadOnly(id: inst.taskId) }
@@ -742,9 +391,448 @@ struct ScheduleView: View {
     }
 }
 
+private enum ScheduleAllDayRescheduleMode {
+    case tomorrow
+    case nextWeek
+    case clearDate
+}
+
+private struct ScheduleAllDayChipView: View {
+    enum Style {
+        case strip
+        case popover
+    }
+
+    let item: CalendarInstance
+    let store: VitalStore
+    let style: Style
+    let onDismissPopover: (() -> Void)?
+    let onOpenInDrawer: (CalendarInstance) -> Void
+    let onOpenInTodos: (CalendarInstance) -> Void
+    let onToggleCompletion: (CalendarInstance) -> Void
+    let onReschedule: (CalendarInstance, ScheduleAllDayRescheduleMode) -> Void
+    let onDelete: (CalendarInstance) -> Void
+
+    var body: some View {
+        let isClosed = (item.status == .done || item.status == .canceled)
+        let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == item.taskId
+        Button {
+            onDismissPopover?()
+            onOpenInDrawer(item)
+        } label: {
+            switch style {
+            case .strip:
+                Text(item.title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .strikethrough(isClosed)
+                    .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        (item.calendarKey != nil ? Theme.warningSoft : Theme.selected).opacity(isClosed ? 0.55 : 1),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(isInspecting ? Theme.accent : .clear, lineWidth: isInspecting ? 1.5 : 0)
+                    )
+            case .popover:
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(item.calendarKey != nil ? Theme.warning : Theme.accent)
+                        .frame(width: 6, height: 6)
+                    Text(item.title)
+                        .font(.system(size: 12.5))
+                        .strikethrough(isClosed)
+                        .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(isInspecting ? Theme.selected : Theme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(isInspecting ? Theme.accent.opacity(0.6) : .clear, lineWidth: isInspecting ? 1 : 0)
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            let isCalendarMirror = (item.calendarKey != nil)
+            let isHabitBlock = (item.habitId != nil)
+            let isDone = (item.status == .done)
+            let isCanceled = (item.status == .canceled)
+
+            if isHabitBlock {
+                Button("查看习惯详情") {
+                    onDismissPopover?()
+                    onOpenInDrawer(item)
+                }
+                Button("在习惯页管理") {
+                    onDismissPopover?()
+                    VitalMarkdownEditorRegistry.commitActiveIME()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    store.closeTaskInspector()
+                    store.activeSection = .habits
+                    Task { await store.refreshHabits() }
+                }
+                Divider()
+                Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                    onToggleCompletion(item)
+                }
+            } else {
+                Button("在右侧浮层查看") {
+                    onDismissPopover?()
+                    onOpenInDrawer(item)
+                }
+                Button("在待办页查看") {
+                    onDismissPopover?()
+                    onOpenInTodos(item)
+                }
+                Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                    onToggleCompletion(item)
+                }
+                if isCalendarMirror {
+                    Divider()
+                    Text("标题与时间由系统日历同步")
+                } else {
+                    Divider()
+                    Menu("改期") {
+                        Button("明天") {
+                            onDismissPopover?()
+                            onReschedule(item, .tomorrow)
+                        }
+                        Button("下周一") {
+                            onDismissPopover?()
+                            onReschedule(item, .nextWeek)
+                        }
+                        Divider()
+                        Button("清除日期") {
+                            onDismissPopover?()
+                            onReschedule(item, .clearDate)
+                        }
+                    }
+                    Divider()
+                    Button("删除日程", role: .destructive) {
+                        onDismissPopover?()
+                        onDelete(item)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ScheduleTimedBlockView: View {
+    let block: ScheduleBlockPlacement
+    let store: VitalStore
+    let calendar: Calendar
+    let usableWidth: CGFloat
+    let hourHeight: CGFloat
+    @Binding var draggingBlockId: String?
+    @Binding var dragDeltaMinutes: Int
+    let onOpenInDrawer: (CalendarInstance) -> Void
+    let onOpenInTodos: (CalendarInstance) -> Void
+    let onToggleCompletion: (CalendarInstance) -> Void
+    let onShiftInstance: (ScheduleBlockPlacement, TimeInterval) -> Void
+    let onDeleteInstance: (CalendarInstance) -> Void
+
+    var body: some View {
+        let maxColumnY = hourHeight * 24
+        let colWidth = usableWidth / CGFloat(block.columnCount)
+        let xOffset = 4 + CGFloat(block.column) * colWidth
+        let blockWidth = max(28, colWidth - (block.columnCount > 1 ? 3 : 0))
+        let topMinutes = block.topMinutes
+        let durationMinutes = max(25.0, block.endMinutes - topMinutes)
+        let isDraggingThis = (draggingBlockId == block.id)
+        let h = CGFloat(durationMinutes / 60.0) * hourHeight
+        let dragOffsetY = isDraggingThis ? CGFloat(dragDeltaMinutes) / 60.0 * hourHeight : 0
+        let rawY = CGFloat(topMinutes / 60.0) * hourHeight + dragOffsetY
+        let y = max(0, min(maxColumnY - max(22, h - 2), rawY))
+        let isCalendarMirror = (block.instance.calendarKey != nil)
+        let isHabitBlock = (block.instance.habitId != nil)
+        let isDone = (block.instance.status == .done)
+        let isCanceled = (block.instance.status == .canceled)
+        let isClosed = isDone || isCanceled
+        let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == block.instance.taskId
+        let dragInterval = isDraggingThis
+            ? ScheduleLayout.dragInterval(from: block.start, minutes: dragDeltaMinutes, calendar: calendar) : 0
+        let displayStart = block.start.addingTimeInterval(dragInterval)
+        let displayEnd = block.end.addingTimeInterval(dragInterval)
+        let useCompactTime = (block.columnCount > 1) || (blockWidth < 95)
+        let timeText = useCompactTime
+            ? VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)
+            : "\(VitalDate.shortTime(displayStart, timeZone: store.userTimeZone)) – \(VitalDate.shortTime(displayEnd, timeZone: store.userTimeZone))"
+
+        Button {
+            onOpenInDrawer(block.instance)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    if isDone {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.accent)
+                    } else if isCanceled {
+                        Image(systemName: "xmark.circle")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                    Text(block.instance.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .strikethrough(isClosed)
+                        .foregroundStyle(isClosed ? Theme.muted : Theme.ink)
+                        .lineLimit(h < 36 ? 1 : 2)
+                }
+                if h >= 36 || isDraggingThis {
+                    Text(timeText)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(isDraggingThis ? Theme.accent : Theme.muted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, 5)
+            .padding(.vertical, 4)
+            .frame(width: blockWidth, height: max(22, h - 2), alignment: .topLeading)
+            .background(
+                (isCalendarMirror ? Theme.warningSoft : Theme.selected).opacity(isClosed ? 0.55 : (isDraggingThis ? 0.92 : 1)),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        (isDraggingThis || isInspecting) ? Theme.accent : (isCalendarMirror ? Theme.warning.opacity(0.35) : Theme.accent.opacity(0.3)),
+                        lineWidth: (isDraggingThis || isInspecting) ? 1.5 : 0.75
+                    )
+            )
+            .overlay(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(isCalendarMirror ? Theme.warning : Theme.accent)
+                    .frame(width: 3)
+                    .padding(.vertical, 3)
+            }
+            .shadow(color: isDraggingThis ? .black.opacity(0.18) : (isInspecting ? Theme.accent.opacity(0.22) : .clear), radius: isDraggingThis ? 6 : 4, y: isDraggingThis ? 3 : 1)
+        }
+        .buttonStyle(.plain)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 10, coordinateSpace: .named("schedule-col"))
+                .onChanged { val in
+                    // Never drag read-only system calendar mirrors or habit blocks (habits belong to a fixed date key).
+                    guard !isCalendarMirror && !isHabitBlock else { return }
+                    let rawMins = Double(val.translation.height / hourHeight) * 60.0
+                    let snapped = Int((rawMins / 15.0).rounded()) * 15
+                    let minDelta = -Int(floor(topMinutes / 15.0)) * 15
+                    let maxDelta = Int(floor((24.0 * 60.0 - topMinutes - 15.0) / 15.0)) * 15
+                    let clamped = max(minDelta, min(maxDelta, snapped))
+                    if clamped != dragDeltaMinutes || draggingBlockId != block.id {
+                        draggingBlockId = block.id
+                        dragDeltaMinutes = clamped
+                    }
+                }
+                .onEnded { _ in
+                    guard draggingBlockId == block.id else { return }
+                    let delta = dragDeltaMinutes
+                    draggingBlockId = nil
+                    dragDeltaMinutes = 0
+                    if delta != 0 {
+                        let interval = ScheduleLayout.dragInterval(from: block.start, minutes: delta, calendar: calendar)
+                        onShiftInstance(block, interval)
+                    }
+                }
+        )
+        .contextMenu {
+            if isHabitBlock {
+                Button("查看习惯详情") {
+                    onOpenInDrawer(block.instance)
+                }
+                Button("在习惯页管理") {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    store.closeTaskInspector()
+                    store.activeSection = .habits
+                    Task { await store.refreshHabits() }
+                }
+                Divider()
+                Button(isDone ? "标记为未完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                    onToggleCompletion(block.instance)
+                }
+            } else if isCalendarMirror {
+                Button("在右侧浮层查看") {
+                    onOpenInDrawer(block.instance)
+                }
+                Button("在待办页查看") {
+                    onOpenInTodos(block.instance)
+                }
+                Button(isDone ? "取消完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                    onToggleCompletion(block.instance)
+                }
+                Divider()
+                Text("标题与时间由系统日历同步")
+            } else {
+                Button("在右侧浮层查看") {
+                    onOpenInDrawer(block.instance)
+                }
+                Button("在待办页查看") {
+                    onOpenInTodos(block.instance)
+                }
+                Button(isDone ? "标记为未完成" : (isCanceled ? "重新打开为待办" : "标记为完成")) {
+                    onToggleCompletion(block.instance)
+                }
+                Divider()
+                Button("提前 30 分钟") {
+                    onShiftInstance(block, -1800)
+                }
+                Button("推迟 30 分钟") {
+                    onShiftInstance(block, 1800)
+                }
+                Button("推迟到明天此时") {
+                    if let next = calendar.date(byAdding: .day, value: 1, to: block.start) {
+                        onShiftInstance(block, next.timeIntervalSince(block.start))
+                    }
+                }
+                Divider()
+                Button("删除日程", role: .destructive) {
+                    onDeleteInstance(block.instance)
+                }
+            }
+        }
+        .offset(x: xOffset, y: y)
+        .zIndex(isDraggingThis ? 10 : (isInspecting ? 5 : 1))
+    }
+}
+
+/// Isolated toolbar so calendar sync status, permission state, and drawer compact labels
+/// never invalidate the 7×24 schedule grid body.
+private struct ScheduleToolbarHeaderView: View {
+    @Bindable var store: VitalStore
+    let visibleDays: [Date]
+    let onShiftPeriod: (Int) -> Void
+    let onNewEvent: () -> Void
+
+    var body: some View {
+        let isDrawerOpen = store.isInspectorOpen(in: .schedule)
+        HStack(spacing: 8) {
+            Text("日程")
+                .font(.system(size: 19, weight: .bold))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            HStack(spacing: 3) {
+                Button { onShiftPeriod(-1) } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 26, height: 26)
+                        .vitalHover(cornerRadius: 7)
+                        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(store.scheduleMode == .day ? "上一天" : "上一周")
+
+                Button {
+                    store.scheduleAnchorDate = Date()
+                    Task { await store.refreshSchedule() }
+                } label: {
+                    Text("今天")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                .fixedSize(horizontal: true, vertical: false)
+
+                Button { onShiftPeriod(1) } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 26, height: 26)
+                        .vitalHover(cornerRadius: 7)
+                        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(store.scheduleMode == .day ? "下一天" : "下一周")
+            }
+
+            if let first = visibleDays.first, let last = visibleDays.last {
+                Text(
+                    store.scheduleMode == .day
+                        ? VitalDate.fullHeader(first, timeZone: store.userTimeZone)
+                        : "\(VitalDate.shortDate(first, timeZone: store.userTimeZone)) – \(VitalDate.shortDate(last, timeZone: store.userTimeZone))"
+                )
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.9)
+            }
+
+            Spacer(minLength: 4)
+
+            let authState = store.calendarAuthState
+            let syncButtonTitle: String = {
+                if authState == .denied || authState == .restricted {
+                    return isDrawerOpen ? "日历权限" : "系统日历权限"
+                }
+                return store.calendarSyncEnabled ? (isDrawerOpen ? "同步" : "立即同步") : (isDrawerOpen ? "日历同步" : "开启同步")
+            }()
+
+            Button {
+                if authState == .denied || authState == .restricted {
+                    Task {
+                        _ = await store.calendarService.openSystemCalendarPrivacySettingsEnsuringEntry()
+                        store.refreshCalendarAuthState()
+                    }
+                } else if !store.calendarSyncEnabled {
+                    store.setCalendarSyncEnabled(true)
+                } else {
+                    store.requestCalendarSync()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: store.calendarSyncEnabled && authState == .authorized ? "calendar.badge.checkmark" : "calendar")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(authState == .denied ? Theme.warning : (store.calendarSyncEnabled ? Theme.accent : Theme.muted))
+                    Text(syncButtonTitle)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+            .fixedSize(horizontal: true, vertical: false)
+            .help(store.calendarSyncEnabled ? store.calendarSyncStatus : "只读同步 macOS 系统日历未来 8 天日程")
+
+            VitalSegmentedControl(
+                options: VitalStore.ScheduleMode.allCases.map { VitalSegmentedOption(value: $0, label: $0.rawValue) },
+                selection: $store.scheduleMode,
+                compact: true
+            )
+            .frame(width: 72)
+            .onChange(of: store.scheduleMode) { _, _ in
+                Task { await store.refreshSchedule() }
+            }
+
+            Button {
+                onNewEvent()
+            } label: {
+                Label(isDrawerOpen ? "新建" : "新建日程", systemImage: "plus")
+            }
+            .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+            .fixedSize(horizontal: true, vertical: false)
+            .help("新建日程")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(Theme.surface)
+    }
+}
+
 /// Isolated sheet view so typing in `eventTitle` never re-runs the 7×24 `ScheduleView` layout.
 private struct NewScheduleEventSheet: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var eventTitle: String = ""

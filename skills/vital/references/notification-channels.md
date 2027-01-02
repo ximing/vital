@@ -35,6 +35,8 @@ export interface PushDevice {
 
 ## Endpoints
 
+Creating, updating, or testing a channel is rejected with `CHANNEL_TYPE_UNSUPPORTED`. Dispatch does not call MeoW. Existing rows can still be listed or deleted.
+
 #### `GET /api/v1/notification-channels`
 
 List Notification Channels

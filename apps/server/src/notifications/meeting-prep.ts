@@ -31,7 +31,7 @@ export const MEETING_PREP_SIMILAR_MIN_SCORE = 0.4;
 
 export const MEETING_PREP_TITLE = '会前准备';
 
-/** In-app click target. Stays on the page origin; MeoW prefixes WEB_ORIGIN. */
+/** In-app click target. Stays on the page origin. */
 export const MEETING_PREP_PATH = '/today#meetings';
 
 const TASK_SCAN_LIMIT = 400;

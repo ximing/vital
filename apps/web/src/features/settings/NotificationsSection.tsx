@@ -3,7 +3,6 @@ import { useEffect, useState, type FC } from 'react';
 import { isDesktopHost } from '@/host';
 import { t } from '@/copy';
 import { BrowserNotifyService } from '@/features/notify/browser-notify.service';
-import { Banner } from '@/ui/banner';
 import { TimeField } from '@/ui/time-field';
 import { Button } from '@/ui/button';
 import { Field } from '@/ui/field';
@@ -20,20 +19,16 @@ function NotificationsSectionContent({ heading = true }: { heading?: boolean }) 
   const localDenied = desktop ? copy.desktopDenied : copy.browserDenied;
   const localUnsupported = desktop ? copy.desktopUnsupported : copy.browserUnsupported;
   const prefs = page.prefs;
-  const meow = page.meow;
   const [capDraft, setCapDraft] = useState(String(prefs.scheduleDayCapMinutes));
   const [capSeen, setCapSeen] = useState(prefs.scheduleDayCapMinutes);
   if (prefs.scheduleDayCapMinutes !== capSeen) {
     setCapSeen(prefs.scheduleDayCapMinutes);
     setCapDraft(String(prefs.scheduleDayCapMinutes));
   }
-  const saving = page.$model.saveChannel.loading;
-  const testing = page.$model.sendTest.loading;
 
   useEffect(() => {
-    void page.load();
     browser.refreshPermission();
-  }, [page, browser]);
+  }, [browser]);
 
   return (
     <section className={heading ? 'mt-8' : undefined}>
@@ -256,52 +251,6 @@ function NotificationsSectionContent({ heading = true }: { heading?: boolean }) 
         />
       </div>
 
-      <h3 className="mt-8 text-[length:var(--text-meta)] leading-[var(--text-meta-lh)] text-muted">
-        {copy.channels}
-      </h3>
-      <Field
-        className="mt-3"
-        label={copy.nickname}
-        value={page.nickname}
-        onChange={(e) => page.setNickname(e.target.value)}
-        autoComplete="off"
-      />
-      <label className="mt-2 flex min-h-[var(--touch-min)] items-center gap-2 text-fg">
-        <input
-          type="checkbox"
-          checked={page.enabled}
-          onChange={(e) => page.setEnabled(e.target.checked)}
-        />
-        {copy.enabled}
-      </label>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <Button
-          onClick={() => void page.saveChannel()}
-          loading={saving}
-          disabled={page.nickname.trim() === ''}
-        >
-          {copy.saveChannel}
-        </Button>
-        <Button
-          variant="ghost"
-          onClick={() => void page.sendTest()}
-          loading={testing}
-          disabled={!meow}
-        >
-          {testing ? copy.testing : copy.test}
-        </Button>
-      </div>
-      {meow?.lastError ? (
-        <p className="mt-2 text-[length:var(--text-caption)] leading-[var(--text-caption-lh)] text-danger">
-          {copy.lastError}：{meow.lastError}
-        </p>
-      ) : null}
-      {page.error ? <Banner>{page.error}</Banner> : null}
-      {page.notice ? (
-        <p className="mt-2 text-[length:var(--text-meta)] leading-[var(--text-meta-lh)] text-muted">
-          {page.notice}
-        </p>
-      ) : null}
     </section>
   );
 }

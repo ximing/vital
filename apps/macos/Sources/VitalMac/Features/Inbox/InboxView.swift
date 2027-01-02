@@ -16,9 +16,8 @@ struct InboxView: View {
         case deleteItem(InboxItem)
     }
 
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @State private var fontSize: CGFloat = 14.5
-    @State private var searchText: String = ""
     @State private var isDropTargeted: Bool = false
     @State private var editingMode: Bool = false
     @State private var inboxEditorDirty: Bool = false
@@ -26,7 +25,6 @@ struct InboxView: View {
     @State private var pendingInboxAction: PendingInboxAction? = nil
     @State private var showTagPicker: Bool = false
     @State private var convertingItem: InboxItem?
-    @FocusState private var searchFocused: Bool
 
     private var isCurrentEditorDirty: Bool {
         guard editingMode, let currentId = store.selectedInboxId else { return false }
@@ -41,16 +39,6 @@ struct InboxView: View {
         return store.inboxItems.first(where: { $0.id == id })
     }
 
-    private var visibleItems: [InboxItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.inboxItems }
-        return store.inboxItems.filter {
-            $0.title.lowercased().contains(q)
-                || ($0.excerpt?.lowercased().contains(q) ?? false)
-                || ($0.siteName?.lowercased().contains(q) ?? false)
-        }
-    }
-
     var body: some View {
         GeometryReader { geo in
             let inspectorOpen = store.isInspectorOpen(in: .inbox)
@@ -58,13 +46,77 @@ struct InboxView: View {
             let readerWidth = max(0, geo.size.width - listIdealWidth)
             let compactBar = inspectorOpen || readerWidth < 540
             HStack(spacing: 0) {
-                inboxListColumn
-                    .frame(
-                        minWidth: inspectorOpen ? 210 : 260,
-                        idealWidth: listIdealWidth,
-                        maxWidth: inspectorOpen ? 260 : 350
-                    )
-                    .background(Theme.canvas)
+                InboxListColumnView(
+                    store: store,
+                    onSelectItem: { itemId in
+                        if store.selectedInboxId == itemId && editingMode {
+                            return
+                        }
+                        if editingMode {
+                            guardOrPerform(.switchItem(itemId))
+                        } else {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
+                            Task { await store.selectInboxItem(itemId) }
+                        }
+                    },
+                    onChangeFilter: { status in
+                        if editingMode {
+                            guard status != store.inboxFilter else { return }
+                            guardOrPerform(.changeFilter(status))
+                        } else {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
+                            if store.isInspectorOpen(in: .inbox) {
+                                store.closeTaskInspector()
+                            }
+                            store.inboxFilter = status
+                            Task { await store.loadInbox(reset: true) }
+                        }
+                    },
+                    onChangeTagFilter: { id in
+                        if editingMode {
+                            guard id != store.inboxTagFilter else { return }
+                            guardOrPerform(.changeTagFilter(id))
+                        } else {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
+                            if store.isInspectorOpen(in: .inbox) {
+                                store.closeTaskInspector()
+                            }
+                            store.inboxTagFilter = id
+                            Task { await store.loadInbox(reset: true) }
+                        }
+                    },
+                    onUpdateStatus: { item, nextStatus in
+                        if editingMode && item.id == store.selectedInboxId {
+                            guardOrPerform(.updateStatus(item, nextStatus))
+                        } else {
+                            Task { await store.updateInboxStatus(item, status: nextStatus) }
+                        }
+                    },
+                    onConvertToTask: { item in
+                        if editingMode && item.id == store.selectedInboxId {
+                            guardOrPerform(.convertToTask(item))
+                        } else {
+                            convertingItem = item
+                        }
+                    },
+                    onDeleteItem: { item in
+                        if editingMode && item.id == store.selectedInboxId {
+                            guardOrPerform(.deleteItem(item))
+                        } else {
+                            if store.isInspectorOpen(in: .inbox) {
+                                store.closeTaskInspector()
+                            }
+                            store.clearLocalInboxDraft(itemId: item.id)
+                            Task { await store.deleteInboxItem(item) }
+                        }
+                    }
+                )
+                .frame(
+                    minWidth: inspectorOpen ? 210 : 260,
+                    idealWidth: listIdealWidth,
+                    maxWidth: inspectorOpen ? 260 : 350
+                )
+                .background(Theme.canvas)
 
                 VitalDivider(style: .pane, axis: .vertical)
 
@@ -74,9 +126,6 @@ struct InboxView: View {
             }
         }
         .taskInspectorDrawer(store: store, section: .inbox)
-        .onReceive(NotificationCenter.default.publisher(for: .vitalFocusLocalSearch)) { _ in
-            searchFocused = true
-        }
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 12)
@@ -182,162 +231,6 @@ struct InboxView: View {
         }
     }
 
-    private var inboxListColumn: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("收集箱")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(Theme.ink)
-                    Spacer()
-                    Button {
-                        store.quickCreateInitialText = ""
-                        store.quickCreatePendingMedia = []
-                        store.showQuickCreateInbox = true
-                    } label: {
-                        Label("收集", systemImage: "plus")
-                    }
-                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
-                }
-
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.tertiary)
-                    TextField("筛选收集条目…（⌘F）", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .focused($searchFocused)
-                    if !searchText.isEmpty {
-                        Button { searchText = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(InboxFilterStatus.allCases) { status in
-                            let active = store.inboxFilter == status
-                            Button {
-                                if editingMode {
-                                    guard status != store.inboxFilter else { return }
-                                    guardOrPerform(.changeFilter(status))
-                                } else {
-                                    VitalMarkdownEditorRegistry.commitActiveIME()
-                                    if store.isInspectorOpen(in: .inbox) {
-                                        store.closeTaskInspector()
-                                    }
-                                    store.inboxFilter = status
-                                    Task { await store.loadInbox(reset: true) }
-                                }
-                            } label: {
-                                Text(status.label)
-                                    .font(.system(size: 12, weight: active ? .semibold : .regular))
-                                    .foregroundStyle(active ? Theme.accent : Theme.muted)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .vitalHover(cornerRadius: 12, active: active)
-                                    .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if !store.tags.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 5) {
-                            tagFilterChip(id: nil, title: "全部标签")
-                            ForEach(store.tags) { tag in
-                                tagFilterChip(id: tag.id, title: "#\(tag.name)")
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
-
-            if store.loadingInbox && store.inboxItems.isEmpty {
-                Spacer()
-                ProgressView()
-                Spacer()
-            } else if visibleItems.isEmpty {
-                Spacer()
-                VStack(spacing: 8) {
-                    Image(systemName: "tray")
-                        .font(.system(size: 28))
-                        .foregroundStyle(Theme.tertiary)
-                    Text("这里还没有收集条目")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(Theme.muted)
-                    Text("按 ⌘⇧N 或直接拖入文本、链接、图片与视频")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.tertiary)
-                }
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(visibleItems) { item in
-                            inboxRow(item)
-                        }
-                        if store.inboxNextCursor != nil {
-                            Color.clear
-                                .frame(height: 1)
-                                .onAppear {
-                                    if !store.loadingInbox {
-                                        Task { await store.loadInbox(reset: false) }
-                                    }
-                                }
-                            if store.loadingInbox {
-                                ProgressView().controlSize(.small).padding(.vertical, 8)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
-                }
-            }
-        }
-    }
-
-    private func tagFilterChip(id: String?, title: String) -> some View {
-        let active = store.inboxTagFilter == id
-        return Button {
-            if editingMode {
-                guard id != store.inboxTagFilter else { return }
-                guardOrPerform(.changeTagFilter(id))
-            } else {
-                VitalMarkdownEditorRegistry.commitActiveIME()
-                if store.isInspectorOpen(in: .inbox) {
-                    store.closeTaskInspector()
-                }
-                store.inboxTagFilter = id
-                Task { await store.loadInbox(reset: true) }
-            }
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? Theme.accent : Theme.muted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .vitalHover(cornerRadius: 12, active: active)
-                .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
     private func isBodyReady(for itemId: String) -> Bool {
         store.loadedInboxBodyId == itemId && !store.loadingInboxBody
     }
@@ -421,123 +314,6 @@ struct InboxView: View {
             }
             store.clearLocalInboxDraft(itemId: item.id)
             Task { await store.deleteInboxItem(item) }
-        }
-    }
-
-    private func inboxRow(_ item: InboxItem) -> some View {
-        let active = store.selectedInboxId == item.id
-        let hasDraft = store.inboxDraftIds.contains(item.id)
-        return Button {
-            if store.selectedInboxId == item.id && editingMode {
-                return
-            }
-            if editingMode {
-                guardOrPerform(.switchItem(item.id))
-            } else {
-                VitalMarkdownEditorRegistry.commitActiveIME()
-                Task { await store.selectInboxItem(item.id) }
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .top, spacing: 6) {
-                    if item.status == "unread" {
-                        Circle()
-                            .fill(Theme.accent)
-                            .frame(width: 6, height: 6)
-                            .padding(.top, 5.5)
-                    }
-                    Text(item.title)
-                        .font(.system(size: 13.5, weight: active ? .semibold : .medium))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    if hasDraft {
-                        Spacer(minLength: 4)
-                        Text("草稿")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.warning)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Theme.warningSoft, in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-
-                if let excerpt = item.excerpt, !excerpt.isEmpty {
-                    Text(excerpt)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-
-                HStack(spacing: 8) {
-                    if let site = item.siteName, !site.isEmpty {
-                        Text(site).lineLimit(1)
-                    }
-                    if let assets = item.assets, !assets.isEmpty {
-                        Label("\(assets.count)", systemImage: "paperclip")
-                    }
-                    if let dt = VitalDate.parseISO(item.capturedAt) {
-                        Text(VitalDate.shortDate(dt, timeZone: store.userTimeZone))
-                    }
-                    Spacer()
-                    Text(statusBadgeText(item.status))
-                        .foregroundStyle(item.status == "converted" ? Theme.accent : Theme.tertiary)
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.tertiary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .vitalHover(cornerRadius: 9, active: active)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button(item.status == "later" ? "移回未读" : "稍后读") {
-                let nextStatus = item.status == "later" ? "unread" : "later"
-                if editingMode && item.id == store.selectedInboxId {
-                    guardOrPerform(.updateStatus(item, nextStatus))
-                } else {
-                    Task { await store.updateInboxStatus(item, status: nextStatus) }
-                }
-            }
-            Button(item.status == "archived" ? "取消归档" : "归档") {
-                let nextStatus = item.status == "archived" ? "unread" : "archived"
-                if editingMode && item.id == store.selectedInboxId {
-                    guardOrPerform(.updateStatus(item, nextStatus))
-                } else {
-                    Task { await store.updateInboxStatus(item, status: nextStatus) }
-                }
-            }
-            if item.status != "converted" {
-                Button("转为待办…") {
-                    if editingMode && item.id == store.selectedInboxId {
-                        guardOrPerform(.convertToTask(item))
-                    } else {
-                        convertingItem = item
-                    }
-                }
-            } else if let tid = item.convertedTaskId {
-                Button("查看关联待办") {
-                    VitalMarkdownEditorRegistry.commitActiveIME()
-                    NSApp.keyWindow?.makeFirstResponder(nil)
-                    Task { await store.openTaskInspector(taskId: tid, in: .inbox) }
-                }
-            }
-            Divider()
-            Button("删除", role: .destructive) {
-                if editingMode && item.id == store.selectedInboxId {
-                    guardOrPerform(.deleteItem(item))
-                } else {
-                    if store.isInspectorOpen(in: .inbox) {
-                        store.closeTaskInspector()
-                    }
-                    store.clearLocalInboxDraft(itemId: item.id)
-                    Task { await store.deleteInboxItem(item) }
-                }
-            }
         }
     }
 
@@ -864,8 +640,10 @@ struct InboxView: View {
                                 MarkdownDocumentView(
                                     markdown: body,
                                     fontSize: fontSize,
-                                    embeds: store.localReportEmbeds(),
                                     assets: item.assets,
+                                    resolveEntity: { kind, id in
+                                        store.resolvedEntityChip(kind: kind, id: id)
+                                    },
                                     resolveUploadURL: { attId in
                                         await store.resolveUploadURL(attachmentId: attId)
                                     },
@@ -1005,16 +783,6 @@ struct InboxView: View {
         Task { await store.receiveInboxMedia(media, itemId: itemId, generation: generation) }
     }
 
-    private func statusBadgeText(_ status: String) -> String {
-        switch status {
-        case "unread": return "未读"
-        case "later": return "稍后读"
-        case "archived": return "已归档"
-        case "converted": return "已转待办"
-        default: return status
-        }
-    }
-
     @MainActor
     private final class FileDrop {
         private var remaining: Int
@@ -1097,9 +865,270 @@ struct InboxView: View {
     }
 }
 
+private struct InboxListColumnView: View {
+    let store: VitalStore
+    let onSelectItem: (String) -> Void
+    let onChangeFilter: (InboxFilterStatus) -> Void
+    let onChangeTagFilter: (String?) -> Void
+    let onUpdateStatus: (InboxItem, String) -> Void
+    let onConvertToTask: (InboxItem) -> Void
+    let onDeleteItem: (InboxItem) -> Void
+
+    @State private var searchText: String = ""
+    @FocusState private var searchFocused: Bool
+
+    private var visibleItems: [InboxItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.inboxItems }
+        return store.inboxItems.filter {
+            $0.title.lowercased().contains(q)
+                || ($0.excerpt?.lowercased().contains(q) ?? false)
+                || ($0.siteName?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("收集箱")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(Theme.ink)
+                    Spacer()
+                    Button {
+                        store.quickCreateInitialText = ""
+                        store.quickCreatePendingMedia = []
+                        store.showQuickCreateInbox = true
+                    } label: {
+                        Label("收集", systemImage: "plus")
+                    }
+                    .buttonStyle(VitalPrimaryButtonStyle(compact: true))
+                }
+
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.tertiary)
+                    TextField("筛选收集条目…（⌘F）", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .focused($searchFocused)
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(InboxFilterStatus.allCases) { status in
+                            let active = store.inboxFilter == status
+                            Button {
+                                onChangeFilter(status)
+                            } label: {
+                                Text(status.label)
+                                    .font(.system(size: 12, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? Theme.accent : Theme.muted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .vitalHover(cornerRadius: 12, active: active)
+                                    .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if !store.tags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            tagFilterChip(id: nil, title: "全部标签")
+                            ForEach(store.tags) { tag in
+                                tagFilterChip(id: tag.id, title: "#\(tag.name)")
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+
+            if store.loadingInbox && store.inboxItems.isEmpty {
+                Spacer()
+                ProgressView()
+                Spacer()
+            } else if visibleItems.isEmpty {
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: "tray")
+                        .font(.system(size: 28))
+                        .foregroundStyle(Theme.tertiary)
+                    Text("这里还没有收集条目")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Theme.muted)
+                    Text("按 ⌘⇧N 或直接拖入文本、链接、图片与视频")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.tertiary)
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(visibleItems) { item in
+                            inboxRow(item)
+                        }
+                        if store.inboxNextCursor != nil {
+                            Color.clear
+                                .frame(height: 1)
+                                .onAppear {
+                                    if !store.loadingInbox {
+                                        Task { await store.loadInbox(reset: false) }
+                                    }
+                                }
+                            if store.loadingInbox {
+                                ProgressView().controlSize(.small).padding(.vertical, 8)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vitalFocusLocalSearch)) { _ in
+            searchFocused = true
+        }
+    }
+
+    private func tagFilterChip(id: String?, title: String) -> some View {
+        let active = store.inboxTagFilter == id
+        return Button {
+            onChangeTagFilter(id)
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Theme.accent : Theme.muted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .vitalHover(cornerRadius: 12, active: active)
+                .background(active ? Theme.selected : Theme.surfaceSubtle, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func inboxRow(_ item: InboxItem) -> some View {
+        let active = store.selectedInboxId == item.id
+        let hasDraft = store.inboxDraftIds.contains(item.id)
+        return Button {
+            onSelectItem(item.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 6) {
+                    if item.status == "unread" {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: 6, height: 6)
+                            .padding(.top, 5.5)
+                    }
+                    Text(item.title)
+                        .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    if hasDraft {
+                        Spacer(minLength: 4)
+                        Text("草稿")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.warning)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Theme.warningSoft, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+
+                if let excerpt = item.excerpt, !excerpt.isEmpty {
+                    Text(excerpt)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                HStack(spacing: 8) {
+                    if let site = item.siteName, !site.isEmpty {
+                        Text(site).lineLimit(1)
+                    }
+                    if let assets = item.assets, !assets.isEmpty {
+                        Label("\(assets.count)", systemImage: "paperclip")
+                    }
+                    if let dt = VitalDate.parseISO(item.capturedAt) {
+                        Text(VitalDate.shortDate(dt, timeZone: store.userTimeZone))
+                    }
+                    Spacer()
+                    Text(statusBadgeText(item.status))
+                        .foregroundStyle(item.status == "converted" ? Theme.accent : Theme.tertiary)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .vitalHover(cornerRadius: 9, active: active)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(item.status == "later" ? "移回未读" : "稍后读") {
+                let nextStatus = item.status == "later" ? "unread" : "later"
+                onUpdateStatus(item, nextStatus)
+            }
+            Button(item.status == "archived" ? "取消归档" : "归档") {
+                let nextStatus = item.status == "archived" ? "unread" : "archived"
+                onUpdateStatus(item, nextStatus)
+            }
+            if item.status != "converted" {
+                Button("转为待办…") {
+                    onConvertToTask(item)
+                }
+            } else if let tid = item.convertedTaskId {
+                Button("查看关联待办") {
+                    VitalMarkdownEditorRegistry.commitActiveIME()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    Task { await store.openTaskInspector(taskId: tid, in: .inbox) }
+                }
+            }
+            Divider()
+            Button("删除", role: .destructive) {
+                onDeleteItem(item)
+            }
+        }
+    }
+
+    private func statusBadgeText(_ status: String) -> String {
+        switch status {
+        case "unread": return "未读"
+        case "later": return "稍后读"
+        case "archived": return "已归档"
+        case "converted": return "已转待办"
+        default: return status
+        }
+    }
+}
+
 private struct ConvertInboxSheet: View {
     let item: InboxItem
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var taskTitle: String
@@ -1192,7 +1221,7 @@ private struct ConvertInboxSheet: View {
 private struct InboxEditorPane: View {
     let item: InboxItem
     let initialBody: String
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Binding var hasUnsavedChanges: Bool
     let onRequestCancel: () -> Void
     let onOpenInboxEntity: (String) -> Void

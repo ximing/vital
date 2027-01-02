@@ -591,7 +591,7 @@ describe('closed vocabulary parity', () => {
     const { compared } = dispatchEventLiterals(dispatch);
     const allowed = new Set(events);
     const comparedSet = new Set(compared);
-    // task.due is the unnamed fallback in renderMeowMessage, not its own branch.
+    // task.due is the unnamed fallback in renderNotificationCopy, not its own branch.
     const outsideCheck = [...comparedSet].filter((eventType) => !allowed.has(eventType)).sort();
     const unnamed = events.filter((eventType) => !comparedSet.has(eventType)).sort();
     expect({ outsideCheck, unnamed }).toEqual({ outsideCheck: [], unnamed: ['task.due'] });

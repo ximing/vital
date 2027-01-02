@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct HabitsView: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @State private var showCreateSheet: Bool = false
     @State private var editingHabit: VitalHabit?
 
@@ -162,7 +162,7 @@ struct HabitsView: View {
 
 /// Isolated modal view so typing in the habit form never re-renders all N × 35 heatmap cells in `HabitsView`.
 private struct HabitFormSheet: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     let editingHabit: VitalHabit?
     @Environment(\.dismiss) private var dismiss
 

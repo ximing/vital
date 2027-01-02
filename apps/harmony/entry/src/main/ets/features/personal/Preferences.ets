@@ -6,7 +6,7 @@ import { api } from '../../core/Api'
 import { device } from '../../core/Device'
 import { Obj, obj, str, num, flag, rows } from '../../core/Json'
 import { guard } from '../../core/Guard'
-import { allowLeave, Segment, stamp, Caption, Heading, SectionTitle, InputLine, TimeChoice, Feedback, RequestState, confirmChange } from './Controls'
+import { allowLeave, Segment, Caption, SectionTitle, InputLine, TimeChoice, Feedback, RequestState, confirmChange } from './Controls'
 import { NOTIFICATIONS, TIMES, ZONES } from './Copy'
 import { notificationChanges, notificationDraft, withTime, preferredSection, executionCount } from './Models'
 import { changedFields, inwitSettings, mergeFields, preferencePayload, profileFields, validTimezone } from './Settings'
@@ -26,7 +26,6 @@ export struct Preferences {
   private usageRequest: number = 0
   @State refreshing: boolean = false
   @State providerRevision: number = 0
-  private firstChannel: string = ''
   private firstTopic: string = ''
   private providerDirty: () => boolean = () => false
   private providerBusy: () => boolean = () => false
@@ -35,17 +34,12 @@ export struct Preferences {
   @State phase: RequestState = new RequestState()
   @State section: string = '偏好'
   @State daily: number = -1
-  @State channelStatus: string = ''
   private scroll: Scroller = new Scroller()
   @State timezone: string = ''
   @State start: number = 1
   @State limit: string = ''
   @State archive: boolean = false
   @State notifications: Obj = {}
-  @State channel: string = ''
-  @State nickname: string = ''
-  @State enabledChannel: boolean = true
-  @State channelLoaded: boolean = false
   @State inwitLoaded: boolean = false
   @State base: string = ''
   @State previousBase: string = ''
@@ -80,14 +74,6 @@ export struct Preferences {
     this.providerRevision++
   }
 
-  private channelKey(): string {
-    return String(this.enabledChannel) + this.nickname
-  }
-
-  private channelDirty(): boolean {
-    return this.channelLoaded && this.firstChannel !== this.channelKey()
-  }
-
   private inwitDirty(): boolean {
     return this.inwitLoaded && (this.previousBase !== this.base || this.firstTopic !== this.topic || !!this.accessKey)
   }
@@ -95,7 +81,7 @@ export struct Preferences {
   private dirty(): boolean {
     return Object.keys(changedFields(this.firstProfile, this.localProfile())).length > 0 ||
       Object.keys(changedFields(this.firstNotification, this.notifications)).length > 0 ||
-      this.channelDirty() || this.inwitDirty() || this.providerDirty()
+      this.inwitDirty() || this.providerDirty()
   }
 
   private onRevision(): void {
@@ -184,21 +170,6 @@ export struct Preferences {
     this.inwitLoaded = true
   }
 
-  private applyChannel(response: Obj): void {
-    if (this.channelDirty()) return
-    const channel = rows(response).find((row: Obj) => str(row, 'type') === 'meow')
-    this.channel = channel ? str(channel, 'id') : ''
-    this.nickname = channel ? str(obj(channel, 'config'), 'nickname') : ''
-    this.enabledChannel = !channel || flag(channel, 'enabled')
-    this.channelStatus = ''
-    if (channel) {
-      this.channelStatus = str(channel, 'lastError') ? '上次发送失败，请确认配置后再试。' :
-        (str(channel, 'lastSuccessAt') ? '最近发送成功  ' + stamp(str(channel, 'lastSuccessAt')) : '')
-    }
-    this.firstChannel = this.channelKey()
-    this.channelLoaded = true
-  }
-
   private open(section: string): void {
     if (section !== this.section && this.section !== 'AI 模型') this.scroll.scrollEdge(Edge.Top)
     this.section = section
@@ -211,11 +182,6 @@ export struct Preferences {
       this.loadUsage()
     } else if (section === '通知') {
       this.readDevicePush()
-      if (!this.channelDirty()) {
-        this.phase.resetLoading()
-        this.phase.load(() => Promise.all([api.get('/notification-channels')]),
-          (data: Obj[]) => this.applyChannel(data[0]))
-      }
     } else if (section === 'Inwit' && !this.inwitDirty()) {
       this.phase.resetLoading()
       this.phase.load(() => Promise.all([api.get('/integrations/inwit')]), (data: Obj[]) => {
@@ -259,29 +225,6 @@ export struct Preferences {
         this.phase.clear()
       } else {
         vToast.success(notifications ? '通知设置已保存' : '偏好已保存')
-      }
-    })
-  }
-
-  private saveChannel(): void {
-    this.phase.save(async () => {
-      if (!/^[^/\s]{1,64}$/.test(this.nickname.trim())) throw new Error('请检查喵提醒昵称')
-      const config: Obj = { nickname: this.nickname.trim() }
-      const data: Obj = { enabled: this.enabledChannel, config: config }
-      if (this.channel) await api.patch('/notification-channels/' + this.channel, data)
-      else {
-        data['type'] = 'meow'
-        const created = await api.post('/notification-channels', data)
-        this.channel = str(created, 'id')
-      }
-      this.firstChannel = this.channelKey()
-    }, '').then(() => {
-      if (this.phase.isDisposed()) return
-      if (this.phase.error) {
-        vToast.error(this.phase.error)
-        this.phase.clear()
-      } else {
-        vToast.success('通知渠道已保存')
       }
     })
   }
@@ -480,42 +423,6 @@ export struct Preferences {
       Blank()
       VAction({ label: '保存通知设置', disabled: this.phase.saving, tap: () => this.saveField(true), mode: 'primary' })
     }.width('100%')
-    if (this.channelLoaded) {
-      Divider().color($r('app.color.line'))
-      Row() {
-        Heading({ label: '喵提醒' })
-        Blank()
-        Toggle({ type: ToggleType.Switch, isOn: this.enabledChannel }).selectedColor($r('app.color.accent'))
-          .onChange((v: boolean) => { this.enabledChannel = v })
-      }.width('100%')
-      if (this.channelStatus) {
-        Caption({ label: this.channelStatus })
-      }
-      InputLine({ label: '喵提醒昵称', value: this.nickname, write: (v: string) => { this.nickname = v }, limit: 64 })
-      Row() {
-        VAction({ label: '保存渠道', disabled: this.phase.saving, tap: () => this.saveChannel() })
-        if (this.channel) {
-          VAction({
-            label: '测试渠道', mode: 'plain', disabled: this.phase.saving,
-            tap: () => {
-              this.phase.save(async () => {
-                if (this.channelKey() !== this.firstChannel) throw new Error('请先保存渠道配置')
-                await api.post('/notification-channels/' + this.channel + '/test')
-                this.channelStatus = '最近发送成功  ' + stamp(new Date().toISOString())
-              }, '').then(() => {
-                if (this.phase.isDisposed()) return
-                if (this.phase.error) {
-                  vToast.error(this.phase.error)
-                  this.phase.clear()
-                } else {
-                  vToast.success('测试通知已发送')
-                }
-              })
-            }
-          })
-        }
-      }
-    }
   }
 
   @Builder

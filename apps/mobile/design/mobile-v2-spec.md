@@ -306,7 +306,7 @@
 
 1. **账户卡**：row：头像 56 圆 +（名字 17/24 600 + 邮箱 13 `fgMuted`）；第二行按钮：ghost sm「更换头像」+ quiet sm「退出登录」（`danger` 文字色）；「怎么称呼你」输入行（h44，`bgSurfaceMuted` 底 radius 10 padding 12，无描边——移动端输入一律此样式，替代 web 的白底描边）+ 右下 primary sm「保存资料」（仅 dirty 可用）。
 2. **外观卡**：说明 13 `fgMuted` + 分段控件（跟随系统 / 浅 / 深）。
-3. **通知卡**：switch 行（NavRow 变体，右侧 `Switch trackColor={{true: t.accentPrimary}}`）：有提醒时间时推送 / 复盘提醒 / MeoW 接入状态行（右值「已接通」`statusDone` 或「去配置」accent）。
+3. **通知卡**：switch 行（NavRow 变体，右侧 `Switch trackColor={{true: t.accentPrimary}}`）：有提醒时间时推送 / 复盘提醒。
 4. **偏好卡**：NavRow：每周起始日（右值「周一」）/ 默认清单 / 语言。
 5. **LLM 卡**：NavRow：Provider 配置（右值已配置 provider 名或「未配置」`textTertiary`）/ API Tokens。
 6. **AI 卡**（新入口区，NavRow + icon）：习惯（Flame icon）/ 线程（MessagesSquare）/ Agent 活动（Activity，右值可挂「今日 n 次」mono）/ 记忆（Brain）。

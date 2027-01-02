@@ -23,19 +23,42 @@ enum ScheduleLayout {
     }
 
     /// One cache per ScheduleView. Drag offsets, selection and unrelated store
-    /// updates reuse the same immutable columns. Instance equality includes titles and status.
+    /// updates reuse the same immutable columns. When a store revision token is
+    /// provided, cache hits verify in O(1) without element-wise array equality.
     final class Cache {
+        private var hasValue = false
         private var instances: [CalendarInstance] = []
+        private var revision: Int?
+        private var instanceCount: Int = 0
         private var days: [Date] = []
         private var calendar: Calendar?
         private var columns: [Day] = []
+        private(set) var recomputeCount: Int = 0
 
-        func layout(_ instances: [CalendarInstance], days: [Date], calendar: Calendar) -> [Day] {
-            if self.calendar != calendar || self.days != days || self.instances != instances {
+        func layout(
+            _ instances: [CalendarInstance],
+            revision: Int? = nil,
+            days: [Date],
+            calendar: Calendar
+        ) -> [Day] {
+            let sameContext = hasValue && self.calendar == calendar && self.days == days
+            let sameInstances: Bool
+            if !sameContext {
+                sameInstances = false
+            } else if let revision, let cachedRevision = self.revision {
+                sameInstances = (cachedRevision == revision && self.instanceCount == instances.count)
+            } else {
+                sameInstances = (self.revision == nil && revision == nil && self.instances == instances)
+            }
+            if !sameInstances {
+                self.hasValue = true
                 self.calendar = calendar
                 self.days = days
-                self.instances = instances
-                columns = ScheduleLayout.layout(instances, days: days, calendar: calendar)
+                self.revision = revision
+                self.instanceCount = instances.count
+                self.instances = revision == nil ? instances : []
+                self.columns = ScheduleLayout.layout(instances, days: days, calendar: calendar)
+                self.recomputeCount += 1
             }
             return columns
         }

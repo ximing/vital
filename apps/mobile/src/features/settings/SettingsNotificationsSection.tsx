@@ -1,7 +1,6 @@
 import { Switch, Text, View } from 'react-native';
-import type { NotificationChannel, NotificationPrefs } from '@vital/dto';
+import type { NotificationPrefs } from '@vital/dto';
 import type { Theme } from '@vital/tokens';
-import { Button } from '../../components/Button';
 import { Field } from '../../components/Field';
 import { SectionHead } from '../../components/SectionHead';
 import { TimeField } from '../../components/TimeField';
@@ -14,30 +13,14 @@ export function SettingsNotificationsSection({
   prefs,
   capDraft,
   setCapDraft,
-  nickname,
-  setNickname,
-  enabled,
-  setEnabled,
-  busy,
-  meow,
   patchPrefs,
-  saveChannel,
-  testChannel,
 }: {
   t: Theme;
   styles: SettingsHomeStyles;
   prefs: NotificationPrefs;
   capDraft: string;
   setCapDraft: (value: string) => void;
-  nickname: string;
-  setNickname: (value: string) => void;
-  enabled: boolean;
-  setEnabled: (value: boolean) => void;
-  busy: boolean;
-  meow: NotificationChannel | undefined;
   patchPrefs: (input: { notifications: NotificationPrefs }) => Promise<void>;
-  saveChannel: () => Promise<void>;
-  testChannel: () => Promise<void>;
 }) {
   return (
     <>
@@ -213,30 +196,6 @@ export function SettingsNotificationsSection({
             });
           }}
         />
-        <Text style={styles.subHead}>{copy.settings.notify.nickname}</Text>
-        <Field
-          label={copy.settings.notify.nickname}
-          value={nickname}
-          onChangeText={(value) => setNickname(value)}
-          autoCapitalize="none"
-        />
-        <View style={styles.switchRow}>
-          <Text style={styles.rowLabel}>{copy.settings.notify.enabled}</Text>
-          <Switch
-            value={enabled}
-            trackColor={{ false: t.bgSurfaceMuted, true: t.accentPrimary }}
-            ios_backgroundColor={t.bgSurfaceMuted}
-            onValueChange={(value) => setEnabled(value)}
-          />
-        </View>
-        <View style={styles.btnRow}>
-          <Button size="sm" loading={busy} disabled={nickname.trim() === ''} onPress={() => void saveChannel()}>
-            {copy.settings.notify.saveChannel}
-          </Button>
-          <Button variant="secondary" size="sm" disabled={!meow} onPress={() => void testChannel()}>
-            {copy.settings.notify.test}
-          </Button>
-        </View>
       </View>
     </>
   );

@@ -97,7 +97,7 @@ private struct TaskInspectorSplitLayout: Layout {
 struct TaskInspectorDrawerModifier: ViewModifier {
     private static let dockedThreshold: CGFloat = 980
 
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     let section: AppSection
     @State private var isDocked: Bool = true
 
@@ -108,7 +108,7 @@ struct TaskInspectorDrawerModifier: ViewModifier {
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 
             if isOpen {
-                drawerContainer
+                TaskInspectorDrawerContainer(store: store, section: section, isDocked: isDocked)
                     .zIndex(1)
             }
         }
@@ -128,10 +128,16 @@ struct TaskInspectorDrawerModifier: ViewModifier {
             }
         }
     }
+}
 
-    private var drawerContainer: some View {
+private struct TaskInspectorDrawerContainer: View {
+    let store: VitalStore
+    let section: AppSection
+    let isDocked: Bool
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: isDocked ? 0 : 14, style: .continuous)
-        return drawerBody
+        drawerBody
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.surface, in: shape)
             .clipShape(shape)

@@ -13,7 +13,7 @@ Vital 的 agent 目前更像"后台清洁工"：排简报（today.layout）、�
 | 能力 | 现状 |
 |---|---|
 | 通知链路 | `notification_outbox` 表 + outbox dispatch，幂等键、定时投递、安静时段（quiet-hours）都已实现 |
-| 通知渠道 | meow、华为 push、浏览器/桌面原生通知、桌面 sticky 弹窗 |
+| 通知渠道 | 华为 push、浏览器/桌面原生通知、桌面 sticky 弹窗、应用内实时通知 |
 | 洞察 | `notifications/insights.ts` 规则候选（outcome.stale / task.decompose / habit.window / review.missing）+ 可选 LLM 润色，`notify.scan` job 驱动 |
 | 晚间提醒 | `evening-digest.ts`，21:00 发「今天还有 N 件没处理」（纯计数器，无智能） |
 | Agent job 框架 | `enqueueAgentJob` / `enqueueAgentJobOnce`、dedupKey、租约心跳、退避重试、`withAgentJobEffects` 单事务生效 |

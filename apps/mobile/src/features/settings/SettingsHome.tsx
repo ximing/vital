@@ -59,7 +59,6 @@ const SettingsHomeContent = observer(function SettingsHomeContent() {
   useFocusReload(useCallback(() => s.load(), [s]));
 
   const prefs = s.prefs;
-  const meow = s.meow;
   const zones = user && !ZONES.includes(user.timezone) ? [user.timezone, ...ZONES] : ZONES;
   const initial = (user?.displayName ?? '?').slice(0, 1);
   const checklist = showChecklist(user?.onboarding);
@@ -102,8 +101,6 @@ const SettingsHomeContent = observer(function SettingsHomeContent() {
     if (next !== savedLimit) void s.patchPrefs({ dailyModelCallLimit: next });
   }
   const displayName = s.displayName;
-  const nickname = s.nickname;
-  const enabled = s.enabled;
   const todayExecs = s.todayExecs;
   const busy = s.busy;
   const avatarFailed = s.avatarFailed;
@@ -190,15 +187,7 @@ const SettingsHomeContent = observer(function SettingsHomeContent() {
           prefs={prefs}
           capDraft={capDraft}
           setCapDraft={setCapDraft}
-          nickname={nickname}
-          setNickname={(value) => s.setNickname(value)}
-          enabled={enabled}
-          setEnabled={(value) => s.setEnabled(value)}
-          busy={busy}
-          meow={meow}
           patchPrefs={(input) => s.patchPrefs(input)}
-          saveChannel={() => s.saveChannel()}
-          testChannel={() => s.testChannel()}
         />
 
         <SettingsPrefsSection

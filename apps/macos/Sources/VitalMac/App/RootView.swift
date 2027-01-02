@@ -1,16 +1,28 @@
 import SwiftUI
 
 struct RootView: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
 
     var body: some View {
         ZStack(alignment: .bottom) {
             if store.isAuthenticated {
-                workspaceLayout.id(store.sessionGeneration)
+                RootWorkspaceLayout(store: store).id(store.sessionGeneration)
             } else {
                 AuthView(store: store)
             }
 
+            RootToastOverlayView(store: store)
+        }
+        .tint(Theme.accent)
+        .modifier(RootSheetsModifier(store: store))
+    }
+}
+
+private struct RootToastOverlayView: View {
+    let store: VitalStore
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
             if let toast = store.toast {
                 ToastBannerView(toast: toast) {
                     store.toast = nil
@@ -19,50 +31,40 @@ struct RootView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.easeOut(duration: 0.18), value: store.toast)
-        .tint(Theme.accent)
-        .sheet(isPresented: $store.showCommandPalette) {
-            CommandPaletteView(store: store)
-        }
-        .sheet(isPresented: $store.showQuickCreateTask) {
-            QuickCreateTaskSheet(store: store)
-        }
-        .sheet(isPresented: $store.showQuickCreateInbox) {
-            QuickCreateInboxSheet(store: store)
-        }
     }
+}
 
-    private var workspaceLayout: some View {
+private struct RootSheetsModifier: ViewModifier {
+    @Bindable var store: VitalStore
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $store.showCommandPalette) {
+                CommandPaletteView(store: store)
+            }
+            .sheet(isPresented: $store.showQuickCreateTask) {
+                QuickCreateTaskSheet(store: store)
+            }
+            .sheet(isPresented: $store.showQuickCreateInbox) {
+                QuickCreateInboxSheet(store: store)
+            }
+    }
+}
+
+private struct RootWorkspaceLayout: View {
+    let store: VitalStore
+
+    var body: some View {
         GeometryReader { geo in
             let effectiveCollapsed = store.sidebarCollapsed || geo.size.width < 1040
             HStack(spacing: 0) {
-                navigationRail(collapsed: effectiveCollapsed)
+                RootNavigationRailView(store: store, collapsed: effectiveCollapsed)
                 VitalDivider(style: .pane, axis: .vertical)
                 VStack(spacing: 0) {
-                    if !store.online {
-                        HStack(spacing: 8) {
-                            Image(systemName: "wifi.slash")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.warning)
-                            Text("当前网络离线，本地修改与打卡将暂存，恢复网络后自动补传。")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.ink)
-                            Spacer()
-                            if !store.offlineQueue.isEmpty {
-                                Text("待补传 \(store.offlineQueue.count) 条")
-                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(Theme.warning)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Theme.surface, in: Capsule())
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Theme.warningSoft)
-                        VitalDivider(style: .subtle, axis: .horizontal)
-                    }
-                    sectionContent
+                    RootOfflineBannerView(store: store)
+                    RootSectionContentView(store: store)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -70,8 +72,45 @@ struct RootView: View {
             .background(Theme.canvas)
         }
     }
+}
 
-    private func navigationRail(collapsed: Bool) -> some View {
+private struct RootOfflineBannerView: View {
+    let store: VitalStore
+
+    var body: some View {
+        if !store.online {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.warning)
+                    Text("当前网络离线，本地修改与打卡将暂存，恢复网络后自动补传。")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                    Spacer()
+                    if !store.offlineQueue.isEmpty {
+                        Text("待补传 \(store.offlineQueue.count) 条")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.warning)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Theme.surface, in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Theme.warningSoft)
+                VitalDivider(style: .subtle, axis: .horizontal)
+            }
+        }
+    }
+}
+
+private struct RootNavigationRailView: View {
+    let store: VitalStore
+    let collapsed: Bool
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             // Top safe spacing for macOS traffic lights
             HStack(spacing: 9) {
@@ -98,7 +137,9 @@ struct RootView: View {
                     collapsed: collapsed
                 ) {
                     VitalMarkdownEditorRegistry.commitActiveIME()
-                    store.activeSection = section
+                    if store.activeSection != section {
+                        store.activeSection = section
+                    }
                     Task { await store.refreshActiveSection() }
                 }
             }
@@ -164,7 +205,7 @@ struct RootView: View {
             let c = store.widget.todayRemainingCount
             return c > 0 ? c : nil
         case .inbox:
-            let c = store.todayDashboard?.pulse.inboxPending ?? 0
+            let c = store.widget.inboxPendingCount
             return c > 0 ? c : nil
         default:
             return nil
@@ -241,9 +282,12 @@ struct RootView: View {
         .buttonStyle(.plain)
         .help(collapsed ? collapsedHelp : "")
     }
+}
 
-    @ViewBuilder
-    private var sectionContent: some View {
+private struct RootSectionContentView: View {
+    let store: VitalStore
+
+    var body: some View {
         switch store.activeSection {
         case .today:
             TodayView(store: store)

@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Observation
 import os
@@ -10,8 +9,14 @@ extension SyncAndDraftTests {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
         let store = makeStubbedStore(tempDir: temp)
-        var broadcasts = 0
-        let global = store.objectWillChange.sink { broadcasts += 1 }
+        let unrelatedInvalidated = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = store.tasks.count
+            _ = store.todayDashboard?.taskTotal
+            _ = store.selectedInboxMarkdown
+        } onChange: {
+            unrelatedInvalidated.withLock { $0 = true }
+        }
         let changed = OSAllocatedUnfairLock(initialState: false)
         withObservationTracking {
             _ = store.offlineQueue.count
@@ -20,8 +25,7 @@ extension SyncAndDraftTests {
         }
         XCTAssertTrue(store.offlineWrites.enqueue(OfflineOperation(kind: .createTask, payload: ["title": "A"])))
         XCTAssertTrue(changed.withLock { $0 })
-        XCTAssertEqual(broadcasts, 0)
-        global.cancel()
+        XCTAssertFalse(unrelatedInvalidated.withLock { $0 })
         store.activateSession(StoredSession(
             origin: "https://example.invalid", accessToken: "mock", refreshToken: "",
             user: UserProfile(id: "B", email: "b@example.invalid", displayName: "B", timezone: "Asia/Shanghai")

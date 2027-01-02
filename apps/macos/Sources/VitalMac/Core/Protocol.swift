@@ -426,6 +426,34 @@ enum VitalDate {
         }
     }
 
+    struct DueLabel: Equatable, Sendable {
+        let text: String
+        let overdue: Bool
+    }
+
+    static func relativeDueLabel(
+        date: Date,
+        isAllDay: Bool,
+        now: Date = Date(),
+        calendar: Calendar,
+        todayStart: Date,
+        timeZone: TimeZone = .current
+    ) -> DueLabel {
+        let targetStart = calendar.startOfDay(for: date)
+        let days = calendar.dateComponents([.day], from: todayStart, to: targetStart).day ?? 0
+        let overdue = isAllDay ? (targetStart < todayStart) : (date < now)
+        if days == 0 {
+            return DueLabel(text: isAllDay ? "今天" : "今天 \(shortTime(date, timeZone: timeZone))", overdue: overdue)
+        }
+        if days == 1 {
+            return DueLabel(text: isAllDay ? "明天" : "明天 \(shortTime(date, timeZone: timeZone))", overdue: false)
+        }
+        if days == -1 {
+            return DueLabel(text: isAllDay ? "昨天" : "昨天 \(shortTime(date, timeZone: timeZone))", overdue: true)
+        }
+        return DueLabel(text: isAllDay ? shortDate(date, timeZone: timeZone) : shortDateTime(date, timeZone: timeZone), overdue: overdue)
+    }
+
     static func relativeDueLabel(
         dueAt: String?,
         isAllDay: Bool,
@@ -436,19 +464,15 @@ enum VitalDate {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
         let todayStart = cal.startOfDay(for: now)
-        let targetStart = cal.startOfDay(for: date)
-        let days = cal.dateComponents([.day], from: todayStart, to: targetStart).day ?? 0
-        let overdue = isAllDay ? (targetStart < todayStart) : (date < now)
-        if days == 0 {
-            return (isAllDay ? "今天" : "今天 \(shortTime(date, timeZone: timeZone))", overdue)
-        }
-        if days == 1 {
-            return (isAllDay ? "明天" : "明天 \(shortTime(date, timeZone: timeZone))", false)
-        }
-        if days == -1 {
-            return (isAllDay ? "昨天" : "昨天 \(shortTime(date, timeZone: timeZone))", true)
-        }
-        return (isAllDay ? shortDate(date, timeZone: timeZone) : shortDateTime(date, timeZone: timeZone), overdue)
+        let label = relativeDueLabel(
+            date: date,
+            isAllDay: isAllDay,
+            now: now,
+            calendar: cal,
+            todayStart: todayStart,
+            timeZone: timeZone
+        )
+        return (label.text, label.overdue)
     }
 
     /// Returns the next upcoming Monday (always 1..7 days ahead of `reference`) at local start-of-day.

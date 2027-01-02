@@ -89,7 +89,7 @@ rm /tmp/obscura.tar.gz
 
 两个文件放在同一目录。`OBSCURA_BIN` 默认就是 `obscura`，在 `PATH` 上时不用写进 `.env`。换版本时改这个 URL，并再抓一篇微信文章确认正文还在。
 
-抓取时进程会清掉传给子进程的 `http_proxy`、`https_proxy`、`all_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`OBSCURA_PROXY`。普通 HTTP 回退连的是事先查好的公网地址，也不走代理。微信走本机代理时 TLS 会失败。compose 里 `worker` 已经把这些变量置空（MeoW 也要直连）。`server` 服务要同样置空，避免宿主机 `.env` 里的代理进容器。不要加 `--proxy`，不要加 `--allow-private-network`。容器出网必须能直接访问公网。
+抓取时进程会清掉传给子进程的 `http_proxy`、`https_proxy`、`all_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`OBSCURA_PROXY`。普通 HTTP 回退连的是事先查好的公网地址，也不走代理。微信走本机代理时 TLS 会失败。compose 里 `worker` 已经把这些变量置空。`server` 服务要同样置空，避免宿主机 `.env` 里的代理进容器。不要加 `--proxy`，不要加 `--allow-private-network`。容器出网必须能直接访问公网。
 
 第一次抓取大约十几秒：等 `DOMContentLoaded`，并限制卡住的子资源和超大内联脚本。正文仍空时再放宽时间重试一次。最慢会先用满约 20 秒，再重试约 25 秒，然后才用普通 HTTP（10 秒）。入口 Nginx 对 `/api/` 的 `proxy_read_timeout` 至少留 90 秒，避免粘贴预览被反代掐断。请求体只是一个 URL，不用加大上传体积限制。2MB 限制的是提出来的正文；原始 HTML 里的脚本可以更大，进程最多读 16MB 再解析。
 
@@ -144,9 +144,7 @@ HUAWEI_PUSH_CLIENT_ID=119138157
 HUAWEI_PUSH_CLIENT_SECRET=<应用级 OAuth 密钥>
 ```
 
-两项都空着时，worker 跳过华为发送，其余提醒渠道照常。密钥只放在这台机器上，不进镜像，也不进安装包。
-
-MeoW 是另一条渠道：用户在设置里填昵称，worker 用 `MEOW_BASE_URL` 调用。它和华为推送互不影响。
+两项都空着时，worker 跳过华为发送。应用内实时通知仍然发出。密钥只放在这台机器上，不进镜像，也不进安装包。
 
 ### 手机上会发生什么
 

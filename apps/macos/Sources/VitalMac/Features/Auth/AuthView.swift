@@ -4,7 +4,7 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct AuthView: View {
-    @ObservedObject var store: VitalStore
+    @Bindable var store: VitalStore
     @Environment(\.colorScheme) private var colorScheme
 
     enum LoginTab: String, CaseIterable, Identifiable {

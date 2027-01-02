@@ -1,5 +1,6 @@
-import Combine
 import Foundation
+import Observation
+import os
 import XCTest
 @testable import VitalMac
 
@@ -2285,13 +2286,18 @@ final class SyncAndDraftTests: XCTestCase {
         XCTAssertEqual(store.selectedInboxMarkdown, "preview")
         XCTAssertNil(store.inboxItems.first?.extractedText)
 
-        var changes = 0
-        let observer = store.objectWillChange.sink { changes += 1 }
+        let firstDraftNotified = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = store.inboxDraftIds
+        } onChange: {
+            firstDraftNotified.withLock { $0 = true }
+        }
         let submitted = InboxDraft(
             itemId: item.id, title: item.title, body: "first", baseTitle: item.title,
             baseBody: "original", updatedAt: Date()
         )
         store.saveLocalInboxDraft(submitted)
+        XCTAssertTrue(firstDraftNotified.withLock { $0 })
         let pending = Task {
             await store.updateInboxItem(item, fields: ["markdown": submitted.body], submittedDraft: submitted)
         }
@@ -2305,14 +2311,20 @@ final class SyncAndDraftTests: XCTestCase {
             }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
+        let subsequentDraftNotified = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = store.inboxDraftIds
+            _ = store.tasks
+        } onChange: {
+            subsequentDraftNotified.withLock { $0 = true }
+        }
         var latest = submitted
         for index in 1...100 {
             latest.body = "edit \(index)"
             latest.updatedAt = submitted.updatedAt.addingTimeInterval(TimeInterval(index))
             store.saveLocalInboxDraft(latest)
         }
-        observer.cancel()
-        XCTAssertEqual(changes, 1)
+        XCTAssertFalse(subsequentDraftNotified.withLock { $0 })
         // Reopening the same item creates a fresh view while the old PATCH is pending.
         let duplicate = await store.updateInboxItem(item, fields: ["markdown": latest.body], submittedDraft: latest)
         XCTAssertFalse(duplicate)

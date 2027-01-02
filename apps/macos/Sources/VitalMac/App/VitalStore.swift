@@ -1,129 +1,162 @@
 import AppKit
-import Combine
 import Foundation
 import MarkdownEngine
+import Observation
 import ServiceManagement
 import SwiftUI
 
 /// Lightweight snapshot for the low-memory Desktop Widget panel.
 @MainActor
-final class VitalWidgetState: ObservableObject {
+@Observable
+final class VitalWidgetState {
     enum CaptureTarget: String, CaseIterable, Identifiable {
         case task = "待办"
         case inbox = "收集"
         var id: String { rawValue }
     }
 
-    @Published var isAuthenticated: Bool = false
-    @Published var todayTasks: [VitalTask] = []
-    @Published var nextEvent: CalendarInstance?
-    @Published var todayRemainingCount: Int = 0
-    @Published var composeMode: Bool = false
-    private(set) var editVersion = 0
-    @Published var captureTarget: CaptureTarget = .task {
+    var isAuthenticated: Bool = false
+    var todayTasks: [VitalTask] = []
+    var nextEvent: CalendarInstance?
+    var todayRemainingCount: Int = 0
+    var inboxPendingCount: Int = 0
+    var composeMode: Bool = false
+    @ObservationIgnored private(set) var editVersion = 0
+    var captureTarget: CaptureTarget = .task {
         didSet { if oldValue != captureTarget { editVersion += 1 } }
     }
-    @Published var quickInputText: String = "" {
+    var quickInputText: String = "" {
         didSet { if oldValue != quickInputText { editVersion += 1 } }
     }
-    @Published var saving: Bool = false
-    @Published var statusMessage: String?
-    @Published var composeFocusNonce: Int = 0
+    var saving: Bool = false
+    var statusMessage: String?
+    var composeFocusNonce: Int = 0
 }
 
 @MainActor
-final class VitalStore: ObservableObject {
+@Observable
+final class VitalStore {
     // MARK: - Auth & Connection
-    @Published var session: StoredSession?
-    @Published var serverOriginInput: String = VitalProtocol.defaultOrigin
-    @Published var oidcAvailable: Bool = true
-    @Published var authLoading: Bool = false
-    @Published var authError: String?
-    @Published var online: Bool = true
-    @Published var wsState: SyncSocketClient.ConnectionState = .disconnected
+    var session: StoredSession? {
+        didSet {
+            let next: TimeZone
+            if let tzId = session?.user.timezone, let tz = TimeZone(identifier: tzId) {
+                next = tz
+            } else {
+                next = .current
+            }
+            if userTimeZone != next {
+                userTimeZone = next
+            }
+        }
+    }
+    private(set) var userTimeZone: TimeZone = .current
+    var serverOriginInput: String = VitalProtocol.defaultOrigin
+    var oidcAvailable: Bool = true
+    var authLoading: Bool = false
+    var authError: String?
+    var online: Bool = true
+    var wsState: SyncSocketClient.ConnectionState = .disconnected
 
     var isAuthenticated: Bool { session != nil }
 
     // MARK: - Navigation & Layout
-    @Published var activeSection: AppSection = .today
-    @Published var sidebarCollapsed: Bool = false
-    @Published var showCommandPalette: Bool = false
-    @Published var showQuickCreateTask: Bool = false
-    @Published var showQuickCreateInbox: Bool = false
-    @Published var quickCreateInitialText: String = ""
-    @Published var quickCreatePendingMedia: [InboxMedia] = []
-    @Published var toast: ToastBanner?
-    @Published var selectedOutcomeDetail: OutcomeDetail?
+    var activeSection: AppSection = .today
+    var sidebarCollapsed: Bool = false
+    var showCommandPalette: Bool = false
+    var showQuickCreateTask: Bool = false
+    var showQuickCreateInbox: Bool = false
+    var quickCreateInitialText: String = ""
+    var quickCreatePendingMedia: [InboxMedia] = []
+    var toast: ToastBanner?
+    var selectedOutcomeDetail: OutcomeDetail?
 
     // MARK: - Preferences (persisted in UserDefaults unless disabled for tests)
-    @Published var appearance: AppearanceMode {
+    var appearance: AppearanceMode {
         didSet {
+            guard oldValue != appearance else { return }
             if persistPreferences { UserDefaults.standard.set(appearance.rawValue, forKey: "vital.appearance") }
             onAppearanceChanged?(appearance)
         }
     }
-    @Published var showMenuBarIcon: Bool {
+    var showMenuBarIcon: Bool {
         didSet {
+            guard oldValue != showMenuBarIcon else { return }
             if persistPreferences { UserDefaults.standard.set(showMenuBarIcon, forKey: "vital.menubar") }
             onMenuBarVisibilityChanged?(showMenuBarIcon)
         }
     }
-    @Published var showDesktopWidget: Bool {
+    var showDesktopWidget: Bool {
         didSet {
+            guard oldValue != showDesktopWidget else { return }
             if persistPreferences { UserDefaults.standard.set(showDesktopWidget, forKey: "vital.widget") }
             onWidgetVisibilityChanged?(showDesktopWidget)
         }
     }
-    @Published var globalHotKeyEnabled: Bool {
+    var globalHotKeyEnabled: Bool {
         didSet {
+            guard oldValue != globalHotKeyEnabled else { return }
             if persistPreferences { UserDefaults.standard.set(globalHotKeyEnabled, forKey: "vital.hotkey.enabled") }
             onGlobalHotKeyChanged?(globalHotKeyEnabled)
         }
     }
-    @Published var systemNotificationsEnabled: Bool {
+    var systemNotificationsEnabled: Bool {
         didSet {
+            guard oldValue != systemNotificationsEnabled else { return }
             if persistPreferences { UserDefaults.standard.set(systemNotificationsEnabled, forKey: "vital.notify.system") }
         }
     }
-    @Published var stickyAlertsEnabled: Bool {
+    var stickyAlertsEnabled: Bool {
         didSet {
+            guard oldValue != stickyAlertsEnabled else { return }
             if persistPreferences { UserDefaults.standard.set(stickyAlertsEnabled, forKey: "vital.notify.sticky") }
         }
     }
-    @Published private(set) var calendarSyncEnabled = false
-    private var calendarPreferences: CalendarSyncPreferences?
-    private var calendarConfigurationGeneration = 0
-    @Published var liveMarkdownEditorEnabled: Bool {
+    private(set) var calendarSyncEnabled = false
+    @ObservationIgnored private var calendarPreferences: CalendarSyncPreferences?
+    @ObservationIgnored private var calendarConfigurationGeneration = 0
+    var liveMarkdownEditorEnabled: Bool {
         didSet {
+            guard oldValue != liveMarkdownEditorEnabled else { return }
             if persistPreferences { UserDefaults.standard.set(liveMarkdownEditorEnabled, forKey: "vital.editor.liveMarkdown") }
         }
     }
-    @Published var launchAtLogin: Bool = false
-    @Published var calendarAuthState: CalendarSyncService.AuthState = .notDetermined
-    @Published var calendarSyncStatus: String = "未同步"
-    @Published var calendarLastSyncAt: Date?
-    @Published var availableCalendars: [CalendarSourceInfo] = []
-    @Published var selectedCalendarIds: Set<String>? = nil
-    @Published private(set) var calendarSelectionUnavailable = false
+    var launchAtLogin: Bool = false
+    var calendarAuthState: CalendarSyncService.AuthState = .notDetermined
+    var calendarSyncStatus: String = "未同步"
+    var calendarLastSyncAt: Date?
+    var availableCalendars: [CalendarSourceInfo] = []
+    var selectedCalendarIds: Set<String>? = nil
+    private(set) var calendarSelectionUnavailable = false
 
     // MARK: - Offline Queue
-    let offlineWrites: OfflineWriteQueue
+    @ObservationIgnored let offlineWrites: OfflineWriteQueue
     var offlineQueue: [OfflineOperation] { offlineWrites.items }
     var flushingOfflineQueue: Bool { offlineWrites.isFlushing }
 
     // MARK: - Today
-    @Published var todayDashboard: TodayDashboard?
-    @Published var todayCompletedTasks: [VitalTask] = []
-    @Published var todayEnergyLogs: [EnergyLog] = []
-    @Published var loadingToday: Bool = false
+    var todayDashboard: TodayDashboard? {
+        didSet {
+            if oldValue?.tasks != todayDashboard?.tasks {
+                todayTasksRevision &+= 1
+            }
+        }
+    }
+    @ObservationIgnored private(set) var todayTasksRevision: Int = 0
+    var todayCompletedTasks: [VitalTask] = [] {
+        didSet { if oldValue != todayCompletedTasks { todayCompletedTasksRevision &+= 1 } }
+    }
+    @ObservationIgnored private(set) var todayCompletedTasksRevision: Int = 0
+    var todayEnergyLogs: [EnergyLog] = []
+    var loadingToday: Bool = false
     /// Hot in-place floating inspector drawer state shared across Today, Schedule, and Inbox (zero page switching).
-    @Published var todayInspectorTaskId: String?
-    @Published var inspectorSection: AppSection?
-    @Published var todayInspectorTasks: [String: VitalTask] = [:]
-    @Published var loadingTodayInspectorTask: Bool = false
+    var todayInspectorTaskId: String?
+    var inspectorSection: AppSection?
+    var todayInspectorTasks: [String: VitalTask] = [:]
+    var loadingTodayInspectorTask: Bool = false
 
     /// Mirrors visible task order on `TodayView` (overdue -> regular -> done) for ↑/↓ keyboard stepping while drawer is open.
-    var visibleTodayTaskIds: [String] = []
+    @ObservationIgnored var visibleTodayTaskIds: [String] = []
 
     // MARK: - Todos
     enum TaskDraftSyncMode {
@@ -141,19 +174,22 @@ final class VitalStore: ObservableObject {
         var clearsDirtyIfMatchesSavedAt: Date? = nil
     }
 
-    @Published var lists: [VitalList] = []
-    @Published var tags: [VitalTag] = []
-    @Published var outcomes: [VitalOutcome] = []
-    @Published var taskCounts: [String: Int] = [:]
-    @Published var selectedListId: String = SmartListId.today.rawValue
-    @Published var tasks: [VitalTask] = []
-    @Published var tasksNextCursor: String?
-    @Published var loadingTasks: Bool = false
-    @Published var selectedTaskId: String?
-    @Published var taskDrafts: [String: TaskDraft] = [:]
-    @Published var taskConflictByTaskId: [String: String] = [:]
-    @Published var currentDayKey: String = VitalDate.ymd()
-    @Published var externalTaskPatches: [String: ExternalTaskPatchNotice] = [:]
+    var lists: [VitalList] = []
+    var tags: [VitalTag] = []
+    var outcomes: [VitalOutcome] = []
+    var taskCounts: [String: Int] = [:]
+    var selectedListId: String = SmartListId.today.rawValue
+    var tasks: [VitalTask] = [] {
+        didSet { if oldValue != tasks { tasksRevision &+= 1 } }
+    }
+    @ObservationIgnored private(set) var tasksRevision: Int = 0
+    var tasksNextCursor: String?
+    var loadingTasks: Bool = false
+    var selectedTaskId: String?
+    var taskDrafts: [String: TaskDraft] = [:]
+    var taskConflictByTaskId: [String: String] = [:]
+    var currentDayKey: String = VitalDate.ymd()
+    var externalTaskPatches: [String: ExternalTaskPatchNotice] = [:]
 
     var hasTaskConflicts: Bool { !taskConflictByTaskId.isEmpty }
 
@@ -182,7 +218,7 @@ final class VitalStore: ObservableObject {
     }
 
     /// Mirrors the currently visible grouped/filtered/sorted top-level task order from `TodosView`.
-    var visibleOrderedTaskIds: [String] = []
+    @ObservationIgnored var visibleOrderedTaskIds: [String] = []
 
     // MARK: - Schedule
     enum ScheduleMode: String, CaseIterable, Identifiable {
@@ -190,47 +226,53 @@ final class VitalStore: ObservableObject {
         case week = "周"
         var id: String { rawValue }
     }
-    @Published var scheduleMode: ScheduleMode = .week
-    @Published var scheduleAnchorDate: Date = Date()
-    @Published var calendarInstances: [CalendarInstance] = []
+    var scheduleMode: ScheduleMode = .week
+    var scheduleAnchorDate: Date = Date()
+    var calendarInstances: [CalendarInstance] = [] {
+        didSet { if oldValue != calendarInstances { calendarInstancesRevision &+= 1 } }
+    }
+    @ObservationIgnored private(set) var calendarInstancesRevision: Int = 0
     /// Dedicated today schedule snapshot so browsing other weeks in Schedule never wipes Today/Widget.
-    @Published var todayCalendarInstances: [CalendarInstance] = []
-    @Published var loadingCalendar: Bool = false
+    var todayCalendarInstances: [CalendarInstance] = [] {
+        didSet { if oldValue != todayCalendarInstances { todayCalendarInstancesRevision &+= 1 } }
+    }
+    @ObservationIgnored private(set) var todayCalendarInstancesRevision: Int = 0
+    var loadingCalendar: Bool = false
 
     // MARK: - Inbox
-    @Published var inboxFilter: InboxFilterStatus = .unread
-    @Published var inboxTagFilter: String? = nil
-    @Published var inboxItems: [InboxItem] = []
-    @Published var inboxNextCursor: String?
-    @Published var loadingInbox: Bool = false
-    @Published var selectedInboxId: String?
-    @Published var selectedInboxDetail: InboxItem?
-    @Published var selectedInboxMarkdown: String = ""
-    @Published var loadedInboxBodyId: String? = nil
-    @Published var activeEditedInboxId: String? = nil
-    @Published var inboxRemoteUpdatedIds: Set<String> = []
-    @Published var loadingInboxBody: Bool = false
-    @Published var uploadingInboxAsset: Bool = false
-    @Published private(set) var inboxDraftIds: Set<String> = []
+    var inboxFilter: InboxFilterStatus = .unread
+    var inboxTagFilter: String? = nil
+    var inboxItems: [InboxItem] = []
+    var inboxNextCursor: String?
+    var loadingInbox: Bool = false
+    var selectedInboxId: String?
+    var selectedInboxDetail: InboxItem?
+    var selectedInboxMarkdown: String = ""
+    var loadedInboxBodyId: String? = nil
+    var activeEditedInboxId: String? = nil
+    var inboxRemoteUpdatedIds: Set<String> = []
+    var loadingInboxBody: Bool = false
+    var uploadingInboxAsset: Bool = false
+    private(set) var inboxDraftIds: Set<String> = []
 
     // MARK: - Habits
-    @Published var habits: [VitalHabit] = []
-    @Published var habitCheckins: [String: [String: Int]] = [:]
-    @Published var loadingHabits: Bool = false
+    var habits: [VitalHabit] = []
+    var habitCheckins: [String: [String: Int]] = [:]
+    var loadingHabits: Bool = false
 
     // MARK: - Reports
-    @Published var reportPeriodType: ReportPeriodType = .daily
-    @Published var reportAnchorDate: Date = Date()
-    @Published var reportList: [ReportListItem] = []
-    @Published var reportsNextCursor: String?
-    @Published var loadingMoreReports: Bool = false
-    @Published var selectedReport: VitalReport?
-    @Published var selectedReportReview: ReportReview?
-    @Published var reportOverview: ReportOverview?
-    @Published var reportDrafts: [String: ReportDraft] = [:]
-    @Published var reportConflictByReportId: [String: String] = [:]
-    @Published var reportLastFlushedSavedAt: [String: Date] = [:]
-    @Published var loadingReports: Bool = false
+    var reportPeriodType: ReportPeriodType = .daily
+    var reportAnchorDate: Date = Date()
+    var reportList: [ReportListItem] = []
+    var reportsNextCursor: String?
+    var loadingMoreReports: Bool = false
+    var selectedReport: VitalReport?
+    var selectedReportReview: ReportReview?
+    var reportOverview: ReportOverview?
+    var reportDrafts: [String: ReportDraft] = [:]
+    var reportConflictByReportId: [String: String] = [:]
+    var reportLastFlushedSavedAt: [String: Date] = [:]
+    var loadingReports: Bool = false
 
     var hasReportConflicts: Bool { !reportConflictByReportId.isEmpty }
 
@@ -262,102 +304,102 @@ final class VitalStore: ObservableObject {
 
     // MARK: - Lazy Entity Title Hydration
     /// Bounded cache mapping `"\(kind):\(id)"` (e.g. `"task:<uuid>"`, `"inbox:<uuid>"`) to resolved display titles.
-    @Published var resolvedEntityTitles: [String: String] = [:]
+    var resolvedEntityTitles: [String: String] = [:]
 
     // MARK: - Search & Updates
-    @Published var quickSearchResults: SearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
-    @Published var fullSearchHits: [SearchHit] = []
-    @Published var searching: Bool = false
-    @Published var updateInfo: ReleaseUpdateInfo?
-    @Published var checkingUpdate: Bool = false
-    @Published var updateStatusMessage: String?
+    var quickSearchResults: SearchResults = SearchResults(tasks: [], outcomes: [], inbox: [])
+    var fullSearchHits: [SearchHit] = []
+    var searching: Bool = false
+    var updateInfo: ReleaseUpdateInfo?
+    var checkingUpdate: Bool = false
+    var updateStatusMessage: String?
 
     // MARK: - Services & Callbacks
-    let widget = VitalWidgetState()
-    let oidcAuthenticator = OIDCAuthenticator()
-    let accountStore: AccountStore
-    let calendarService = CalendarSyncService()
-    let notificationEngine = NotificationEngine()
-    let syncSocket = SyncSocketClient()
+    @ObservationIgnored let widget = VitalWidgetState()
+    @ObservationIgnored let oidcAuthenticator = OIDCAuthenticator()
+    @ObservationIgnored let accountStore: AccountStore
+    @ObservationIgnored let calendarService = CalendarSyncService()
+    @ObservationIgnored let notificationEngine = NotificationEngine()
+    @ObservationIgnored let syncSocket = SyncSocketClient()
 
-    var onAppearanceChanged: ((AppearanceMode) -> Void)?
-    var onWidgetVisibilityChanged: ((Bool) -> Void)?
-    var onMenuBarVisibilityChanged: ((Bool) -> Void)?
-    var onGlobalHotKeyChanged: ((Bool) -> Void)?
-    var onOpenMainWindow: ((AppSection) -> Void)?
-    var onOpenSettings: (() -> Void)?
-    var onShowStickyAlert: ((StickyAlertItem) -> Void)?
-    var onClearStickyAlerts: (() -> Void)?
-    var onBadgeChanged: ((Int) -> Void)?
-    var onDraftsClearedWhileWindowHidden: (() -> Void)?
+    @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
+    @ObservationIgnored var onWidgetVisibilityChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onMenuBarVisibilityChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onGlobalHotKeyChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onOpenMainWindow: ((AppSection) -> Void)?
+    @ObservationIgnored var onOpenSettings: (() -> Void)?
+    @ObservationIgnored var onShowStickyAlert: ((StickyAlertItem) -> Void)?
+    @ObservationIgnored var onClearStickyAlerts: (() -> Void)?
+    @ObservationIgnored var onBadgeChanged: ((Int) -> Void)?
+    @ObservationIgnored var onDraftsClearedWhileWindowHidden: (() -> Void)?
 
-    var windowVisible: Bool = false
-    var asleep: Bool = false
+    @ObservationIgnored var windowVisible: Bool = false
+    @ObservationIgnored var asleep: Bool = false
 
     // MARK: - Generation Guards & Deduplication
     private(set) var sessionGeneration: Int = 0
-    private var todayGeneration: Int = 0
-    private var tasksGeneration: Int = 0
-    private var inboxListGeneration: Int = 0
-    private var inboxDetailGeneration: Int = 0
-    private var habitsGeneration: Int = 0
-    private var reportGeneration: Int = 0
-    private var scheduleGeneration: Int = 0
-    private var searchGeneration: Int = 0
-    private var deepLinkGeneration: Int = 0
-    private var outcomeDetailGeneration: Int = 0
-    private var inspectorLoadGeneration: Int = 0
-    private var lastDeepLinkNavigationAt: Date?
-    private var inFlightTaskIds = Set<String>()
-    private var inFlightScheduleShiftIds = Set<String>()
-    private var inFlightHabitIds = Set<String>()
-    private var inFlightDetachedFlushes: [String: Task<Void, Never>] = [:]
-    private var resolvedEntityTitleOrder: [String] = []
+    @ObservationIgnored private var todayGeneration: Int = 0
+    @ObservationIgnored private var tasksGeneration: Int = 0
+    @ObservationIgnored private var inboxListGeneration: Int = 0
+    @ObservationIgnored private var inboxDetailGeneration: Int = 0
+    @ObservationIgnored private var habitsGeneration: Int = 0
+    @ObservationIgnored private var reportGeneration: Int = 0
+    @ObservationIgnored private var scheduleGeneration: Int = 0
+    @ObservationIgnored private var searchGeneration: Int = 0
+    @ObservationIgnored private var deepLinkGeneration: Int = 0
+    @ObservationIgnored private var outcomeDetailGeneration: Int = 0
+    @ObservationIgnored private var inspectorLoadGeneration: Int = 0
+    @ObservationIgnored private var lastDeepLinkNavigationAt: Date?
+    @ObservationIgnored private var inFlightTaskIds = Set<String>()
+    @ObservationIgnored private var inFlightScheduleShiftIds = Set<String>()
+    @ObservationIgnored private var inFlightHabitIds = Set<String>()
+    @ObservationIgnored private var inFlightDetachedFlushes: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var resolvedEntityTitleOrder: [String] = []
     private var resolvedTaskEmbeds: [String: ReportTaskEmbed] = [:]
     private var resolvedInboxEmbeds: [String: ReportInboxEmbed] = [:]
-    private var entityTitleInFlight = Set<String>()
-    private var entityTitleMissing = Set<String>()
-    private var entityTitlePendingQueue: [(kind: String, id: String, key: String)] = []
-    private var entityTitleActiveTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var entityTitleInFlight = Set<String>()
+    @ObservationIgnored private var entityTitleMissing = Set<String>()
+    @ObservationIgnored private var entityTitlePendingQueue: [(kind: String, id: String, key: String)] = []
+    @ObservationIgnored private var entityTitleActiveTasks: [String: Task<Void, Never>] = [:]
     private static let maxResolvedEntityTitles = 200
     private static let maxConcurrentEntityTitleFetches = 4
     private static let maxPendingEntityTitleQueue = 64
-    private var pinnedInPlaceTaskId: String?
-    private var hasConnectedWebSocketOnce: Bool = false
-    private let incrementalSync = IncrementalSync()
-    private var syncingCalendar: Bool = false
-    private var syncingCalendarGen: Int?
-    private var pendingCalendarSync: Bool = false
-    private var pendingCalendarForceUpload: Bool = false
-    private var pendingCalendarRequestPermission: Bool = false
-    private var uploadingInboxAssetGen: Int?
-    private var loadingMoreReportsGen: Int?
-    private var inboxTrimmedOnClose: Bool = false
-    private var pendingDayRollover: Bool = false
+    @ObservationIgnored private var pinnedInPlaceTaskId: String?
+    @ObservationIgnored private var hasConnectedWebSocketOnce: Bool = false
+    @ObservationIgnored private let incrementalSync = IncrementalSync()
+    @ObservationIgnored private var syncingCalendar: Bool = false
+    @ObservationIgnored private var syncingCalendarGen: Int?
+    @ObservationIgnored private var pendingCalendarSync: Bool = false
+    @ObservationIgnored private var pendingCalendarForceUpload: Bool = false
+    @ObservationIgnored private var pendingCalendarRequestPermission: Bool = false
+    @ObservationIgnored private var uploadingInboxAssetGen: Int?
+    @ObservationIgnored private var loadingMoreReportsGen: Int?
+    @ObservationIgnored private var inboxTrimmedOnClose: Bool = false
+    @ObservationIgnored private var pendingDayRollover: Bool = false
 
     private struct PendingInboxUpload {
         let itemId: String
         let media: InboxMedia
     }
-    private var pendingInboxUploadQueue: [PendingInboxUpload] = []
-    private var savingInboxEdits: Set<String> = []
-    private var lastKnownYMD: String = VitalDate.ymd()
-    private var lastLocalMutationAt: Date?
+    @ObservationIgnored private var pendingInboxUploadQueue: [PendingInboxUpload] = []
+    @ObservationIgnored private var savingInboxEdits: Set<String> = []
+    @ObservationIgnored private var lastKnownYMD: String = VitalDate.ymd()
+    @ObservationIgnored private var lastLocalMutationAt: Date?
 
     enum UndoAction {
         case completeTask(taskId: String, completionId: String, title: String, completedUpdatedAt: String? = nil)
         case deleteTask(taskId: String, title: String)
     }
 
-    private let transport: URLSession
-    private let persistPreferences: Bool
-    private var api: VitalAPI?
-    private var lastUndo: UndoAction?
-    private var lastFullRefreshAt: Date?
-    private var lastCalendarSyncAttemptAt: Date?
-    private var toastDismissTask: Task<Void, Never>?
-    private var widgetStatusDismissTask: Task<Void, Never>?
-    private var calendarChangeDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private let transport: URLSession
+    @ObservationIgnored private let persistPreferences: Bool
+    @ObservationIgnored private var api: VitalAPI?
+    @ObservationIgnored private var lastUndo: UndoAction?
+    @ObservationIgnored private var lastFullRefreshAt: Date?
+    @ObservationIgnored private var lastCalendarSyncAttemptAt: Date?
+    @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var widgetStatusDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var calendarChangeDebounceTask: Task<Void, Never>?
 
     init(
         transport: URLSession = VitalAPI.defaultSession,
@@ -474,13 +516,6 @@ final class VitalStore: ObservableObject {
         (session?.user.weekStartsOn ?? 1) == 1
     }
 
-    var userTimeZone: TimeZone {
-        if let tzId = session?.user.timezone, let tz = TimeZone(identifier: tzId) {
-            return tz
-        }
-        return .current
-    }
-
     @discardableResult
     func flushDraftsSync() -> Bool {
         let saved = accountStore.flushAllSync()
@@ -587,17 +622,19 @@ final class VitalStore: ObservableObject {
     }
 
     func refreshUserProfile() async {
-        guard let api, var current = session else { return }
+        guard let api, session != nil else { return }
         let gen = sessionGeneration
-        if let profile = try? await api.me(), sessionGeneration == gen {
-            current.user = profile
-            session = current
+        if let profile = try? await api.me(), sessionGeneration == gen, var current = session {
+            if current.user != profile {
+                current.user = profile
+                session = current
+                KeychainStore.saveSessionAsync(current)
+            }
             let todayKey = VitalDate.ymd(Date(), timeZone: userTimeZone)
             lastKnownYMD = todayKey
             if currentDayKey != todayKey {
                 currentDayKey = todayKey
             }
-            KeychainStore.saveSessionAsync(current)
         }
     }
 
@@ -714,7 +751,7 @@ final class VitalStore: ObservableObject {
         convertArchiveOnComplete: Bool? = nil,
         notifications: [String: Any]? = nil
     ) async {
-        guard let api, var current = session else { return }
+        guard let api, session != nil else { return }
         let gen = sessionGeneration
         var body: [String: Any] = [:]
         if let displayName {
@@ -731,10 +768,12 @@ final class VitalStore: ObservableObject {
 
         do {
             let updated = try await api.updateMe(body: JSONPatch(body))
-            guard sessionGeneration == gen else { return }
-            current.user = updated
-            session = current
-            KeychainStore.saveSessionAsync(current)
+            guard sessionGeneration == gen, var latestSession = session else { return }
+            if latestSession.user != updated {
+                latestSession.user = updated
+                session = latestSession
+                KeychainStore.saveSessionAsync(latestSession)
+            }
             let updatedDayKey = VitalDate.ymd(Date(), timeZone: userTimeZone)
             lastKnownYMD = updatedDayKey
             if currentDayKey != updatedDayKey {
@@ -882,6 +921,7 @@ final class VitalStore: ObservableObject {
         widget.todayTasks = []
         widget.nextEvent = nil
         widget.todayRemainingCount = 0
+        widget.inboxPendingCount = 0
         widget.composeMode = false
         widget.quickInputText = ""
         widget.statusMessage = nil
@@ -1358,7 +1398,15 @@ final class VitalStore: ObservableObject {
                 removeResolvedEntityTitle(kind: "task", id: item.id, markMissing: true)
                 deletedIds.insert(item.id)
                 evictedIds.insert(item.id)
-            } else if belongsToSelectedList(item, allowedListIds: allowedListIds) {
+                continue
+            }
+            syncResolvedEntityTitle(
+                kind: "task",
+                id: item.id,
+                title: item.title,
+                taskEmbed: ReportTaskEmbed(id: item.id, title: item.title, status: item.status, deletedAt: nil)
+            )
+            if belongsToSelectedList(item, allowedListIds: allowedListIds) {
                 if pinnedInPlaceTaskId == item.id { pinnedInPlaceTaskId = nil }
                 map[item.id] = item
                 evictedIds.remove(item.id)
@@ -1429,10 +1477,14 @@ final class VitalStore: ObservableObject {
                 }
             }
         }
-        tasks = map.values.sorted { lhs, rhs in
+        let nextTasks = map.values.sorted { lhs, rhs in
             if lhs.pinned != rhs.pinned { return lhs.pinned && !rhs.pinned }
             if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
-            return lhs.createdAt > rhs.createdAt
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+            return lhs.id < rhs.id
+        }
+        if tasks != nextTasks {
+            tasks = nextTasks
         }
         if let sel = selectedTaskId, !tasks.contains(where: { $0.id == sel }) {
             if pinnedInPlaceTaskId == sel { pinnedInPlaceTaskId = nil }
@@ -1471,8 +1523,14 @@ final class VitalStore: ObservableObject {
                 completedMap.removeValue(forKey: item.id)
             }
         }
-        todayCompletedTasks = completedMap.values.sorted {
-            ($0.completedAt ?? $0.updatedAt) > ($1.completedAt ?? $1.updatedAt)
+        let nextCompleted = completedMap.values.sorted {
+            let lhsKey = $0.completedAt ?? $0.updatedAt
+            let rhsKey = $1.completedAt ?? $1.updatedAt
+            if lhsKey != rhsKey { return lhsKey > rhsKey }
+            return $0.id < $1.id
+        }
+        if todayCompletedTasks != nextCompleted {
+            todayCompletedTasks = nextCompleted
         }
 
         // Keep hot Today inspector cache synchronized across sync/WS updates, reschedules, completions, and soft-deletes.
@@ -1480,12 +1538,16 @@ final class VitalStore: ObservableObject {
             var deletedInspectorIds: Set<String> = []
             for item in incoming {
                 if item.deletedAt != nil {
-                    todayInspectorTasks.removeValue(forKey: item.id)
+                    if todayInspectorTasks[item.id] != nil {
+                        todayInspectorTasks.removeValue(forKey: item.id)
+                    }
                     deletedInspectorIds.insert(item.id)
                 } else if todayInspectorTasks[item.id] != nil
                             || item.id == todayInspectorTaskId
                             || (item.parentId != nil && (item.parentId == todayInspectorTaskId || todayInspectorTasks[item.parentId!] != nil)) {
-                    todayInspectorTasks[item.id] = item
+                    if todayInspectorTasks[item.id] != item {
+                        todayInspectorTasks[item.id] = item
+                    }
                 }
             }
             if !deletedInspectorIds.isEmpty {
@@ -1519,9 +1581,10 @@ final class VitalStore: ObservableObject {
         let merged = Array(map.values).sorted { lhs, rhs in
             if lhs.pinned != rhs.pinned { return lhs.pinned && !rhs.pinned }
             if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
-            return lhs.createdAt > rhs.createdAt
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+            return lhs.id < rhs.id
         }
-        todayDashboard = TodayDashboard(
+        let nextDash = TodayDashboard(
             outcomes: dash.outcomes,
             tasks: merged,
             nextCursor: dash.nextCursor,
@@ -1531,7 +1594,10 @@ final class VitalStore: ObservableObject {
             now: dash.now,
             generatedAt: dash.generatedAt
         )
-        syncWidgetAndBadge()
+        if dash != nextDash {
+            todayDashboard = nextDash
+            syncWidgetAndBadge()
+        }
     }
 
     private func mergeInbox(_ incoming: [InboxItem]) {
@@ -1621,11 +1687,19 @@ final class VitalStore: ObservableObject {
                 cursor = page.nextCursor
             }
             if let doneCol {
-                self.todayCompletedTasks = doneCol.items
+                let nextCompleted = doneCol.items
                     .filter { $0.habitId == nil && $0.deletedAt == nil }
-                    .sorted { ($0.completedAt ?? $0.updatedAt) > ($1.completedAt ?? $1.updatedAt) }
+                    .sorted {
+                        let lhsKey = $0.completedAt ?? $0.updatedAt
+                        let rhsKey = $1.completedAt ?? $1.updatedAt
+                        if lhsKey != rhsKey { return lhsKey > rhsKey }
+                        return $0.id < $1.id
+                    }
+                if self.todayCompletedTasks != nextCompleted {
+                    self.todayCompletedTasks = nextCompleted
+                }
             }
-            self.todayDashboard = TodayDashboard(
+            let nextDashboard = TodayDashboard(
                 outcomes: dashboard.outcomes,
                 tasks: allTasks,
                 nextCursor: nil,
@@ -1635,10 +1709,17 @@ final class VitalStore: ObservableObject {
                 now: dashboard.now,
                 generatedAt: dashboard.generatedAt
             )
-            self.outcomes = dashboard.outcomes
+            if self.todayDashboard != nextDashboard {
+                self.todayDashboard = nextDashboard
+            }
+            if self.outcomes != dashboard.outcomes {
+                self.outcomes = dashboard.outcomes
+            }
             if let logs = try? await api.listEnergyLogs(date: VitalDate.ymd(Date(), timeZone: userTimeZone)),
                sessionGeneration == gen, todayGeneration == tGen {
-                self.todayEnergyLogs = logs.items
+                if self.todayEnergyLogs != logs.items {
+                    self.todayEnergyLogs = logs.items
+                }
             }
             syncWidgetAndBadge()
         } catch {
@@ -1790,18 +1871,25 @@ final class VitalStore: ObservableObject {
         let gen = sessionGeneration
         if let listCol = try? await api.listLists(), sessionGeneration == gen {
             // Server `/api/v1/lists` prepends 5 `kind == "smart"` rows (`smart:*`); exclude them from user lists.
-            lists = listCol.items
+            let nextLists = listCol.items
                 .filter { !$0.isArchived && $0.kind != "smart" }
                 .sorted { $0.sortOrder < $1.sortOrder }
+            if lists != nextLists {
+                lists = nextLists
+            }
             if let session {
                 accountStore.saveCachedLists(lists, origin: session.origin, userId: session.user.id)
             }
         }
         if let tagCol = try? await api.listTags(), sessionGeneration == gen {
-            tags = tagCol.items
+            if tags != tagCol.items {
+                tags = tagCol.items
+            }
         }
         if includeOutcomes, let outs = try? await api.listOutcomes(status: "open"), sessionGeneration == gen {
-            outcomes = outs
+            if outcomes != outs {
+                outcomes = outs
+            }
         }
     }
 
@@ -2153,7 +2241,9 @@ final class VitalStore: ObservableObject {
                     }
                 }
                 for child in fetchedChildren {
-                    todayInspectorTasks[child.id] = child
+                    if todayInspectorTasks[child.id] != child {
+                        todayInspectorTasks[child.id] = child
+                    }
                 }
             }
         }
@@ -2162,7 +2252,9 @@ final class VitalStore: ObservableObject {
            tasks.contains(where: { $0.id == parent.id }) {
             for child in fetchedChildren {
                 if let idx = tasks.firstIndex(where: { $0.id == child.id }) {
-                    tasks[idx] = child
+                    if tasks[idx] != child {
+                        tasks[idx] = child
+                    }
                 } else {
                     tasks.append(child)
                 }
@@ -2174,7 +2266,9 @@ final class VitalStore: ObservableObject {
         guard let api else { return }
         let gen = sessionGeneration
         if let counts = try? await api.taskCounts(), sessionGeneration == gen {
-            taskCounts = counts.counts
+            if taskCounts != counts.counts {
+                taskCounts = counts.counts
+            }
             syncWidgetAndBadge()
         }
     }
@@ -2225,8 +2319,12 @@ final class VitalStore: ObservableObject {
         tasksGeneration += 1
         let tGen = tasksGeneration
         if reset {
-            selectedListId = listId
-            tasksNextCursor = nil
+            if selectedListId != listId {
+                selectedListId = listId
+            }
+            if tasksNextCursor != nil {
+                tasksNextCursor = nil
+            }
             pinnedInPlaceTaskId = nil
         }
         loadingTasks = true
@@ -2237,18 +2335,27 @@ final class VitalStore: ObservableObject {
             let col = try await api.listTasks(listId: listId, cursor: reset ? nil : tasksNextCursor, limit: 50)
             guard sessionGeneration == sGen, tasksGeneration == tGen else { return }
             if reset {
-                tasks = col.items
+                if tasks != col.items {
+                    tasks = col.items
+                }
             } else {
                 let existing = Set(tasks.map(\.id))
-                tasks.append(contentsOf: col.items.filter { !existing.contains($0.id) })
+                let additions = col.items.filter { !existing.contains($0.id) }
+                if !additions.isEmpty {
+                    tasks.append(contentsOf: additions)
+                }
             }
-            tasksNextCursor = col.nextCursor
+            if tasksNextCursor != col.nextCursor {
+                tasksNextCursor = col.nextCursor
+            }
             if let keep = preserveTaskId, tasks.contains(where: { $0.id == keep }) {
-                selectedTaskId = keep
+                if selectedTaskId != keep { selectedTaskId = keep }
             } else if let currentId = selectedTaskId, !tasks.contains(where: { $0.id == currentId }) {
-                selectedTaskId = tasks.first?.id
+                let nextSel = tasks.first?.id
+                if selectedTaskId != nextSel { selectedTaskId = nextSel }
             } else if selectedTaskId == nil {
-                selectedTaskId = tasks.first?.id
+                let nextSel = tasks.first?.id
+                if selectedTaskId != nextSel { selectedTaskId = nextSel }
             }
         } catch {
             if sessionGeneration == sGen && tasksGeneration == tGen {
@@ -3061,10 +3168,16 @@ final class VitalStore: ObservableObject {
             if let pinned = pinnedInPlaceTaskId, removedIds.contains(pinned) {
                 pinnedInPlaceTaskId = nil
             }
-            tasks.removeAll { removedIds.contains($0.id) }
-            todayCompletedTasks.removeAll { removedIds.contains($0.id) }
+            if tasks.contains(where: { removedIds.contains($0.id) }) {
+                tasks.removeAll { removedIds.contains($0.id) }
+            }
+            if todayCompletedTasks.contains(where: { removedIds.contains($0.id) }) {
+                todayCompletedTasks.removeAll { removedIds.contains($0.id) }
+            }
             for rid in removedIds {
-                todayInspectorTasks.removeValue(forKey: rid)
+                if todayInspectorTasks[rid] != nil {
+                    todayInspectorTasks.removeValue(forKey: rid)
+                }
             }
             if let insp = todayInspectorTaskId, removedIds.contains(insp) {
                 if let pid = task.parentId, cachedTask(id: pid) != nil {
@@ -3082,14 +3195,18 @@ final class VitalStore: ObservableObject {
             }
             for rid in removedIds {
                 clearTaskDraft(taskId: rid)
-                externalTaskPatches.removeValue(forKey: rid)
-                taskConflictByTaskId.removeValue(forKey: rid)
+                if externalTaskPatches[rid] != nil {
+                    externalTaskPatches.removeValue(forKey: rid)
+                }
+                if taskConflictByTaskId[rid] != nil {
+                    taskConflictByTaskId.removeValue(forKey: rid)
+                }
                 inFlightDetachedFlushes.removeValue(forKey: rid)?.cancel()
                 removeResolvedEntityTitle(kind: "task", id: rid, markMissing: true)
             }
             if let dash = todayDashboard {
                 let remaining = dash.tasks.filter { !removedIds.contains($0.id) }
-                todayDashboard = TodayDashboard(
+                let nextDash = TodayDashboard(
                     outcomes: dash.outcomes,
                     tasks: remaining,
                     nextCursor: dash.nextCursor,
@@ -3099,7 +3216,10 @@ final class VitalStore: ObservableObject {
                     now: dash.now,
                     generatedAt: dash.generatedAt
                 )
-                syncWidgetAndBadge()
+                if nextDash != dash {
+                    todayDashboard = nextDash
+                    syncWidgetAndBadge()
+                }
             }
             await refreshTaskCounts()
             if task.habitId != nil {
@@ -3195,20 +3315,21 @@ final class VitalStore: ObservableObject {
             title: updated.title,
             taskEmbed: ReportTaskEmbed(id: updated.id, title: updated.title, status: updated.status, deletedAt: updated.deletedAt)
         )
-        if let idx = tasks.firstIndex(where: { $0.id == updated.id }) {
+        if let idx = tasks.firstIndex(where: { $0.id == updated.id }), tasks[idx] != updated {
             tasks[idx] = updated
         }
         if todayInspectorTasks[updated.id] != nil
             || updated.id == todayInspectorTaskId
             || (updated.parentId != nil && (updated.parentId == todayInspectorTaskId || todayInspectorTasks[updated.parentId!] != nil)) {
-            todayInspectorTasks[updated.id] = updated
-        }
-        if let dash = todayDashboard {
-            var copy = dash.tasks
-            if let idx = copy.firstIndex(where: { $0.id == updated.id }) {
-                copy[idx] = updated
+            if todayInspectorTasks[updated.id] != updated {
+                todayInspectorTasks[updated.id] = updated
             }
-            todayDashboard = TodayDashboard(
+        }
+        if let dash = todayDashboard,
+           let idx = dash.tasks.firstIndex(where: { $0.id == updated.id }) {
+            var copy = dash.tasks
+            copy[idx] = updated
+            let nextDash = TodayDashboard(
                 outcomes: dash.outcomes,
                 tasks: copy,
                 nextCursor: dash.nextCursor,
@@ -3218,7 +3339,10 @@ final class VitalStore: ObservableObject {
                 now: dash.now,
                 generatedAt: dash.generatedAt
             )
-            syncWidgetAndBadge()
+            if nextDash != dash {
+                todayDashboard = nextDash
+                syncWidgetAndBadge()
+            }
         }
     }
 
@@ -3233,7 +3357,9 @@ final class VitalStore: ObservableObject {
         guard let todayEnd = cal.date(byAdding: .day, value: 1, to: todayStart) else { return }
         if let res = try? await api.calendar(from: VitalDate.formatISOUTC(todayStart), to: VitalDate.formatISOUTC(todayEnd)),
            sessionGeneration == gen {
-            todayCalendarInstances = res.instances
+            if todayCalendarInstances != res.instances {
+                todayCalendarInstances = res.instances
+            }
             syncWidgetAndBadge()
         }
     }
@@ -3264,15 +3390,20 @@ final class VitalStore: ObservableObject {
         do {
             let res = try await api.calendar(from: VitalDate.formatISOUTC(startDay), to: VitalDate.formatISOUTC(endDay))
             guard sessionGeneration == sGen, scheduleGeneration == cGen else { return }
-            calendarInstances = res.instances
+            if calendarInstances != res.instances {
+                calendarInstances = res.instances
+            }
             // Update dedicated today snapshot using interval overlap so overnight events continuing into today are preserved
             let todayStart = cal.startOfDay(for: Date())
             if startDay <= todayStart && endDay > todayStart {
                 let todayEnd = cal.date(byAdding: .day, value: 1, to: todayStart) ?? endDay
-                todayCalendarInstances = res.instances.filter { inst in
+                let nextToday = res.instances.filter { inst in
                     guard let s = VitalDate.parseISO(inst.occurrenceAt) else { return false }
                     let e = VitalDate.parseISO(inst.endsAt) ?? s
                     return s < todayEnd && (e > todayStart || s >= todayStart)
+                }
+                if todayCalendarInstances != nextToday {
+                    todayCalendarInstances = nextToday
                 }
                 syncWidgetAndBadge()
             }
@@ -3682,19 +3813,32 @@ final class VitalStore: ObservableObject {
     }
 
     private func adjustInboxPending(delta: Int) {
-        guard delta != 0, let dash = todayDashboard else { return }
-        var p = dash.pulse
-        p.inboxPending = max(0, p.inboxPending + delta)
-        todayDashboard = TodayDashboard(
-            outcomes: dash.outcomes,
-            tasks: dash.tasks,
-            nextCursor: dash.nextCursor,
-            taskTotal: dash.taskTotal,
-            doneTodayCount: dash.doneTodayCount,
-            pulse: p,
-            now: dash.now,
-            generatedAt: dash.generatedAt
-        )
+        guard delta != 0 else { return }
+        if let dash = todayDashboard {
+            var p = dash.pulse
+            let nextPending = max(0, p.inboxPending + delta)
+            if p.inboxPending != nextPending {
+                p.inboxPending = nextPending
+                todayDashboard = TodayDashboard(
+                    outcomes: dash.outcomes,
+                    tasks: dash.tasks,
+                    nextCursor: dash.nextCursor,
+                    taskTotal: dash.taskTotal,
+                    doneTodayCount: dash.doneTodayCount,
+                    pulse: p,
+                    now: dash.now,
+                    generatedAt: dash.generatedAt
+                )
+            }
+            if widget.inboxPendingCount != nextPending {
+                widget.inboxPendingCount = nextPending
+            }
+        } else {
+            let nextPending = max(0, widget.inboxPendingCount + delta)
+            if widget.inboxPendingCount != nextPending {
+                widget.inboxPendingCount = nextPending
+            }
+        }
     }
 
     private func discardOrphanUploads(_ ids: [String], using api: VitalAPI) async {
@@ -4324,7 +4468,9 @@ final class VitalStore: ObservableObject {
         do {
             let list = try await api.listHabits()
             guard sessionGeneration == gen, habitsGeneration == hGen else { return }
-            habits = list
+            if habits != list {
+                habits = list
+            }
             var cal = Calendar(identifier: .gregorian)
             cal.timeZone = userTimeZone
             let today = Date()
@@ -4340,7 +4486,9 @@ final class VitalStore: ObservableObject {
                 for d in item.days { dayMap[d.date] = d.done }
                 mapped[item.habitId] = dayMap
             }
-            habitCheckins = mapped
+            if habitCheckins != mapped {
+                habitCheckins = mapped
+            }
         } catch {
             if sessionGeneration == gen && habitsGeneration == hGen {
                 showToast(error.localizedDescription, isError: true)
@@ -4896,16 +5044,41 @@ final class VitalStore: ObservableObject {
     /// Lightweight O(1)/small lookup for `[[task:<id>]]` and `[[inbox:<id>]]` display titles
     /// without allocating a full `ReportEmbeds` dictionary on every SwiftUI body evaluation.
     func cachedEntityTitle(kind: String, id: String) -> String? {
+        resolvedEntityChip(kind: kind, id: id)?.title
+            ?? (kind.lowercased() == "task"
+                ? selectedReport?.embeds?.tasks[id]?.title
+                : (kind.lowercased() == "inbox" ? selectedReport?.embeds?.inbox[id]?.title : nil))
+    }
+
+    /// Lightweight per-chip lookup for `MarkdownDocumentView` so articles without entity links
+    /// never read task/inbox arrays or allocate a full `ReportEmbeds` map during `body`.
+    func resolvedEntityChip(kind: String, id: String) -> (title: String, isDone: Bool)? {
         switch kind.lowercased() {
         case "task":
-            return cachedTask(id: id)?.title
-                ?? selectedReport?.embeds?.tasks[id]?.title
-                ?? resolvedEntityTitles["task:\(id)"]
+            if let task = cachedTask(id: id) {
+                return (task.title, task.status == .done)
+            }
+            if let embed = resolvedTaskEmbeds[id] {
+                return (embed.title, embed.status == .done)
+            }
+            if let title = resolvedEntityTitles["task:\(id)"] {
+                return (title, false)
+            }
+            return nil
         case "inbox":
-            return (selectedInboxDetail?.id == id ? selectedInboxDetail?.title : nil)
-                ?? inboxItems.first(where: { $0.id == id })?.title
-                ?? selectedReport?.embeds?.inbox[id]?.title
-                ?? resolvedEntityTitles["inbox:\(id)"]
+            if let det = selectedInboxDetail, det.id == id {
+                return (det.title, false)
+            }
+            if let item = inboxItems.first(where: { $0.id == id }) {
+                return (item.title, false)
+            }
+            if let embed = resolvedInboxEmbeds[id] {
+                return (embed.title, false)
+            }
+            if let title = resolvedEntityTitles["inbox:\(id)"] {
+                return (title, false)
+            }
+            return nil
         default:
             return nil
         }
@@ -5011,20 +5184,30 @@ final class VitalStore: ObservableObject {
         if resolvedEntityTitles[key] == nil {
             resolvedEntityTitleOrder.append(key)
         }
-        resolvedEntityTitles[key] = trimmed
-        if let taskEmbed {
+        if resolvedEntityTitles[key] != trimmed {
+            resolvedEntityTitles[key] = trimmed
+        }
+        if let taskEmbed, resolvedTaskEmbeds[taskEmbed.id] != taskEmbed {
             resolvedTaskEmbeds[taskEmbed.id] = taskEmbed
         }
-        if let inboxEmbed {
+        if let inboxEmbed, resolvedInboxEmbeds[inboxEmbed.id] != inboxEmbed {
             resolvedInboxEmbeds[inboxEmbed.id] = inboxEmbed
         }
         while resolvedEntityTitleOrder.count > Self.maxResolvedEntityTitles {
             let evicted = resolvedEntityTitleOrder.removeFirst()
-            resolvedEntityTitles.removeValue(forKey: evicted)
+            if resolvedEntityTitles[evicted] != nil {
+                resolvedEntityTitles.removeValue(forKey: evicted)
+            }
             if evicted.hasPrefix("task:") {
-                resolvedTaskEmbeds.removeValue(forKey: String(evicted.dropFirst(5)))
+                let id = String(evicted.dropFirst(5))
+                if resolvedTaskEmbeds[id] != nil {
+                    resolvedTaskEmbeds.removeValue(forKey: id)
+                }
             } else if evicted.hasPrefix("inbox:") {
-                resolvedInboxEmbeds.removeValue(forKey: String(evicted.dropFirst(6)))
+                let id = String(evicted.dropFirst(6))
+                if resolvedInboxEmbeds[id] != nil {
+                    resolvedInboxEmbeds.removeValue(forKey: id)
+                }
             }
         }
     }
@@ -5043,19 +5226,28 @@ final class VitalStore: ObservableObject {
         if resolvedEntityTitles[key] != trimmed {
             resolvedEntityTitles[key] = trimmed
         }
-        if let taskEmbed { resolvedTaskEmbeds[id] = taskEmbed }
-        if let inboxEmbed { resolvedInboxEmbeds[id] = inboxEmbed }
+        if let taskEmbed, resolvedTaskEmbeds[id] != taskEmbed {
+            resolvedTaskEmbeds[id] = taskEmbed
+        }
+        if let inboxEmbed, resolvedInboxEmbeds[id] != inboxEmbed {
+            resolvedInboxEmbeds[id] = inboxEmbed
+        }
     }
 
     private func removeResolvedEntityTitle(kind: String, id: String, markMissing: Bool = false) {
         let key = "\(kind):\(id)"
-        if resolvedEntityTitles.removeValue(forKey: key) != nil {
+        if resolvedEntityTitles[key] != nil {
+            resolvedEntityTitles.removeValue(forKey: key)
             resolvedEntityTitleOrder.removeAll { $0 == key }
         }
         if kind == "task" {
-            resolvedTaskEmbeds.removeValue(forKey: id)
+            if resolvedTaskEmbeds[id] != nil {
+                resolvedTaskEmbeds.removeValue(forKey: id)
+            }
         } else if kind == "inbox" {
-            resolvedInboxEmbeds.removeValue(forKey: id)
+            if resolvedInboxEmbeds[id] != nil {
+                resolvedInboxEmbeds.removeValue(forKey: id)
+            }
         }
         if markMissing {
             recordMissingEntityTitle(key)
@@ -5077,8 +5269,12 @@ final class VitalStore: ObservableObject {
         entityTitleInFlight.removeAll()
         entityTitleMissing.removeAll()
         resolvedEntityTitleOrder.removeAll()
-        resolvedTaskEmbeds.removeAll()
-        resolvedInboxEmbeds.removeAll()
+        if !resolvedTaskEmbeds.isEmpty {
+            resolvedTaskEmbeds = [:]
+        }
+        if !resolvedInboxEmbeds.isEmpty {
+            resolvedInboxEmbeds = [:]
+        }
         if !resolvedEntityTitles.isEmpty {
             resolvedEntityTitles = [:]
         }
@@ -5436,6 +5632,10 @@ final class VitalStore: ObservableObject {
         let count = todayDashboard?.taskTotal ?? openToday.count
         if widget.todayRemainingCount != count {
             widget.todayRemainingCount = count
+        }
+        let pending = todayDashboard?.pulse.inboxPending ?? 0
+        if widget.inboxPendingCount != pending {
+            widget.inboxPendingCount = pending
         }
         let now = Date()
         var cal = Calendar(identifier: .gregorian)

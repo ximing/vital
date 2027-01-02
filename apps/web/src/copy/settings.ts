@@ -503,7 +503,7 @@ export const settings = {
   dailyModelCallLimitInvalid: '请填写 {min} 到 {max} 之间的整数',
   notify: {
     title: '通知',
-    hint: '到点在本机弹出系统通知；也可另接 MeoW。',
+    hint: '到点在本机弹出系统通知。',
     browser: '浏览器通知',
     browserHint: '任务提醒或到期时，在本机弹出系统通知。需要授权。',
     browserAsk: '开启浏览器通知',
@@ -548,14 +548,5 @@ export const settings = {
     quietStart: '开始',
     quietEnd: '结束',
     quietOff: '关闭免打扰',
-    channels: '渠道',
-    meow: 'MeoW',
-    nickname: 'MeoW 昵称',
-    enabled: '启用',
-    saveChannel: '保存渠道',
-    test: '发送测试',
-    testing: '发送中…',
-    testOk: '测试已发出',
-    lastError: '最近错误',
   },
 } as const;

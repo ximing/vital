@@ -7,10 +7,10 @@ import { DateTime } from 'luxon';
 import { buildFastify } from '../../src/app.js';
 import { config } from '../../src/config.js';
 import { getDb } from '../../src/db/index.js';
-import { inboxItems, notificationChannels, notificationOutbox, tasks, users } from '../../src/db/schema.js';
-import { renderMeowMessage, processDueNotifications } from '../../src/notifications/dispatch.js';
-import { pushTargetOf } from '../../src/notifications/huawei-push.js';
-import { setMeowTransport } from '../../src/notifications/meow.js';
+import { inboxItems, notificationOutbox, tasks, users } from '../../src/db/schema.js';
+import { renderNotificationCopy, processDueNotifications } from '../../src/notifications/dispatch.js';
+import * as huawei from '../../src/notifications/huawei-push.js';
+import { upsertPushDevice } from '../../src/notifications/push-devices.service.js';
 import {
   acceptMeetingPrepText,
   MEETING_PREP_LEAD_MS,
@@ -29,6 +29,11 @@ import { subscribe, unsubscribe, type SyncSocket } from '../../src/sync/sync.hub
 import { resetDb } from '../helpers/db.js';
 import { inboxId, registerUser } from '../helpers/session.js';
 
+function delivered(send: { mock: { calls: ReadonlyArray<readonly [ { title?: string; body?: string; target?: { kind: string } } ]> } }) {
+  const input = send.mock.calls[0]?.[0];
+  return { title: input?.title, msg: input?.body, target: input?.target };
+}
+
 const TZ = 'Asia/Shanghai';
 const now = DateTime.fromISO('2026-10-15T10:00:00', { zone: TZ }).toJSDate();
 const RULE = '「会前鲤鱼卡」约 15 分钟后开始。相关任务：准备会前鲤鱼卡材料。相关笔记：会前鲤鱼卡纪要。';
@@ -45,7 +50,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  setMeowTransport(null);
+  vi.restoreAllMocks();
   setMeetingPrepSimilar(null);
   setMeetingPrepRewrite(null);
 });
@@ -214,22 +219,9 @@ describe('meeting prep delivery', () => {
   }
 
   function channel(userId: string) {
-    const postJson = vi.fn((_url: string, _body: Record<string, unknown>) =>
-      Promise.resolve({ httpStatus: 200, json: { status: 200, message: 'ok' } }),
-    );
-    setMeowTransport({ postJson });
-    return getDb()
-      .insert(notificationChannels)
-      .values({
-        id: randomUUID(),
-        userId,
-        type: 'meow',
-        enabled: true,
-        config: { nickname: 'Ada' },
-        createdAt: now,
-        updatedAt: now,
-      })
-      .then(() => postJson);
+    vi.spyOn(huawei, 'huaweiPushConfigured').mockReturnValue(true);
+    const send = vi.spyOn(huawei, 'sendHuaweiPush').mockResolvedValue({ ok: true });
+    return upsertPushDevice(userId, 'huawei', `device-${userId}`).then(() => send);
   }
 
   function listen(userId: string): { messages: string[]; stop: () => void } {
@@ -295,7 +287,7 @@ describe('meeting prep delivery', () => {
     const taskId = await plain(alice.id, listId, '准备会前鲤鱼卡材料');
     const noteId = await note(alice.id, '会前鲤鱼卡纪要');
     await plain(alice.id, listId, '买牛奶');
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     const ear = listen(alice.id);
     try {
       expect(await enqueueMeetingPreps(now)).toBe(1);
@@ -303,14 +295,14 @@ describe('meeting prep delivery', () => {
     } finally {
       ear.stop();
     }
-    expect(postJson).toHaveBeenCalledTimes(1);
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string; url?: string };
+    expect(send).toHaveBeenCalledTimes(1);
+    const body = delivered(send);
     expect(body.title).toBe(MEETING_PREP_TITLE);
     expect(body.title).not.toBe('晨报');
     expect(body.title).not.toBe('晚间提醒');
     expect(body.title).not.toBe('还做吗');
     expect(body.msg).toBe(RULE);
-    expect(body.url).toBe(`${config.WEB_ORIGIN.replace(/\/$/, '')}${MEETING_PREP_PATH}`);
+    expect(body.target).toEqual({ kind: 'today' });
     const push = JSON.parse(ear.messages[0] ?? '{}') as { title?: string; body?: string; url?: string };
     expect(push).toEqual({ title: MEETING_PREP_TITLE, body: RULE, url: MEETING_PREP_PATH, id: expect.any(String), type: 'notify' });
     const [sent] = await getDb().select().from(notificationOutbox);
@@ -320,8 +312,8 @@ describe('meeting prep delivery', () => {
     expect(sent?.payload.taskId).toBe(meetingId);
     expect(sent?.payload.deeplink).toBe(MEETING_PREP_PATH);
     expect(sent?.payload.prepRule).toBe(RULE);
-    expect(renderMeowMessage(present(sent).payload)).toEqual({ title: MEETING_PREP_TITLE, msg: RULE });
-    expect(pushTargetOf({ eventType: 'meeting.prep', entityId: meetingId })).toEqual({ kind: 'today' });
+    expect(renderNotificationCopy(present(sent).payload)).toEqual({ title: MEETING_PREP_TITLE, msg: RULE });
+    expect(huawei.pushTargetOf({ eventType: 'meeting.prep', entityId: meetingId })).toEqual({ kind: 'today' });
     expect(await processDueNotifications(now)).toBe(0);
     expect(await enqueueMeetingPreps(now)).toBe(0);
   });
@@ -332,11 +324,11 @@ describe('meeting prep delivery', () => {
     await meeting(alice.id, listId, at(10));
     await plain(alice.id, listId, '准备会前鲤鱼卡材料');
     await note(alice.id, '会前鲤鱼卡纪要');
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     setMeetingPrepRewrite(() => Promise.reject(new Error('down')));
     expect(await enqueueMeetingPreps(now)).toBe(1);
     expect(await processDueNotifications(now)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string };
+    const body = delivered(send);
     expect(body.title).toBe(MEETING_PREP_TITLE);
     expect(body.msg).toBe(RULE);
     const [sent] = await getDb().select().from(notificationOutbox);
@@ -349,11 +341,11 @@ describe('meeting prep delivery', () => {
     const listId = await inboxId(app, alice.token);
     await meeting(alice.id, listId, at(10));
     const taskId = await plain(alice.id, listId, '准备会前鲤鱼卡材料');
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     setMeetingPrepSimilar(() => Promise.reject(new Error('embed down')));
     expect(await enqueueMeetingPreps(now)).toBe(1);
     expect(await processDueNotifications(now)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const body = delivered(send);
     expect(body.msg).toBe('「会前鲤鱼卡」约 15 分钟后开始。相关任务：准备会前鲤鱼卡材料。');
     const [sent] = await getDb().select().from(notificationOutbox);
     expect(sent?.status).toBe('sent');
@@ -365,11 +357,11 @@ describe('meeting prep delivery', () => {
     const listId = await inboxId(app, alice.token);
     await meeting(alice.id, listId, at(10));
     const milkId = await plain(alice.id, listId, '买牛奶');
-    const postJson = await channel(alice.id);
+    const send = await channel(alice.id);
     setMeetingPrepSimilar(() => Promise.resolve([{ id: milkId, title: '买牛奶' }]));
     expect(await enqueueMeetingPreps(now)).toBe(1);
     expect(await processDueNotifications(now)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { msg?: string };
+    const body = delivered(send);
     expect(body.msg).toBe('「会前鲤鱼卡」约 15 分钟后开始。相关任务：买牛奶。');
     const [sent] = await getDb().select().from(notificationOutbox);
     expect(sent?.payload.relatedTaskIds).toEqual([milkId]);

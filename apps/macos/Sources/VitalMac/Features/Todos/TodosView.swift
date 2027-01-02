@@ -1,116 +1,91 @@
 import SwiftUI
 
 struct TodosView: View {
-    @ObservedObject var store: VitalStore
-    @State private var filterText: String = ""
-    @State private var sortByPriority: Bool = false
-    @State private var showCompletedSection: Bool = false
+    let store: VitalStore
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TodosListsSidebarView(store: store)
+                .frame(width: 156)
+                .background(Theme.surface)
+
+            VitalDivider(style: .pane, axis: .vertical)
+
+            TodosTaskListColumnView(store: store)
+                .frame(minWidth: 210, idealWidth: 244, maxWidth: 296)
+                .background(Theme.canvas)
+
+            VitalDivider(style: .pane, axis: .vertical)
+
+            TodosTaskDetailColumnView(store: store)
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.surface)
+        }
+    }
+}
+
+private struct TodosListsSidebarView: View {
+    let store: VitalStore
     @State private var showNewListSheet: Bool = false
     @State private var newListParentId: String? = nil
     @State private var newListName: String = ""
     @State private var renamingList: VitalList?
     @State private var renameListText: String = ""
     @State private var dropTargetedListId: String? = nil
-    @FocusState private var filterFieldFocused: Bool
-
-    private struct GroupedTasks {
-        let doing: [VitalTask]
-        let overdue: [VitalTask]
-        let regular: [VitalTask]
-        let closed: [VitalTask]
-        let isEmpty: Bool
-
-        func visibleIds(isDoneList: Bool, showCompleted: Bool) -> [String] {
-            var ids = (doing + overdue + regular).map(\.id)
-            if isDoneList || showCompleted {
-                ids.append(contentsOf: closed.map(\.id))
-            }
-            return ids
-        }
-    }
-
-    private func computeGroupedTasks() -> GroupedTasks {
-        let loadedIds = Set(store.tasks.map(\.id))
-        var filtered = store.tasks.filter { $0.parentId == nil || !loadedIds.contains($0.parentId!) }
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !q.isEmpty {
-            filtered = filtered.filter {
-                $0.title.lowercased().contains(q) || $0.notes.lowercased().contains(q)
-            }
-        }
-        if sortByPriority {
-            // Vital server priority scale: 0 = 紧急 (highest) ... 3 = 普通 (lowest)
-            filtered.sort { lhs, rhs in
-                if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
-                return lhs.sortOrder < rhs.sortOrder
-            }
-        }
-        let now = Date()
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = store.userTimeZone
-        let todayStart = cal.startOfDay(for: now)
-
-        var doing: [VitalTask] = []
-        var overdue: [VitalTask] = []
-        var regular: [VitalTask] = []
-        var closed: [VitalTask] = []
-
-        for t in filtered {
-            switch t.status {
-            case .doing:
-                doing.append(t)
-            case .todo:
-                if let due = VitalDate.parseISO(t.dueAt),
-                   (t.isAllDay ? (cal.startOfDay(for: due) < todayStart) : (due < now)) {
-                    overdue.append(t)
-                } else {
-                    regular.append(t)
-                }
-            case .done, .canceled:
-                closed.append(t)
-            }
-        }
-        return GroupedTasks(
-            doing: doing,
-            overdue: overdue,
-            regular: regular,
-            closed: closed,
-            isEmpty: filtered.isEmpty
-        )
-    }
-
-    private var selectedTask: VitalTask? {
-        guard let id = store.selectedTaskId else { return nil }
-        return store.tasks.first(where: { $0.id == id })
-    }
-
-    private var selectedListTitle: String {
-        if let smart = SmartListId(rawValue: store.selectedListId) {
-            return smart.title
-        }
-        return store.lists.first(where: { $0.id == store.selectedListId })?.name ?? "待办"
-    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            listsSidebar
-                .frame(width: 156)
-                .background(Theme.surface)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("智能清单")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 14)
+                    .padding(.bottom, 4)
 
-            VitalDivider(style: .pane, axis: .vertical)
+                ForEach(SmartListId.allCases) { smart in
+                    listRowButton(
+                        id: smart.rawValue,
+                        title: smart.title,
+                        icon: smart.systemImage,
+                        count: store.taskCounts[smart.rawValue]
+                    )
+                }
 
-            taskListColumn
-                .frame(minWidth: 210, idealWidth: 244, maxWidth: 296)
-                .background(Theme.canvas)
+                HStack {
+                    Text("我的清单")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.tertiary)
+                    Spacer()
+                    Button {
+                        newListName = ""
+                        newListParentId = nil
+                        showNewListSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 22, height: 22)
+                            .vitalHover(cornerRadius: 6)
+                    }
+                    .buttonStyle(.plain)
+                    .help("新建清单")
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 14)
+                .padding(.bottom, 4)
 
-            VitalDivider(style: .pane, axis: .vertical)
-
-            taskDetailColumn
-                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.surface)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .vitalFocusLocalSearch)) { _ in
-            filterFieldFocused = true
+                let topLists = store.lists.filter { $0.parentId == nil }
+                ForEach(topLists) { list in
+                    userListRow(list, indent: 0)
+                    let children = store.lists.filter { $0.parentId == list.id }
+                    ForEach(children) { child in
+                        userListRow(child, indent: 14)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 16)
         }
         .sheet(isPresented: $showNewListSheet) {
             VStack(alignment: .leading, spacing: 14) {
@@ -176,62 +151,6 @@ struct TodosView: View {
         newListParentId = nil
         showNewListSheet = false
         Task { await store.createList(name: name, parentId: parentId) }
-    }
-
-    private var listsSidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("智能清单")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Theme.tertiary)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 14)
-                    .padding(.bottom, 4)
-
-                ForEach(SmartListId.allCases) { smart in
-                    listRowButton(
-                        id: smart.rawValue,
-                        title: smart.title,
-                        icon: smart.systemImage,
-                        count: store.taskCounts[smart.rawValue]
-                    )
-                }
-
-                HStack {
-                    Text("我的清单")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Theme.tertiary)
-                    Spacer()
-                    Button {
-                        newListName = ""
-                        newListParentId = nil
-                        showNewListSheet = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 22, height: 22)
-                            .vitalHover(cornerRadius: 6)
-                    }
-                    .buttonStyle(.plain)
-                    .help("新建清单")
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 14)
-                .padding(.bottom, 4)
-
-                let topLists = store.lists.filter { $0.parentId == nil }
-                ForEach(topLists) { list in
-                    userListRow(list, indent: 0)
-                    let children = store.lists.filter { $0.parentId == list.id }
-                    ForEach(children) { child in
-                        userListRow(child, indent: 14)
-                    }
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 16)
-        }
     }
 
     private func userListRow(_ list: VitalList, indent: CGFloat) -> some View {
@@ -306,20 +225,95 @@ struct TodosView: View {
             }
         }
     }
+}
 
-    private var taskListColumn: some View {
-        let groups = computeGroupedTasks()
+private struct TodosOfflineTasksBanner: View {
+    let store: VitalStore
+
+    var body: some View {
+        let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
+        if !queuedOfflineTasks.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.warning)
+                ForEach(queuedOfflineTasks.prefix(3)) { op in
+                    Text("• \(op.payload["title"] ?? op.displaySummary)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+private struct TodosSelectionScrollSync: View {
+    let store: VitalStore
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: store.selectedTaskId, initial: true) { _, nextId in
+                if let nextId {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        proxy.scrollTo(nextId, anchor: .center)
+                    }
+                }
+            }
+    }
+}
+
+private struct TodosSelectedListTitleView: View {
+    let store: VitalStore
+
+    private var selectedListTitle: String {
+        if let smart = SmartListId(rawValue: store.selectedListId) {
+            return smart.title
+        }
+        return store.lists.first(where: { $0.id == store.selectedListId })?.name ?? "待办"
+    }
+
+    var body: some View {
+        Text(selectedListTitle)
+            .font(.system(size: 18, weight: .bold))
+            .foregroundStyle(Theme.ink)
+    }
+}
+
+private struct TodosTaskListColumnView: View {
+    let store: VitalStore
+    @State private var filterText: String = ""
+    @State private var sortByPriority: Bool = false
+    @State private var showCompletedSection: Bool = false
+    @State private var groupCache = TodosTaskGroups.Cache()
+    @FocusState private var filterFieldFocused: Bool
+
+    var body: some View {
+        let groups = groupCache.groups(
+            tasks: store.tasks,
+            tasksRevision: store.tasksRevision,
+            filterText: filterText,
+            sortByPriority: sortByPriority,
+            timeZone: store.userTimeZone,
+            dayKey: store.currentDayKey
+        )
         let visibleOrder = groups.visibleIds(
             isDoneList: store.selectedListId == SmartListId.done.rawValue,
             showCompleted: showCompletedSection
         )
 
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             VStack(spacing: 12) {
                 HStack {
-                    Text(selectedListTitle)
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(Theme.ink)
+                    TodosSelectedListTitleView(store: store)
                     Spacer()
                     Button {
                         sortByPriority.toggle()
@@ -376,26 +370,7 @@ struct TodosView: View {
             .padding(.top, 14)
             .padding(.bottom, 12)
 
-            let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
-            if !queuedOfflineTasks.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.warning)
-                    ForEach(queuedOfflineTasks.prefix(3)) { op in
-                        Text("• \(op.payload["title"] ?? op.displaySummary)")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-            }
+            TodosOfflineTasksBanner(store: store)
 
             if store.loadingTasks && store.tasks.isEmpty {
                 Spacer()
@@ -450,8 +425,8 @@ struct TodosView: View {
                                     .buttonStyle(.plain)
 
                                     if showCompletedSection {
-                                        ForEach(groups.closed) { task in
-                                            taskRow(task)
+                                        ForEach(groups.closed) { item in
+                                            TodoTaskRowView(item: item, store: store)
                                         }
                                     }
                                 }
@@ -484,22 +459,19 @@ struct TodosView: View {
                         .padding(.top, 2)
                         .padding(.bottom, 12)
                     }
-                    .onChange(of: store.selectedTaskId) { _, nextId in
-                        if let nextId {
-                            withAnimation(.easeInOut(duration: 0.15)) {
-                                proxy.scrollTo(nextId, anchor: .center)
-                            }
-                        }
-                    }
+                    .background(TodosSelectionScrollSync(store: store, proxy: proxy))
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vitalFocusLocalSearch)) { _ in
+            filterFieldFocused = true
         }
         .onAppear { store.visibleOrderedTaskIds = visibleOrder }
         .onChange(of: visibleOrder) { _, next in store.visibleOrderedTaskIds = next }
     }
 
     @ViewBuilder
-    private func groupSection(title: String?, color: Color, items: [VitalTask]) -> some View {
+    private func groupSection(title: String?, color: Color, items: [TaskDisplayItem]) -> some View {
         if let title {
             HStack(spacing: 5) {
                 Text(title)
@@ -513,18 +485,24 @@ struct TodosView: View {
             .padding(.top, 10)
             .padding(.bottom, 2)
         }
-        ForEach(items) { task in
-            taskRow(task)
+        ForEach(items) { item in
+            TodoTaskRowView(item: item, store: store)
         }
     }
+}
 
-    private func taskRow(_ task: VitalTask) -> some View {
+private struct TodoTaskRowView: View {
+    let item: TaskDisplayItem
+    let store: VitalStore
+
+    var body: some View {
+        let task = item.task
+        let due = item.dueLabel
         let selected = store.selectedTaskId == task.id
         let hasDraft = store.taskDrafts[task.id] != nil
-        let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone)
         let hasEstimate = (task.estimateMinutes ?? 0) > 0
         let hasMeta = task.calendarKey != nil || due != nil || hasEstimate || Theme.isElevatedPriority(task.priority)
-        return HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
             Button {
                 VitalMarkdownEditorRegistry.commitActiveIME()
                 NSApp.keyWindow?.makeFirstResponder(nil)
@@ -644,9 +622,17 @@ struct TodosView: View {
             }
         }
     }
+}
 
-    @ViewBuilder
-    private var taskDetailColumn: some View {
+private struct TodosTaskDetailColumnView: View {
+    let store: VitalStore
+
+    private var selectedTask: VitalTask? {
+        guard let id = store.selectedTaskId else { return nil }
+        return store.tasks.first(where: { $0.id == id })
+    }
+
+    var body: some View {
         if let task = selectedTask {
             TaskDetailEditor(task: task, store: store)
                 .id("\(store.sessionGeneration):\(task.id)")
@@ -668,7 +654,7 @@ struct TaskDetailEditor: View {
     private static let customRecurrenceSentinel = "__custom__"
 
     let task: VitalTask
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     var isDrawer: Bool = false
     var onSelectTask: ((String) -> Void)? = nil
     var onOpenInTodos: (() -> Void)? = nil
@@ -1413,18 +1399,16 @@ struct TaskDetailEditor: View {
                         if !linkedEntities.isEmpty {
                             VitalFlowLayout(spacing: 6, lineSpacing: 6) {
                                 ForEach(linkedEntities, id: \.key) { ref in
+                                    let chip = store.resolvedEntityChip(kind: ref.kind, id: ref.id)
                                     let resolvedTitle: String = {
-                                        if let cached = store.cachedEntityTitle(kind: ref.kind, id: ref.id), !cached.isEmpty {
-                                            return cached
-                                        }
-                                        if let hydrated = store.resolvedEntityTitles[ref.key], !hydrated.isEmpty {
-                                            return hydrated
+                                        if let title = chip?.title, !title.isEmpty {
+                                            return title
                                         }
                                         return "\(ref.kind == "task" ? "任务" : "收集") #\(ref.id.prefix(8))"
                                     }()
                                     let icon: String = {
                                         if ref.kind == "task" {
-                                            return store.cachedTask(id: ref.id)?.status == .done ? "checkmark.circle.fill" : "circle"
+                                            return chip?.isDone == true ? "checkmark.circle.fill" : "circle"
                                         }
                                         return "doc.text"
                                     }()

@@ -1,57 +1,10 @@
 import SwiftUI
 
 struct TodayView: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @State private var showNewOutcomeSheet: Bool = false
 
-    private struct TodayBuckets {
-        let overdue: [VitalTask]
-        let regular: [VitalTask]
-        let done: [VitalTask]
-        var openCount: Int { overdue.count + regular.count }
-    }
-
-    private func computeTodayBuckets() -> TodayBuckets {
-        // Exclude habit instances (`habitId != nil`) so habits live exclusively in the right-hand Today Habits card
-        // and open task counts match server `pulse`/`taskTotal`.
-        let all = (store.todayDashboard?.tasks ?? []).filter { $0.habitId == nil }
-        let now = Date()
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = store.userTimeZone
-        let todayStart = cal.startOfDay(for: now)
-        let todayKey = VitalDate.ymd(now, timeZone: store.userTimeZone)
-        var overdue: [VitalTask] = []
-        var regular: [VitalTask] = []
-        var doneMap: [String: VitalTask] = Dictionary(
-            store.todayCompletedTasks.filter { task in
-                guard task.habitId == nil && task.deletedAt == nil else { return false }
-                guard let compAt = VitalDate.parseISO(task.completedAt) else { return false }
-                return VitalDate.ymd(compAt, timeZone: store.userTimeZone) == todayKey
-            }.map { ($0.id, $0) },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        for t in all {
-            switch t.status {
-            case .done:
-                doneMap[t.id] = t
-            case .todo, .doing:
-                if let due = VitalDate.parseISO(t.dueAt),
-                   (t.isAllDay ? (cal.startOfDay(for: due) < todayStart) : (due < now)) {
-                    overdue.append(t)
-                } else {
-                    regular.append(t)
-                }
-            case .canceled:
-                break
-            }
-        }
-        let done = doneMap.values.sorted { ($0.completedAt ?? $0.updatedAt) > ($1.completedAt ?? $1.updatedAt) }
-        return TodayBuckets(overdue: overdue, regular: regular, done: done)
-    }
-
     var body: some View {
-        let buckets = computeTodayBuckets()
-        let orderedIds = (buckets.overdue + buckets.regular + buckets.done).map(\.id)
         GeometryReader { geo in
             let availableWidth = geo.size.width
             let isStacked = availableWidth < 680
@@ -63,7 +16,7 @@ struct TodayView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    headerSection(openCount: buckets.openCount, compact: compactHeader)
+                    TodayHeaderView(store: store, compact: compactHeader)
                     VitalTaskQuickAddBar(
                         store: store,
                         placeholder: "快速添加一条今日待办（回车提交）…",
@@ -72,50 +25,23 @@ struct TodayView: View {
                         targetListId: nil,
                         compact: false
                     )
-                    if let dash = store.todayDashboard, !dash.now.recommendations.isEmpty && !dash.now.quiet {
-                        nowRecommendationCard(dash.now)
-                    }
+                    TodayNowRecommendationCardView(store: store)
 
                     // Main responsive desktop overview (preserves subview identity across breakpoints via AnyLayout)
                     mainLayout {
-                        VStack(alignment: .leading, spacing: 14) {
-                            let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
-                            if !queuedOfflineTasks.isEmpty {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(Theme.warning)
-                                    ForEach(queuedOfflineTasks.prefix(4)) { op in
-                                        Text("• \(op.payload["title"] ?? op.displaySummary)")
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(Theme.ink)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            if !buckets.overdue.isEmpty {
-                                taskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue)
-                            }
-                            taskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular)
-                            if !buckets.done.isEmpty {
-                                taskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        TodayTasksColumnView(store: store)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
 
                         VStack(alignment: .leading, spacing: 14) {
-                            habitsStripCard
+                            TodayHabitsCardView(store: store)
                             TodayEnergyCard(store: store)
-                            todayCalendarCard
+                            TodayCalendarCardView(store: store)
                         }
                         .frame(width: sidebarWidth, alignment: .topLeading)
                         .frame(maxWidth: isStacked ? .infinity : nil, alignment: .topLeading)
                     }
 
-                    threadsGridSection
+                    TodayThreadsGridView(store: store, showNewOutcomeSheet: $showNewOutcomeSheet)
                 }
                 .padding(.horizontal, isStacked ? 18 : 24)
                 .padding(.vertical, isStacked ? 16 : 20)
@@ -125,21 +51,38 @@ struct TodayView: View {
         }
         .background(Theme.canvas)
         .taskInspectorDrawer(store: store, section: .today)
-        .onAppear {
-            store.visibleTodayTaskIds = orderedIds
-        }
-        .onChange(of: orderedIds) { _, next in
-            store.visibleTodayTaskIds = next
-        }
-        .sheet(item: $store.selectedOutcomeDetail) { detail in
-            OutcomeDetailSheet(detail: detail, store: store)
-        }
+        .modifier(TodayOutcomeDetailSheetModifier(store: store))
         .sheet(isPresented: $showNewOutcomeSheet) {
             NewOutcomeSheet(store: store)
         }
     }
+}
 
-    private func headerSection(openCount: Int, compact: Bool) -> some View {
+private struct TodayOutcomeDetailSheetModifier: ViewModifier {
+    @Bindable var store: VitalStore
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $store.selectedOutcomeDetail) { detail in
+                OutcomeDetailSheet(detail: detail, store: store)
+            }
+    }
+}
+
+private struct TodayHeaderView: View {
+    let store: VitalStore
+    let compact: Bool
+
+    private var fallbackOpenCount: Int {
+        (store.todayDashboard?.tasks ?? []).reduce(into: 0) { count, task in
+            if task.habitId == nil && (task.status == .todo || task.status == .doing) {
+                count += 1
+            }
+        }
+    }
+
+    var body: some View {
+        let _ = store.currentDayKey
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -157,50 +100,25 @@ struct TodayView: View {
 
                 if !compact, let pulse = store.todayDashboard?.pulse {
                     HStack(spacing: 10) {
-                        pulseChips(pulse: pulse, openCount: openCount)
+                        pulseChips(pulse: pulse)
                     }
                 }
 
-                Button {
-                    Task { await store.refreshToday() }
-                } label: {
-                    Group {
-                        if store.loadingToday {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.muted)
-                        }
-                    }
-                    .frame(width: 28, height: 28)
-                    .vitalHover(cornerRadius: 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Theme.surface)
-                            .shadow(color: Theme.cardShadow, radius: 4, x: 0, y: 1)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
-                            .allowsHitTesting(false)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("刷新今日总览 (⌘R)")
+                TodayRefreshButton(store: store)
             }
 
             if compact, let pulse = store.todayDashboard?.pulse {
                 VitalFlowLayout(spacing: 8, lineSpacing: 8) {
-                    pulseChips(pulse: pulse, openCount: openCount)
+                    pulseChips(pulse: pulse)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func pulseChips(pulse: TodayPulse, openCount: Int) -> some View {
-        pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(store.todayDashboard?.taskTotal ?? openCount)") {
+    private func pulseChips(pulse: TodayPulse) -> some View {
+        let openTotal = store.todayDashboard?.taskTotal ?? fallbackOpenCount
+        pulseChip(icon: "checkmark.circle", label: "今日待办", value: "\(openTotal)") {
             store.activeSection = .todos
             Task { await store.loadTasks(listId: SmartListId.today.rawValue, reset: true) }
         }
@@ -274,64 +192,168 @@ struct TodayView: View {
                 )
         }
     }
+}
 
-    private func nowRecommendationCard(_ now: TodayNow) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("当下建议", systemImage: "scope")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                Spacer()
-                if now.continuousMinutes > 0 {
-                    Text("连续空闲约 \(now.continuousMinutes) 分钟")
-                        .font(.system(size: 12).monospacedDigit())
+private struct TodayRefreshButton: View {
+    let store: VitalStore
+
+    var body: some View {
+        Button {
+            Task { await store.refreshToday() }
+        } label: {
+            Group {
+                if store.loadingToday {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Theme.muted)
                 }
             }
-            if !now.reason.isEmpty {
-                Text(now.reason)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.muted)
-            }
-            HStack(spacing: 10) {
-                ForEach(now.recommendations.prefix(3)) { rec in
-                    Button {
-                        VitalMarkdownEditorRegistry.commitActiveIME()
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                        Task { await store.openTaskInspector(taskId: rec.taskId, in: .today) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(rec.title)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Theme.ink)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            HStack(spacing: 6) {
-                                if let mins = rec.estimateMinutes {
-                                    Text("\(mins) 分钟")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Theme.muted)
-                                }
-                                if rec.dueSoon {
-                                    Text("临近到期")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(Theme.warning)
+            .frame(width: 28, height: 28)
+            .vitalHover(cornerRadius: 9)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Theme.surface)
+                    .shadow(color: Theme.cardShadow, radius: 4, x: 0, y: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
+        }
+        .buttonStyle(.plain)
+        .help("刷新今日总览 (⌘R)")
+    }
+}
+
+private struct TodayNowRecommendationCardView: View {
+    let store: VitalStore
+
+    var body: some View {
+        if let now = store.todayDashboard?.now, !now.recommendations.isEmpty && !now.quiet {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("当下建议", systemImage: "scope")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Spacer()
+                    if now.continuousMinutes > 0 {
+                        Text("连续空闲约 \(now.continuousMinutes) 分钟")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                if !now.reason.isEmpty {
+                    Text(now.reason)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.muted)
+                }
+                HStack(spacing: 10) {
+                    ForEach(now.recommendations.prefix(3)) { rec in
+                        Button {
+                            VitalMarkdownEditorRegistry.commitActiveIME()
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                            Task { await store.openTaskInspector(taskId: rec.taskId, in: .today) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(rec.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                HStack(spacing: 6) {
+                                    if let mins = rec.estimateMinutes {
+                                        Text("\(mins) 分钟")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Theme.muted)
+                                    }
+                                    if rec.dueSoon {
+                                        Text("临近到期")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(Theme.warning)
+                                    }
                                 }
                             }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.selected.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
+            .padding(14)
+            .vitalCard(cornerRadius: 14)
         }
-        .padding(14)
-        .vitalCard(cornerRadius: 14)
     }
+}
 
-    private func taskGroupCard(title: String, count: Int, accent: Color, items: [VitalTask]) -> some View {
+private struct TodayOfflineTasksBanner: View {
+    let store: VitalStore
+
+    var body: some View {
+        let queuedOfflineTasks = store.offlineQueue.filter { $0.kind == .createTask }
+        if !queuedOfflineTasks.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("待补传离线任务（\(queuedOfflineTasks.count)）", systemImage: "icloud.and.arrow.up")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.warning)
+                ForEach(queuedOfflineTasks.prefix(4)) { op in
+                    Text("• \(op.payload["title"] ?? op.displaySummary)")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.warningSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+}
+
+private struct TodayTasksColumnView: View {
+    let store: VitalStore
+    @State private var bucketsCache = TodayTaskBuckets.Cache()
+
+    var body: some View {
+        let buckets = bucketsCache.buckets(
+            dashboardTasks: store.todayDashboard?.tasks ?? [],
+            tasksRevision: store.todayTasksRevision,
+            completedTasks: store.todayCompletedTasks,
+            completedRevision: store.todayCompletedTasksRevision,
+            timeZone: store.userTimeZone,
+            dayKey: store.currentDayKey
+        )
+        VStack(alignment: .leading, spacing: 14) {
+            TodayOfflineTasksBanner(store: store)
+            if !buckets.overdue.isEmpty {
+                TodayTaskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue, store: store)
+            }
+            TodayTaskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular, store: store)
+            if !buckets.done.isEmpty {
+                TodayTaskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done, store: store)
+            }
+        }
+        .onAppear {
+            store.visibleTodayTaskIds = buckets.orderedIds
+        }
+        .onChange(of: buckets.orderedIds) { _, next in
+            store.visibleTodayTaskIds = next
+        }
+    }
+}
+
+private struct TodayTaskGroupCard: View {
+    let title: String
+    let count: Int
+    let accent: Color
+    let items: [TaskDisplayItem]
+    let store: VitalStore
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(title)
@@ -354,9 +376,9 @@ struct TodayView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 8)
             } else {
-                VStack(spacing: 2) {
-                    ForEach(items) { task in
-                        todayTaskRow(task)
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(items) { item in
+                        TodayTaskRowView(item: item, store: store)
                     }
                 }
             }
@@ -365,12 +387,18 @@ struct TodayView: View {
         .padding(.vertical, 16)
         .vitalCard(cornerRadius: 14)
     }
+}
 
-    private func todayTaskRow(_ task: VitalTask) -> some View {
+private struct TodayTaskRowView: View {
+    let item: TaskDisplayItem
+    let store: VitalStore
+
+    var body: some View {
+        let task = item.task
+        let due = item.dueLabel
         let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == task.id
-        let due = VitalDate.relativeDueLabel(dueAt: task.dueAt, isAllDay: task.isAllDay, timeZone: store.userTimeZone)
         let hasTrailingMeta = task.calendarKey != nil || due != nil
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             Button {
                 Task { await store.toggleTaskCompletion(task) }
             } label: {
@@ -441,6 +469,7 @@ struct TodayView: View {
             }
             .buttonStyle(.plain)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .vitalHover(cornerRadius: 8, active: isInspecting)
         .contextMenu {
             Button("在右侧浮层编辑") {
@@ -473,8 +502,12 @@ struct TodayView: View {
             }
         }
     }
+}
 
-    private var habitsStripCard: some View {
+private struct TodayHabitsCardView: View {
+    let store: VitalStore
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("今日习惯")
@@ -548,19 +581,83 @@ struct TodayView: View {
         .padding(.vertical, 16)
         .vitalCard(cornerRadius: 14)
     }
+}
 
-    private var todayCalendarCard: some View {
+private struct TodayCalendarRowItem: Identifiable {
+    let event: CalendarInstance
+    let timeText: String
+
+    var id: String { event.id }
+}
+
+private final class CalendarCardCache {
+    private var hasValue = false
+    private var revision: Int = -1
+    private var instanceCount: Int = 0
+    private var timeZone: TimeZone?
+    private var dayKey: String = ""
+    private var cached: [TodayCalendarRowItem] = []
+
+    func items(
+        instances: [CalendarInstance],
+        revision: Int,
+        timeZone: TimeZone,
+        dayKey: String
+    ) -> [TodayCalendarRowItem] {
+        if hasValue,
+           self.revision == revision,
+           self.instanceCount == instances.count,
+           self.timeZone == timeZone,
+           self.dayKey == dayKey {
+            return cached
+        }
         var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = store.userTimeZone
+        cal.timeZone = timeZone
         let todayStart = cal.startOfDay(for: Date())
         let todayEnd = cal.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart.addingTimeInterval(86_400)
         // Strictly read the dedicated today snapshot and use interval overlap so overnight events into today appear.
-        let todayEvents = store.todayCalendarInstances.filter { inst in
-            guard let start = VitalDate.parseISO(inst.occurrenceAt) else { return false }
-            let end = VitalDate.parseISO(inst.endsAt) ?? start
-            return start < todayEnd && (end > todayStart || start >= todayStart)
+        var rows: [TodayCalendarRowItem] = []
+        rows.reserveCapacity(instances.count)
+        for inst in instances {
+            guard let start = VitalDate.parseISO(inst.occurrenceAt) else { continue }
+            let endDate = VitalDate.parseISO(inst.endsAt)
+            let end = endDate ?? start
+            guard start < todayEnd && (end > todayStart || start >= todayStart) else { continue }
+            let timeText: String
+            if inst.isAllDay {
+                timeText = "全天"
+            } else {
+                let startStr = VitalDate.shortTime(start, timeZone: timeZone)
+                if let endDate {
+                    timeText = "\(startStr) - \(VitalDate.shortTime(endDate, timeZone: timeZone))"
+                } else {
+                    timeText = startStr
+                }
+            }
+            rows.append(TodayCalendarRowItem(event: inst, timeText: timeText))
         }
-        return VStack(alignment: .leading, spacing: 10) {
+        self.hasValue = true
+        self.revision = revision
+        self.instanceCount = instances.count
+        self.timeZone = timeZone
+        self.dayKey = dayKey
+        self.cached = rows
+        return rows
+    }
+}
+
+private struct TodayCalendarCardView: View {
+    let store: VitalStore
+    @State private var cache = CalendarCardCache()
+
+    var body: some View {
+        let items = cache.items(
+            instances: store.todayCalendarInstances,
+            revision: store.todayCalendarInstancesRevision,
+            timeZone: store.userTimeZone,
+            dayKey: store.currentDayKey
+        )
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("今日日程")
                     .font(.system(size: 15, weight: .semibold))
@@ -575,48 +672,15 @@ struct TodayView: View {
                     .foregroundStyle(Theme.accent)
             }
             .padding(.horizontal, 8)
-            if todayEvents.isEmpty {
+            if items.isEmpty {
                 Text("今日无时段日程")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.muted)
                     .padding(.horizontal, 8)
             } else {
                 VStack(spacing: 4) {
-                    ForEach(todayEvents.prefix(5)) { ev in
-                        let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == ev.taskId
-                        Button {
-                            VitalMarkdownEditorRegistry.commitActiveIME()
-                            NSApp.keyWindow?.makeFirstResponder(nil)
-                            Task { await store.openTaskInspector(taskId: ev.taskId, in: .today) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(ev.calendarKey != nil ? Theme.warning : Theme.accent)
-                                    .frame(width: 3, height: 24)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(ev.title)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(Theme.ink)
-                                        .lineLimit(1)
-                                    if ev.isAllDay {
-                                        Text("全天")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(Theme.muted)
-                                    } else if let s = VitalDate.parseISO(ev.occurrenceAt) {
-                                        let eStr = VitalDate.parseISO(ev.endsAt).map { " - \(VitalDate.shortTime($0, timeZone: store.userTimeZone))" } ?? ""
-                                        Text("\(VitalDate.shortTime(s, timeZone: store.userTimeZone))\(eStr)")
-                                            .font(.system(size: 11).monospacedDigit())
-                                            .foregroundStyle(Theme.muted)
-                                    }
-                                }
-                                Spacer()
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .frame(minHeight: 38)
-                            .vitalHover(cornerRadius: 8, active: isInspecting)
-                        }
-                        .buttonStyle(.plain)
+                    ForEach(items.prefix(5)) { item in
+                        TodayCalendarEventRowView(item: item, store: store)
                     }
                 }
             }
@@ -625,9 +689,50 @@ struct TodayView: View {
         .padding(.vertical, 16)
         .vitalCard(cornerRadius: 14)
     }
+}
 
-    /// Equal-height thread cards matching Vital Harmony & Web requirement (`maxHeight: .infinity`, footer pinned to bottom).
-    private var threadsGridSection: some View {
+private struct TodayCalendarEventRowView: View {
+    let item: TodayCalendarRowItem
+    let store: VitalStore
+
+    var body: some View {
+        let ev = item.event
+        let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == ev.taskId
+        Button {
+            VitalMarkdownEditorRegistry.commitActiveIME()
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            Task { await store.openTaskInspector(taskId: ev.taskId, in: .today) }
+        } label: {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(ev.calendarKey != nil ? Theme.warning : Theme.accent)
+                    .frame(width: 3, height: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(ev.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    Text(item.timeText)
+                        .font(ev.isAllDay ? .system(size: 11) : .system(size: 11).monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(minHeight: 38)
+            .vitalHover(cornerRadius: 8, active: isInspecting)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Equal-height thread cards matching Vital Harmony & Web requirement (`maxHeight: .infinity`, footer pinned to bottom).
+private struct TodayThreadsGridView: View {
+    let store: VitalStore
+    @Binding var showNewOutcomeSheet: Bool
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("进行中的线程")
@@ -709,7 +814,7 @@ struct TodayView: View {
 
 /// Isolated energy log card so typing a mood tag never re-renders the Today task groups.
 private struct TodayEnergyCard: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @State private var selectedEnergy: Int = 4
     @State private var energyMood: String = ""
     @State private var showEnergyForm: Bool = false
@@ -780,7 +885,7 @@ private struct TodayEnergyCard: View {
 }
 
 private struct NewOutcomeSheet: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Environment(\.dismiss) private var dismiss
     @State private var name: String = ""
     @State private var saving: Bool = false
@@ -823,7 +928,7 @@ private struct NewOutcomeSheet: View {
 
 private struct OutcomeDetailSheet: View {
     let detail: OutcomeDetail
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: Bool = false
     @State private var renameText: String = ""

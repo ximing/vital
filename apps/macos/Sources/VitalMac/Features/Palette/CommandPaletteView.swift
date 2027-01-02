@@ -4,7 +4,7 @@ import SwiftUI
 /// `⌘K` Command Palette & Global Search modal with full keyboard navigation (`↑`/`↓`/`↵`)
 /// and unified Meilisearch + Postgres FTS result merging.
 struct CommandPaletteView: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Environment(\.dismiss) private var dismiss
     @State private var query: String = ""
     @State private var searchTask: Task<Void, Never>?
@@ -374,7 +374,7 @@ struct CommandPaletteView: View {
 
 /// `⌘N` Quick Create Task modal aligned with Vital Web's lightweight floating card (`QuickCreateOverlay` + `QuickAdd`).
 struct QuickCreateTaskSheet: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var title: String = ""
@@ -577,7 +577,7 @@ struct QuickCreateTaskSheet: View {
 
 /// `⌘⇧N` Quick Create Inbox modal (also invoked by macOS System Right-Click Service "发送到 Vital").
 struct QuickCreateInboxSheet: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var title: String = ""

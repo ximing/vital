@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct ReportsView: View {
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     @State private var showReviewSidebar: Bool = true
     @State private var showReviewPopover: Bool = false
     @State private var pendingInsertToken: (nonce: UUID, token: String)?
@@ -514,7 +514,7 @@ struct ReportsView: View {
 /// - Each report gets a clean `NativeTextEditor` UndoManager so `⌘Z` can never overwrite another report
 private struct ReportEditorPane<ReviewContent: View>: View {
     let report: VitalReport
-    @ObservedObject var store: VitalStore
+    let store: VitalStore
     var compactToolbar: Bool = false
     var inlineReviewAvailable: Bool = true
     @Binding var showReviewSidebar: Bool
@@ -748,7 +748,10 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         MarkdownDocumentView(
                             markdown: editBody,
                             fontSize: 14.5,
-                            embeds: mergedEmbeds(),
+                            embeds: report.embeds,
+                            resolveEntity: { kind, id in
+                                resolvePreviewEntity(kind: kind, id: id)
+                            },
                             resolveUploadURL: { attId in
                                 await store.resolveUploadURL(attachmentId: attId)
                             },
@@ -893,34 +896,22 @@ private struct ReportEditorPane<ReviewContent: View>: View {
         }
     }
 
-    private func mergedEmbeds() -> ReportEmbeds {
-        var taskMap = report.embeds?.tasks ?? [:]
-        var inboxMap = report.embeds?.inbox ?? [:]
+    private func resolvePreviewEntity(kind: String, id: String) -> (title: String, isDone: Bool)? {
         if let review = store.selectedReportReview, review.reportId == report.id {
-            for t in review.completed where t.completionId != nil {
-                if taskMap[t.taskId] == nil {
-                    taskMap[t.taskId] = ReportTaskEmbed(id: t.taskId, title: t.title, status: t.status, deletedAt: nil)
+            if kind == "task" {
+                if let t = review.completed.first(where: { $0.completionId != nil && $0.taskId == id }) {
+                    return (t.title, t.status == .done)
                 }
-            }
-            for t in review.carried {
-                if taskMap[t.taskId] == nil {
-                    taskMap[t.taskId] = ReportTaskEmbed(id: t.taskId, title: t.title, status: t.status, deletedAt: t.deleted ? "deleted" : nil)
+                if let t = review.carried.first(where: { $0.taskId == id }) {
+                    return (t.title, t.status == .done)
                 }
-            }
-            for i in review.captured {
-                if inboxMap[i.inboxId] == nil {
-                    inboxMap[i.inboxId] = ReportInboxEmbed(id: i.inboxId, title: i.title, status: i.status, deletedAt: nil)
+            } else if kind == "inbox" {
+                if let i = review.captured.first(where: { $0.inboxId == id }) {
+                    return (i.title, false)
                 }
             }
         }
-        let local = store.localReportEmbeds()
-        for (id, embed) in local.tasks where taskMap[id] == nil {
-            taskMap[id] = embed
-        }
-        for (id, embed) in local.inbox where inboxMap[id] == nil {
-            inboxMap[id] = embed
-        }
-        return ReportEmbeds(tasks: taskMap, inbox: inboxMap)
+        return store.resolvedEntityChip(kind: kind, id: id)
     }
 
     private func insertToken(_ token: String) {

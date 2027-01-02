@@ -176,7 +176,7 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
 
 struct DesktopWidgetBodyView: View {
     let store: VitalStore
-    @ObservedObject private var widget: VitalWidgetState
+    @Bindable private var widget: VitalWidgetState
     var onDragChanged: (() -> Void)?
     var onDragEnded: (() -> Void)?
     var onResetPosition: (() -> Void)?
@@ -193,7 +193,7 @@ struct DesktopWidgetBodyView: View {
         onExitCompose: (() -> Void)? = nil
     ) {
         self.store = store
-        self._widget = ObservedObject(wrappedValue: store.widget)
+        self._widget = Bindable(wrappedValue: store.widget)
         self.onDragChanged = onDragChanged
         self.onDragEnded = onDragEnded
         self.onResetPosition = onResetPosition

@@ -72,22 +72,11 @@ describe('NotificationsSection', () => {
     setAuthForTest(mockUser);
     Reflect.deleteProperty(window, '__VITAL_HOST__');
     resetBrowserNotify();
-    vi.mocked(client.listNotificationChannels).mockResolvedValue({ items: [] });
     vi.mocked(client.listApiTokens).mockResolvedValue({ items: [] });
     vi.mocked(client.llmCatalog).mockResolvedValue({
       providers: [
         { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5-mini', name: 'gpt-5-mini' }] },
       ],
-    });
-    vi.mocked(client.createNotificationChannel).mockResolvedValue({
-      id: 'c1',
-      type: 'meow',
-      enabled: true,
-      config: { nickname: 'Ada' },
-      lastSuccessAt: null,
-      lastError: null,
-      createdAt: mockUser.createdAt,
-      updatedAt: mockUser.updatedAt,
     });
   });
 
@@ -108,7 +97,6 @@ describe('NotificationsSection', () => {
     expect(
       screen.queryByRole('checkbox', { name: t.settings.notify.sticky }),
     ).not.toBeInTheDocument();
-    await waitFor(() => expect(client.listNotificationChannels).toHaveBeenCalled());
     vi.unstubAllGlobals();
   });
 
@@ -131,7 +119,6 @@ describe('NotificationsSection', () => {
     expect(
       screen.queryByRole('button', { name: t.settings.notify.preview }),
     ).not.toBeInTheDocument();
-    await waitFor(() => expect(client.listNotificationChannels).toHaveBeenCalled());
     vi.unstubAllGlobals();
   });
 
@@ -370,22 +357,18 @@ describe('NotificationsSection', () => {
     ).toEqual({ temperature: 0.3 });
   });
 
-  it('saves a MeoW nickname', async () => {
-    const user = userEvent.setup();
+  it('keeps notification toggles and does not ask for a MeoW nickname', async () => {
     render(
       <RabRoot>
         <NotificationsSection />
       </RabRoot>,
     );
-    await waitFor(() => expect(client.listNotificationChannels).toHaveBeenCalled());
-    await user.type(screen.getByLabelText(t.settings.notify.nickname), 'Ada');
-    await user.click(screen.getByRole('button', { name: t.settings.notify.saveChannel }));
-    await waitFor(() =>
-      expect(client.createNotificationChannel).toHaveBeenCalledWith({
-        type: 'meow',
-        enabled: true,
-        config: { nickname: 'Ada' },
-      }),
-    );
+    expect(await screen.findByText(t.settings.notify.taskRemind)).toBeInTheDocument();
+    expect(screen.getByText(t.settings.notify.taskDue)).toBeInTheDocument();
+    expect(screen.getByText(t.settings.notify.quietStart)).toBeInTheDocument();
+    expect(screen.queryByLabelText('MeoW 昵称')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '保存渠道' })).not.toBeInTheDocument();
+    expect(client.listNotificationChannels).not.toHaveBeenCalled();
+    expect(client.createNotificationChannel).not.toHaveBeenCalled();
   });
 });

@@ -76,7 +76,6 @@ export const envSchema = z.object({
   OIDC_SCOPES: optionalNonEmpty(z.string()),
   OIDC_ADMIN_USER: optionalNonEmpty(z.string()),
   OIDC_ADMIN_PASSWORD: optionalNonEmpty(z.string()),
-  MEOW_BASE_URL: z.string().url().default('https://api.chuckfang.com'),
   // AppGallery Connect app OAuth client. Empty disables Huawei push.
   HUAWEI_PUSH_CLIENT_ID: optionalNonEmpty(z.string().min(1)),
   HUAWEI_PUSH_CLIENT_SECRET: optionalNonEmpty(z.string().min(1)),
@@ -85,7 +84,6 @@ export const envSchema = z.object({
   HARMONY_PUSH_PROJECT_ID: optionalNonEmpty(z.string().regex(/^\d+$/)),
   // Comma-separated service accounts for other Huawei projects, such as the test bundle.
   HARMONY_PUSH_EXTRA_ACCOUNT_FILES: optionalNonEmpty(z.string().min(1)),
-  NOTIFY_ICON_URL: z.string().url().optional(),
   WORKER_POLL_MS: z.coerce.number().int().min(1_000).default(15_000),
   WORKER_CLAIM_LIMIT: z.coerce.number().int().min(1).max(100).default(20),
   WORKER_HEAL_INTERVAL_MS: z.coerce.number().int().min(10_000).default(300_000),

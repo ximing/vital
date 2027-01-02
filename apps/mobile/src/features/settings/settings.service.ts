@@ -2,7 +2,6 @@ import { Service } from '@rabjs/react';
 import {
   DEFAULT_NOTIFICATION_PREFS,
   IMAGE_MIME_TYPES,
-  type NotificationChannel,
   type NotificationPrefs,
 } from '@vital/dto';
 import { toast } from '../../components/toast';
@@ -17,9 +16,6 @@ export class SettingsService extends Service {
   error: string | null = null;
   busy = false;
   avatarFailed = false;
-  channels: NotificationChannel[] = [];
-  nickname = '';
-  enabled = true;
   todayExecs: number | null = null;
   prefPicker: 'timezone' | 'week' | null = null;
 
@@ -35,10 +31,6 @@ export class SettingsService extends Service {
     return this.auth.user?.notifications ?? DEFAULT_NOTIFICATION_PREFS;
   }
 
-  get meow(): NotificationChannel | undefined {
-    return this.channels.find((c) => c.type === 'meow');
-  }
-
   constructor() {
     super();
     this.displayName = this.auth.user?.displayName ?? '';
@@ -46,14 +38,6 @@ export class SettingsService extends Service {
 
   setDisplayName(value: string): void {
     this.displayName = value;
-  }
-
-  setNickname(value: string): void {
-    this.nickname = value;
-  }
-
-  setEnabled(value: boolean): void {
-    this.enabled = value;
   }
 
   setAvatarFailed(value: boolean): void {
@@ -69,17 +53,6 @@ export class SettingsService extends Service {
   }
 
   async load(): Promise<void> {
-    try {
-      const res = await client.listNotificationChannels();
-      this.channels = res.items;
-      const hit = res.items.find((c) => c.type === 'meow');
-      if (hit) {
-        this.nickname = hit.config.nickname;
-        this.enabled = hit.enabled;
-      }
-    } catch (err) {
-      this.error = humanError(err);
-    }
     try {
       const execs = await client.listAgentExecutions(1);
       const start = new Date();
@@ -150,40 +123,4 @@ export class SettingsService extends Service {
     }
   }
 
-  async saveChannel(): Promise<void> {
-    this.busy = true;
-    try {
-      const meow = this.meow;
-      if (meow) {
-        const updated = await client.patchNotificationChannel(meow.id, {
-          enabled: this.enabled,
-          config: { nickname: this.nickname },
-        });
-        this.channels = this.channels.map((c) => (c.id === updated.id ? updated : c));
-      } else {
-        const created = await client.createNotificationChannel({
-          type: 'meow',
-          enabled: this.enabled,
-          config: { nickname: this.nickname },
-        });
-        this.channels = [...this.channels, created];
-      }
-      toast(copy.toast.saved);
-    } catch (err) {
-      toast(humanError(err));
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  async testChannel(): Promise<void> {
-    const meow = this.meow;
-    if (!meow) return;
-    try {
-      await client.testNotificationChannel(meow.id);
-      toast(copy.settings.notify.testOk);
-    } catch (err) {
-      toast(humanError(err));
-    }
-  }
 }

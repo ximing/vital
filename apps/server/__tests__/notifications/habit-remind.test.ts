@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { renderMeowMessage } from '../../src/notifications/dispatch.js';
+import { renderNotificationCopy } from '../../src/notifications/dispatch.js';
 import {
   nextCountHabitReminder,
   type CountHabitRemindInput,
@@ -263,10 +263,10 @@ describe('nextCountHabitReminder', () => {
   });
 });
 
-describe('renderMeowMessage habit remind', () => {
+describe('renderNotificationCopy habit remind', () => {
   it('uses the habit name and the progress sentence', () => {
     expect(
-      renderMeowMessage({
+      renderNotificationCopy({
         title: '喝水',
         listId: '',
         listName: '',

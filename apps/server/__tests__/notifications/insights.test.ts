@@ -5,8 +5,7 @@ import { buildFastify } from '../../src/app.js';
 import { getDb } from '../../src/db/index.js';
 import { agentActions, agentJobs, notificationOutbox, outcomes, tasks, users } from '../../src/db/schema.js';
 import { enqueueAgentJob, processDueAgentJobs } from '../../src/agent/jobs.js';
-import { processDueNotifications, recoverStuckSending, renderMeowMessage } from '../../src/notifications/dispatch.js';
-import { setMeowTransport } from '../../src/notifications/meow.js';
+import { processDueNotifications, recoverStuckSending, renderNotificationCopy } from '../../src/notifications/dispatch.js';
 import { subscribe, unsubscribe, type SyncSocket } from '../../src/sync/sync.hub.js';
 import { createTask } from '../../src/tasks/tasks.service.js';
 import { resetDb } from '../helpers/db.js';
@@ -24,7 +23,7 @@ beforeEach(async () => {
   vi.setSystemTime(now);
   await resetDb();
 });
-afterEach(() => { setMeowTransport(null); vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 afterAll(async () => app.close());
 
 describe('proactive notification rules', () => {
@@ -70,19 +69,23 @@ describe('notify.scan flow', () => {
     await enqueueProactiveInsights(user, now, rewrite);
     expect(rewrite).toHaveBeenCalledTimes(1);
   });
-  it('creates one daily insight and dispatches it through MeoW to today', async () => {
+  it('creates one daily insight and dispatches it in-app to today', async () => {
     const alice = await registerUser(app);
-    await injectJson(app, { method: 'POST', url: '/api/v1/notification-channels', token: alice.token, payload: { type: 'meow', config: { nickname: 'Ada' } } });
     const created = await injectJson(app, { method: 'POST', url: '/api/v1/outcomes', token: alice.token, payload: { name: '换工作' } });
     const outcomeId = created.json().id as string;
     await getDb().update(outcomes).set({ ruleSignal: 'alert', lastActivityAt: new Date('2026-09-01T00:00:00Z') }).where(eq(outcomes.id, outcomeId));
     await enqueueAgentJob(getDb(), { userId: alice.id, jobType: 'notify.scan', payload: { date: '2026-09-10' }, dedupKey: 'notify.scan:test', scheduledAt: now });
     expect(await processDueAgentJobs(now)).toBe(1);
     expect(await getDb().select().from(notificationOutbox)).toHaveLength(1);
-    const postJson = vi.fn<(url: string, body: Record<string, unknown>) => Promise<{ httpStatus: number; json: unknown }>>(() => Promise.resolve({ httpStatus: 200, json: { status: 200, message: 'ok' } }));
-    setMeowTransport({ postJson });
-    expect(await processDueNotifications(now)).toBe(1);
-    expect(postJson.mock.calls[0]?.[1]).toMatchObject({ url: 'http://localhost:5180/today' });
+    const messages: string[] = [];
+    const socket: SyncSocket = { send: (data) => { messages.push(data); }, close() {}, ping() {}, on() {}, readyState: 1, OPEN: 1 };
+    subscribe(alice.id, socket);
+    try {
+      expect(await processDueNotifications(now)).toBe(1);
+    } finally {
+      unsubscribe(alice.id, socket);
+    }
+    expect(JSON.parse(messages[0] ?? '{}')).toMatchObject({ url: '/today' });
     await enqueueAgentJob(getDb(), { userId: alice.id, jobType: 'notify.scan', payload: { date: '2026-09-10' }, dedupKey: 'notify.scan:test2', scheduledAt: now });
     await processDueAgentJobs(now);
     expect(await getDb().select().from(notificationOutbox)).toHaveLength(1);
@@ -146,14 +149,18 @@ describe('defer follow-up', () => {
 
     await getDb().update(users).set({ quietHoursStart: null, quietHoursEnd: null }).where(eq(users.id, alice.id));
     await getDb().update(notificationOutbox).set({ scheduledAt: now, status: 'pending', nextAttemptAt: null });
-    const postJson = vi.fn<(url: string, body: Record<string, unknown>) => Promise<{ httpStatus: number; json: unknown }>>(() => Promise.resolve({ httpStatus: 200, json: { status: 200, message: 'ok' } }));
-    setMeowTransport({ postJson });
-    await injectJson(app, { method: 'POST', url: '/api/v1/notification-channels', token: alice.token, payload: { type: 'meow', config: { nickname: 'Ada' } } });
-    expect(await processDueNotifications(now)).toBe(1);
-    const body = postJson.mock.calls[0]?.[1] as { title?: string; msg?: string; url?: string };
+    const delivered: string[] = [];
+    const open: SyncSocket = { send: (data) => { delivered.push(data); }, close() {}, ping() {}, on() {}, readyState: 1, OPEN: 1 };
+    subscribe(alice.id, open);
+    try {
+      expect(await processDueNotifications(now)).toBe(1);
+    } finally {
+      unsubscribe(alice.id, open);
+    }
+    const body = JSON.parse(delivered[0] ?? '{}') as { title?: string; body?: string; url?: string };
     expect(body.title).toBe('还做吗');
-    expect(body.msg).toContain('是不要做了，还是卡在哪？');
-    expect(body.url).toBe(`http://localhost:5180/chat?task=${task.id}`);
-    expect(renderMeowMessage(present((await getDb().select().from(notificationOutbox))[0]).payload).title).toBe('还做吗');
+    expect(body.body).toContain('是不要做了，还是卡在哪？');
+    expect(body.url).toBe(`/chat?task=${task.id}`);
+    expect(renderNotificationCopy(present((await getDb().select().from(notificationOutbox))[0]).payload).title).toBe('还做吗');
   });
 });

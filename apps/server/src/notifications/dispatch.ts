@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import { config } from '../config.js';
@@ -9,18 +8,14 @@ import {
 } from '../continuity/delivery-policy.js';
 import { getDb } from '../db/index.js';
 import {
-  notificationChannels,
-  notificationDeliveries,
   notificationOutbox,
   tasks,
   users,
-  type NotificationChannelRow,
   type NotificationOutboxPayload,
   type NotificationOutboxRow,
 } from '../db/schema.js';
 import { logger } from '../utils/logger.js';
 import { publishNotification } from '../sync/sync.hub.js';
-import { sendMeow } from './meow.js';
 import { deliverHuaweiForJob } from './push-devices.service.js';
 import { syncTaskNotifications } from './outbox.js';
 import { applyQuietHours } from './quiet-hours.js';
@@ -40,18 +35,7 @@ function stillClaimed(id: string) {
 }
 const STUCK_MS = 5 * 60_000;
 
-function originPrefix(): string {
-  return config.WEB_ORIGIN.replace(/\/$/, '');
-}
-
-function iconUrl(): string {
-  return config.NOTIFY_ICON_URL ?? `${originPrefix()}/meow-icon.png`;
-}
-
-/**
- * In-app clicks stay on the page origin (`/today` on 127.0.0.1 stays there).
- * MeoW still gets an absolute WEB_ORIGIN URL.
- */
+/** In-app clicks stay on the page origin (`/today` on 127.0.0.1 stays there). */
 function notifyPath(job: {
   eventType: string;
   entityId: string;
@@ -89,14 +73,6 @@ function notifyPath(job: {
   return `/todos/lists/${job.payload.listId}?task=${job.entityId}`;
 }
 
-function notifyUrl(job: {
-  eventType: string;
-  entityId: string;
-  payload: NotificationOutboxPayload;
-}): string {
-  return `${originPrefix()}${notifyPath(job)}`;
-}
-
 function formatWhen(payload: NotificationOutboxPayload): string {
   const iso = payload.eventType === 'task.remind' ? payload.remindAt : payload.dueAt;
   if (!iso) return '';
@@ -106,7 +82,7 @@ function formatWhen(payload: NotificationOutboxPayload): string {
   return dt.toFormat('yyyy-LL-dd HH:mm');
 }
 
-export function renderMeowMessage(payload: NotificationOutboxPayload): {
+export function renderNotificationCopy(payload: NotificationOutboxPayload): {
   title: string;
   msg: string;
 } {
@@ -188,56 +164,6 @@ async function claimDue(now: Date, limit: number): Promise<NotificationOutboxRow
   return getDb().select().from(notificationOutbox).where(inArray(notificationOutbox.id, ids));
 }
 
-async function sendChannel(
-  channel: NotificationChannelRow,
-  job: NotificationOutboxRow,
-): Promise<{ ok: boolean; permanent: boolean; error?: string }> {
-  if (channel.type !== 'meow') {
-    return { ok: false, permanent: true, error: '不支持的通知渠道' };
-  }
-  const copy = renderMeowMessage(job.payload);
-  const result = await sendMeow({
-    nickname: channel.config.nickname,
-    title: copy.title,
-    msg: copy.msg,
-    url: notifyUrl(job),
-    imgUrl: iconUrl(),
-  });
-  if (result.ok) return { ok: true, permanent: false };
-  return { ok: false, permanent: result.permanent, error: result.error };
-}
-
-async function recordDelivery(
-  outboxId: string,
-  channelId: string,
-  result: { ok: boolean; permanent: boolean; error?: string },
-  now: Date,
-): Promise<void> {
-  await getDb()
-    .insert(notificationDeliveries)
-    .values({
-      id: randomUUID(),
-      outboxId,
-      channelId,
-      status: result.ok ? 'sent' : 'failed',
-      permanent: result.ok ? false : result.permanent,
-      lastError: result.ok ? null : (result.error ?? '发送失败').slice(0, 500),
-      sentAt: result.ok ? now : null,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [notificationDeliveries.outboxId, notificationDeliveries.channelId],
-      set: {
-        status: result.ok ? 'sent' : 'failed',
-        permanent: result.ok ? false : result.permanent,
-        lastError: result.ok ? null : (result.error ?? '发送失败').slice(0, 500),
-        sentAt: result.ok ? now : null,
-        updatedAt: now,
-      },
-    });
-}
-
 export async function dispatchOne(job: NotificationOutboxRow, now: Date): Promise<void> {
   const [user] = await getDb().select().from(users).where(eq(users.id, job.userId)).limit(1);
   if (!user) {
@@ -293,7 +219,7 @@ export async function dispatchOne(job: NotificationOutboxRow, now: Date): Promis
     }
   }
 
-  const copy = renderMeowMessage(job.payload);
+  const copy = renderNotificationCopy(job.payload);
   await publishNotification(job.userId, {
     type: 'notify',
     id: job.id,
@@ -302,15 +228,12 @@ export async function dispatchOne(job: NotificationOutboxRow, now: Date): Promis
     url: notifyPath(job),
   });
 
-  const channels = await getDb()
-    .select()
-    .from(notificationChannels)
-    .where(
-      and(eq(notificationChannels.userId, job.userId), eq(notificationChannels.enabled, true)),
-    );
+  // Enabled meow rows are ignored. They must not place an HTTP call.
   const huawei = await deliverHuaweiForJob(job, now, copy);
   // Pending retries stay at the front of the global queue and crowd out later reminders.
-  if (channels.length === 0 && huawei.skipped) {
+  // Huawei not configured or no registered device is still "no destination".
+  // A Huawei attempt is not cancelled because the MeoW channel is gone.
+  if (huawei.skipped) {
     await getDb()
       .update(notificationOutbox)
       .set({ status: 'cancelled', updatedAt: now, lastError: 'no destination' })
@@ -318,55 +241,14 @@ export async function dispatchOne(job: NotificationOutboxRow, now: Date): Promis
     return;
   }
 
-  const existing = await getDb()
-    .select()
-    .from(notificationDeliveries)
-    .where(eq(notificationDeliveries.outboxId, job.id));
-  const done = new Map(existing.map((d) => [d.channelId, d]));
-
   let pendingWork = false;
   let anyRetryable = false;
   let lastError: string | null = null;
-
-  for (const channel of channels) {
-    const prior = done.get(channel.id);
-    if (prior?.status === 'sent' || (prior?.status === 'failed' && prior.permanent)) continue;
-    const result = await sendChannel(channel, job);
-    await recordDelivery(job.id, channel.id, result, now);
-    if (result.ok) {
-      await getDb()
-        .update(notificationChannels)
-        .set({ lastSuccessAt: now, lastError: null, updatedAt: now })
-        .where(eq(notificationChannels.id, channel.id));
-    } else {
-      lastError = result.error ?? '发送失败';
-      await getDb()
-        .update(notificationChannels)
-        .set({ lastError, updatedAt: now })
-        .where(eq(notificationChannels.id, channel.id));
-      if (!result.permanent) anyRetryable = true;
-    }
-    pendingWork = true;
-  }
-
-  const after = await getDb()
-    .select()
-    .from(notificationDeliveries)
-    .where(eq(notificationDeliveries.outboxId, job.id));
-  const byChannel = new Map(after.map((d) => [d.channelId, d]));
-  const channelsDone =
-    channels.length === 0 ||
-    channels.every((ch) => {
-      const d = byChannel.get(ch.id);
-      return d?.status === 'sent' || (d?.status === 'failed' && d.permanent);
-    });
-  const channelsSent =
-    channels.length === 0 || channels.every((ch) => byChannel.get(ch.id)?.status === 'sent');
   if (huawei.retryable) anyRetryable = true;
   if (huawei.lastError) lastError = huawei.lastError;
-  if (!huawei.skipped && !huawei.allSent) pendingWork = true;
+  if (!huawei.allSent) pendingWork = true;
 
-  if (channelsSent && huawei.allSent) {
+  if (huawei.allSent) {
     await getDb()
       .update(notificationOutbox)
       .set({ status: 'sent', sentAt: now, lastError: null, updatedAt: now })
@@ -374,7 +256,7 @@ export async function dispatchOne(job: NotificationOutboxRow, now: Date): Promis
     if (job.eventType === 'agent.continuity') await markContinuityPushSent(job.id, now);
     return;
   }
-  if (channelsDone && huawei.allDone && !anyRetryable) {
+  if (huawei.allDone && !anyRetryable) {
     await getDb()
       .update(notificationOutbox)
       .set({ status: 'failed', lastError: lastError ?? '渠道永久失败', updatedAt: now })
