@@ -319,6 +319,7 @@ private struct TodayTasksColumnView: View {
     @State private var bucketsCache = TodayTaskBuckets.Cache()
 
     var body: some View {
+        let _ = store.overdueBoundaryTick
         let buckets = bucketsCache.buckets(
             dashboardTasks: store.todayDashboard?.tasks ?? [],
             tasksRevision: store.todayTasksRevision,
@@ -327,14 +328,15 @@ private struct TodayTasksColumnView: View {
             timeZone: store.userTimeZone,
             dayKey: store.currentDayKey
         )
+        let inspectingTaskId = store.isInspectorOpen(in: .today) ? store.todayInspectorTaskId : nil
         VStack(alignment: .leading, spacing: 14) {
             TodayOfflineTasksBanner(store: store)
             if !buckets.overdue.isEmpty {
-                TodayTaskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue, store: store)
+                TodayTaskGroupCard(title: "已逾期", count: buckets.overdue.count, accent: Theme.danger, items: buckets.overdue, inspectingTaskId: inspectingTaskId, store: store)
             }
-            TodayTaskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular, store: store)
+            TodayTaskGroupCard(title: "今日待办", count: buckets.regular.count, accent: Theme.accent, items: buckets.regular, inspectingTaskId: inspectingTaskId, store: store)
             if !buckets.done.isEmpty {
-                TodayTaskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done, store: store)
+                TodayTaskGroupCard(title: "今日已完成", count: buckets.done.count, accent: Theme.muted, items: buckets.done, inspectingTaskId: inspectingTaskId, store: store)
             }
         }
         .onAppear {
@@ -351,6 +353,7 @@ private struct TodayTaskGroupCard: View {
     let count: Int
     let accent: Color
     let items: [TaskDisplayItem]
+    let inspectingTaskId: String?
     let store: VitalStore
 
     var body: some View {
@@ -378,7 +381,7 @@ private struct TodayTaskGroupCard: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(items) { item in
-                        TodayTaskRowView(item: item, store: store)
+                        TodayTaskRowView(item: item, isInspecting: inspectingTaskId == item.id, store: store)
                     }
                 }
             }
@@ -391,12 +394,12 @@ private struct TodayTaskGroupCard: View {
 
 private struct TodayTaskRowView: View {
     let item: TaskDisplayItem
+    let isInspecting: Bool
     let store: VitalStore
 
     var body: some View {
         let task = item.task
         let due = item.dueLabel
-        let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == task.id
         let hasTrailingMeta = task.calendarKey != nil || due != nil
         HStack(spacing: 0) {
             Button {
@@ -411,6 +414,7 @@ private struct TodayTaskRowView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(task.status == .done ? "标记「\(task.title)」为未完成" : "完成任务「\(task.title)」")
 
             Button {
                 VitalMarkdownEditorRegistry.commitActiveIME()
@@ -523,14 +527,15 @@ private struct TodayHabitsCardView: View {
                     .foregroundStyle(Theme.accent)
             }
             .padding(.horizontal, 8)
-            if store.habits.isEmpty {
+            let activeHabits = store.habits.filter(\.active)
+            if activeHabits.isEmpty {
                 Text("暂无进行中的习惯")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.muted)
                     .padding(.horizontal, 8)
             } else {
                 VStack(spacing: 4) {
-                    ForEach(store.habits.filter(\.active).prefix(6)) { habit in
+                    ForEach(activeHabits.prefix(6)) { habit in
                         let target = habit.effectiveTarget
                         let completed = habit.todayDone >= target
                         HStack(spacing: 10) {
@@ -544,6 +549,7 @@ private struct TodayHabitsCardView: View {
                             .buttonStyle(.plain)
                             .disabled(completed)
                             .help(completed ? "今日已达标（右键或菜单可撤销打卡）" : "今日打卡 +1")
+                            .accessibilityLabel(completed ? "习惯「\(habit.name)」今日已达标" : "习惯「\(habit.name)」今日打卡")
 
                             Text(habit.name)
                                 .font(.system(size: 13.5))
@@ -657,6 +663,7 @@ private struct TodayCalendarCardView: View {
             timeZone: store.userTimeZone,
             dayKey: store.currentDayKey
         )
+        let inspectingTaskId = store.isInspectorOpen(in: .today) ? store.todayInspectorTaskId : nil
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("今日日程")
@@ -680,7 +687,11 @@ private struct TodayCalendarCardView: View {
             } else {
                 VStack(spacing: 4) {
                     ForEach(items.prefix(5)) { item in
-                        TodayCalendarEventRowView(item: item, store: store)
+                        TodayCalendarEventRowView(
+                            item: item,
+                            isInspecting: inspectingTaskId == item.event.taskId,
+                            store: store
+                        )
                     }
                 }
             }
@@ -693,11 +704,11 @@ private struct TodayCalendarCardView: View {
 
 private struct TodayCalendarEventRowView: View {
     let item: TodayCalendarRowItem
+    let isInspecting: Bool
     let store: VitalStore
 
     var body: some View {
         let ev = item.event
-        let isInspecting = store.isInspectorOpen(in: .today) && store.todayInspectorTaskId == ev.taskId
         Button {
             VitalMarkdownEditorRegistry.commitActiveIME()
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -1037,6 +1048,11 @@ private struct OutcomeDetailSheet: View {
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel(
+                                            task.status == .done
+                                                ? "标记「\(task.title)」为未完成"
+                                                : (task.status == .canceled ? "重新打开「\(task.title)」" : "完成任务「\(task.title)」")
+                                        )
 
                                         Button {
                                             store.selectedOutcomeDetail = nil
@@ -1087,6 +1103,7 @@ private struct OutcomeDetailSheet: View {
                                                 .foregroundStyle(done ? Theme.accent : Theme.muted)
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel(done ? "习惯「\(habit.name)」今日已达标" : "习惯「\(habit.name)」今日打卡")
                                         .disabled(!habit.active || done)
 
                                         Text(habit.name)

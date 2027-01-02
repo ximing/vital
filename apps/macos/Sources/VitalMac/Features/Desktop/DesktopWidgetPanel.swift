@@ -183,6 +183,7 @@ struct DesktopWidgetBodyView: View {
     var onEnterCompose: (() -> Void)?
     var onExitCompose: (() -> Void)?
     @FocusState private var composeFieldFocused: Bool
+    @State private var captureError: String? = nil
 
     init(
         store: VitalStore,
@@ -202,6 +203,8 @@ struct DesktopWidgetBodyView: View {
     }
 
     var body: some View {
+        let _ = store.currentDayKey
+        let _ = store.overdueBoundaryTick
         VStack(spacing: 0) {
             // Draggable header
             HStack(spacing: 8) {
@@ -233,6 +236,7 @@ struct DesktopWidgetBodyView: View {
                         .help("刷新今日待办与日程")
 
                         Button {
+                            captureError = nil
                             if widget.composeMode {
                                 widget.composeMode = false
                                 widget.statusMessage = nil
@@ -326,20 +330,36 @@ struct DesktopWidgetBodyView: View {
                             .strokeBorder(composeFieldFocused ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1)
                     )
                     .onSubmit {
-                        guard !widget.saving else { return }
-                        Task {
-                            await store.submitWidgetQuickCapture()
-                            if !widget.composeMode { onExitCompose?() }
-                        }
+                        submitCompose()
                     }
                     .onAppear {
                         DispatchQueue.main.async { composeFieldFocused = true }
                     }
                     .onChange(of: widget.composeFocusNonce) { _, _ in
+                        captureError = nil
                         DispatchQueue.main.async { composeFieldFocused = true }
                     }
+                    .onChange(of: widget.quickInputText) { _, _ in
+                        if captureError != nil { captureError = nil }
+                        if widget.statusMessage == "保存失败" { widget.statusMessage = nil }
+                    }
+                    .onChange(of: widget.captureTarget) { _, _ in
+                        if captureError != nil { captureError = nil }
+                        if widget.statusMessage == "保存失败" { widget.statusMessage = nil }
+                    }
 
-                    if let msg = widget.statusMessage {
+                    let errorText = captureError ?? (widget.statusMessage == "保存失败" ? "保存失败" : nil)
+                    if let err = errorText {
+                        HStack(spacing: 5) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.danger)
+                            Text(err)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.danger)
+                                .lineLimit(2)
+                        }
+                    } else if let msg = widget.statusMessage {
                         Text(msg)
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.accent)
@@ -347,6 +367,8 @@ struct DesktopWidgetBodyView: View {
                     Spacer()
                     HStack {
                         Button("返回") {
+                            captureError = nil
+                            if widget.statusMessage == "保存失败" { widget.statusMessage = nil }
                             widget.composeMode = false
                             onExitCompose?()
                         }
@@ -354,10 +376,7 @@ struct DesktopWidgetBodyView: View {
                         .keyboardShortcut(.escape, modifiers: [])
                         Spacer()
                         Button("保存") {
-                            Task {
-                                await store.submitWidgetQuickCapture()
-                                if !widget.composeMode { onExitCompose?() }
-                            }
+                            submitCompose()
                         }
                         .buttonStyle(VitalPrimaryButtonStyle(compact: true))
                         .disabled(widget.saving || widget.quickInputText.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -367,19 +386,20 @@ struct DesktopWidgetBodyView: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     if let msg = widget.statusMessage {
+                        let isErrorMsg = (msg == "保存失败" || msg.contains("失败"))
                         HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
+                            Image(systemName: isErrorMsg ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(isErrorMsg ? Theme.danger : Theme.accent)
                                 .frame(width: 14)
                             Text(msg)
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(isErrorMsg ? Theme.danger : Theme.accent)
                             Spacer()
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(Theme.selected, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(isErrorMsg ? Theme.dangerSoft : Theme.selected, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
 
                     if let next = widget.nextEvent {
@@ -438,6 +458,7 @@ struct DesktopWidgetBodyView: View {
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel("完成任务「\(task.title)」")
 
                                         Button {
                                             store.openFromNotificationURL("/todos/lists/\(task.listId)?task=\(task.id)")
@@ -495,5 +516,26 @@ struct DesktopWidgetBodyView: View {
                 .strokeBorder(Theme.cardEdge, lineWidth: 0.5)
         )
         .tint(Theme.accent)
+    }
+
+    private func submitCompose() {
+        guard !widget.saving else { return }
+        captureError = nil
+        let previousToastId = store.toast?.id
+        Task {
+            await store.submitWidgetQuickCapture()
+            if widget.statusMessage == "保存失败" {
+                if let toast = store.toast, toast.isError, toast.id != previousToastId, !toast.message.isEmpty {
+                    captureError = toast.message
+                } else {
+                    captureError = "保存失败"
+                }
+            } else {
+                captureError = nil
+            }
+            if !widget.composeMode {
+                onExitCompose?()
+            }
+        }
     }
 }

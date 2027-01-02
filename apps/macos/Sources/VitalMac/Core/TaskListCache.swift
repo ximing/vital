@@ -13,8 +13,42 @@ struct TodayTaskBuckets: Equatable {
     let regular: [TaskDisplayItem]
     let done: [TaskDisplayItem]
     let orderedIds: [String]
+    let nextOverdueBoundary: Date?
+
+    init(
+        overdue: [TaskDisplayItem],
+        regular: [TaskDisplayItem],
+        done: [TaskDisplayItem],
+        orderedIds: [String],
+        nextOverdueBoundary: Date? = nil
+    ) {
+        self.overdue = overdue
+        self.regular = regular
+        self.done = done
+        self.orderedIds = orderedIds
+        self.nextOverdueBoundary = nextOverdueBoundary
+    }
 
     var openCount: Int { overdue.count + regular.count }
+
+    /// Returns the earliest open timed-task `dueAt` strictly after `now` for boundary-driven UI refreshes.
+    static func earliestOverdueBoundary(
+        in tasks: [VitalTask],
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Date? {
+        _ = timeZone
+        var earliest: Date?
+        for task in tasks where (task.status == .todo || task.status == .doing) && task.deletedAt == nil && !task.isAllDay {
+            guard let dueDate = VitalDate.parseISO(task.dueAt), dueDate > now else { continue }
+            if let existing = earliest {
+                if dueDate < existing { earliest = dueDate }
+            } else {
+                earliest = dueDate
+            }
+        }
+        return earliest
+    }
 
     /// Memoizes Today bucketing and due-label formatting per task revision, timezone, day,
     /// and exact next timed-task overdue boundary.
@@ -168,7 +202,13 @@ struct TodayTaskBuckets: Equatable {
         orderedIds.append(contentsOf: overdue.map(\.id))
         orderedIds.append(contentsOf: regular.map(\.id))
         orderedIds.append(contentsOf: sortedDone.map(\.id))
-        let buckets = TodayTaskBuckets(overdue: overdue, regular: regular, done: sortedDone, orderedIds: orderedIds)
+        let buckets = TodayTaskBuckets(
+            overdue: overdue,
+            regular: regular,
+            done: sortedDone,
+            orderedIds: orderedIds,
+            nextOverdueBoundary: nextOverdueBoundary
+        )
         return (buckets, nextOverdueBoundary)
     }
 }
@@ -179,6 +219,31 @@ struct TodosTaskGroups: Equatable {
     let regular: [TaskDisplayItem]
     let closed: [TaskDisplayItem]
     let isEmpty: Bool
+    let nextOverdueBoundary: Date?
+
+    init(
+        doing: [TaskDisplayItem],
+        overdue: [TaskDisplayItem],
+        regular: [TaskDisplayItem],
+        closed: [TaskDisplayItem],
+        isEmpty: Bool,
+        nextOverdueBoundary: Date? = nil
+    ) {
+        self.doing = doing
+        self.overdue = overdue
+        self.regular = regular
+        self.closed = closed
+        self.isEmpty = isEmpty
+        self.nextOverdueBoundary = nextOverdueBoundary
+    }
+
+    static func earliestOverdueBoundary(
+        in tasks: [VitalTask],
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Date? {
+        TodayTaskBuckets.earliestOverdueBoundary(in: tasks, now: now, timeZone: timeZone)
+    }
 
     func visibleIds(isDoneList: Bool, showCompleted: Bool) -> [String] {
         var ids: [String] = []
@@ -275,8 +340,17 @@ struct TodosTaskGroups: Equatable {
         var filtered = tasks.filter { $0.parentId == nil || !loadedIds.contains($0.parentId!) }
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !q.isEmpty {
+            var matchingParentIds = Set<String>()
+            for t in tasks {
+                guard let pid = t.parentId, loadedIds.contains(pid) else { continue }
+                if t.title.lowercased().contains(q) || t.notes.lowercased().contains(q) {
+                    matchingParentIds.insert(pid)
+                }
+            }
             filtered = filtered.filter {
-                $0.title.lowercased().contains(q) || $0.notes.lowercased().contains(q)
+                $0.title.lowercased().contains(q)
+                    || $0.notes.lowercased().contains(q)
+                    || matchingParentIds.contains($0.id)
             }
         }
         if sortByPriority {
@@ -334,7 +408,8 @@ struct TodosTaskGroups: Equatable {
             overdue: overdue,
             regular: regular,
             closed: closed,
-            isEmpty: filtered.isEmpty
+            isEmpty: filtered.isEmpty,
+            nextOverdueBoundary: nextOverdueBoundary
         )
         return (groups, nextOverdueBoundary)
     }

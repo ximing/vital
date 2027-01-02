@@ -9,62 +9,74 @@ struct CommandPaletteView: View {
     @State private var query: String = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var selectedIndex: Int = 0
+    @State private var cachedRows: [Row] = CommandPaletteView.staticCommands()
     @FocusState private var queryFocused: Bool
 
-    private struct PaletteRow: Identifiable {
+    private enum RowAction {
+        case quickCreateTask
+        case quickCreateInbox
+        case syncCalendar
+        case navigateSection(AppSection)
+        case openRemoteTask(listId: String?, taskId: String)
+        case openLocalTask(VitalTask)
+        case openInbox(itemId: String)
+        case openOutcome(outcomeId: String)
+        case openReport(reportId: String)
+    }
+
+    private struct Row: Identifiable {
         let id: String
         let section: String
         let icon: String
         let title: String
         let hint: String
         let keywords: String
-        let action: () -> Void
+        let action: RowAction
     }
 
-    private func staticCommands() -> [PaletteRow] {
-        var rows: [PaletteRow] = [
-            PaletteRow(id: "act:new-task", section: "快捷动作", icon: "plus.circle", title: "新建任务", hint: "⌘N", keywords: "new task xinjian renwu") {
-                dismiss()
-                store.showQuickCreateTask = true
-            },
-            PaletteRow(id: "act:new-inbox", section: "快捷动作", icon: "tray.and.arrow.down", title: "快速收集", hint: "⌘⇧N", keywords: "inbox collect shouji") {
-                dismiss()
-                store.showQuickCreateInbox = true
-            },
-            PaletteRow(id: "act:sync-cal", section: "快捷动作", icon: "calendar.badge.checkmark", title: "立即同步 macOS 系统日历", hint: "", keywords: "calendar sync rili tongbu") {
-                dismiss()
-                store.requestCalendarSync()
-            },
+    private struct RowsCacheKey: Equatable {
+        let query: String
+        let online: Bool
+        let quickSearchResults: SearchResults
+        let fullSearchHits: [SearchHit]
+        let tasksRevision: Int
+        let todayTasksRevision: Int
+        let inboxCount: Int
+        let reportCount: Int
+        let outcomeCount: Int
+    }
+
+    private static func staticCommands() -> [Row] {
+        var rows: [Row] = [
+            Row(id: "act:new-task", section: "快捷动作", icon: "plus.circle", title: "新建任务", hint: "⌘N", keywords: "new task xinjian renwu", action: .quickCreateTask),
+            Row(id: "act:new-inbox", section: "快捷动作", icon: "tray.and.arrow.down", title: "快速收集", hint: "⌘⇧N", keywords: "inbox collect shouji", action: .quickCreateInbox),
+            Row(id: "act:sync-cal", section: "快捷动作", icon: "calendar.badge.checkmark", title: "立即同步 macOS 系统日历", hint: "", keywords: "calendar sync rili tongbu", action: .syncCalendar),
         ]
         for sec in AppSection.allCases {
-            rows.append(PaletteRow(
+            rows.append(Row(
                 id: "nav:\(sec.rawValue)",
                 section: "跳转到栏目",
                 icon: sec.systemImage,
                 title: sec.title,
                 hint: "⌘\(sec.shortcutDigit)",
-                keywords: sec.rawValue
-            ) {
-                dismiss()
-                store.activeSection = sec
-                Task { await store.refreshActiveSection() }
-            })
+                keywords: sec.rawValue,
+                action: .navigateSection(sec)
+            ))
         }
         return rows
     }
 
-    private func buildRows() -> [PaletteRow] {
+    private func buildRows() -> [Row] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            return staticCommands()
+            return Self.staticCommands()
         }
 
-        let needle = trimmed.lowercased()
-        var rows: [PaletteRow] = []
+        var rows: [Row] = []
 
         // Matching built-in actions & sections remain searchable while typing
-        for cmd in staticCommands() {
-            if cmd.title.lowercased().contains(needle) || cmd.keywords.lowercased().contains(needle) {
+        for cmd in Self.staticCommands() {
+            if cmd.title.localizedCaseInsensitiveContains(trimmed) || cmd.keywords.localizedCaseInsensitiveContains(trimmed) {
                 rows.append(cmd)
             }
         }
@@ -73,76 +85,81 @@ struct CommandPaletteView: View {
         var seenTaskIds = Set<String>()
         for t in store.quickSearchResults.tasks {
             seenTaskIds.insert(t.id)
-            rows.append(PaletteRow(
+            rows.append(Row(
                 id: "task:\(t.id)",
                 section: "待办",
                 icon: t.status == "done" ? "checkmark.circle.fill" : "circle",
                 title: t.title,
                 hint: "",
-                keywords: ""
-            ) {
-                dismiss()
-                store.activeSection = .todos
-                Task { await store.openTaskDeepLink(listId: t.listId, taskId: t.id) }
-            })
+                keywords: "",
+                action: .openRemoteTask(listId: t.listId, taskId: t.id)
+            ))
         }
         for hit in store.fullSearchHits {
             if let t = hit.task, !seenTaskIds.contains(t.id) {
                 seenTaskIds.insert(t.id)
-                rows.append(PaletteRow(
+                rows.append(Row(
                     id: "task:\(t.id)",
                     section: "待办",
                     icon: t.status == .done ? "checkmark.circle.fill" : "circle",
                     title: t.title,
                     hint: "",
-                    keywords: ""
-                ) {
-                    dismiss()
-                    store.activeSection = .todos
-                    Task { await store.openTaskDeepLink(listId: t.listId, taskId: t.id) }
-                })
+                    keywords: "",
+                    action: .openRemoteTask(listId: t.listId, taskId: t.id)
+                ))
             }
         }
 
         var seenInboxIds = Set<String>()
         for item in store.quickSearchResults.inbox {
             seenInboxIds.insert(item.id)
-            rows.append(PaletteRow(id: "inbox:\(item.id)", section: "收集箱", icon: "doc.text", title: item.title, hint: "", keywords: "") {
-                dismiss()
-                Task { await store.openInboxItemDeepLink(itemId: item.id) }
-            })
+            rows.append(Row(
+                id: "inbox:\(item.id)",
+                section: "收集箱",
+                icon: "doc.text",
+                title: item.title,
+                hint: "",
+                keywords: "",
+                action: .openInbox(itemId: item.id)
+            ))
         }
         for hit in store.fullSearchHits {
             if let item = hit.inbox, !seenInboxIds.contains(item.id) {
                 seenInboxIds.insert(item.id)
-                rows.append(PaletteRow(id: "inbox:\(item.id)", section: "收集箱", icon: "doc.text", title: item.title, hint: "", keywords: "") {
-                    dismiss()
-                    Task { await store.openInboxItemDeepLink(itemId: item.id) }
-                })
+                rows.append(Row(
+                    id: "inbox:\(item.id)",
+                    section: "收集箱",
+                    icon: "doc.text",
+                    title: item.title,
+                    hint: "",
+                    keywords: "",
+                    action: .openInbox(itemId: item.id)
+                ))
             }
         }
 
         for o in store.quickSearchResults.outcomes {
-            rows.append(PaletteRow(id: "out:\(o.id)", section: "线程", icon: "point.3.connected.trianglepath.dotted", title: o.name, hint: "", keywords: "") {
-                dismiss()
-                store.activeSection = .today
-                Task { await store.openOutcomeDetail(o.id) }
-            })
+            rows.append(Row(
+                id: "out:\(o.id)",
+                section: "线程",
+                icon: "point.3.connected.trianglepath.dotted",
+                title: o.name,
+                hint: "",
+                keywords: "",
+                action: .openOutcome(outcomeId: o.id)
+            ))
         }
 
         for rep in store.fullSearchHits.compactMap(\.report) {
-            rows.append(PaletteRow(
+            rows.append(Row(
                 id: "rep:\(rep.id)",
                 section: "复盘",
                 icon: "book.pages",
                 title: rep.title,
                 hint: VitalDate.displayReportPeriod(start: rep.periodStart, end: rep.periodEnd),
-                keywords: ""
-            ) {
-                dismiss()
-                store.activeSection = .reports
-                Task { await store.openReport(id: rep.id) }
-            })
+                keywords: "",
+                action: .openReport(reportId: rep.id)
+            ))
         }
 
         // Local cache fallback when offline or before remote hits arrive
@@ -152,73 +169,76 @@ struct CommandPaletteView: View {
         localTasks.reserveCapacity(8)
         for t in (store.todayDashboard?.tasks ?? []) + store.tasks {
             guard !seenTaskIds.contains(t.id) else { continue }
-            guard t.title.lowercased().contains(needle) || t.notes.lowercased().contains(needle) else { continue }
+            guard t.title.localizedCaseInsensitiveContains(trimmed) || t.notes.localizedCaseInsensitiveContains(trimmed) else { continue }
             seenTaskIds.insert(t.id)
             localTasks.append(t)
             if localTasks.count >= 8 { break }
         }
         for t in localTasks {
-            rows.append(PaletteRow(
+            rows.append(Row(
                 id: "local-task:\(t.id)",
                 section: store.online ? "待办" : "本地缓存待办（离线）",
                 icon: t.status == .done ? "checkmark.circle.fill" : "circle",
                 title: t.title,
                 hint: "",
-                keywords: ""
-            ) {
-                dismiss()
-                store.activeSection = .todos
-                Task { await store.openTaskDeepLink(listId: t.listId, taskId: t.id) }
-            })
+                keywords: "",
+                action: .openLocalTask(t)
+            ))
         }
         for item in store.inboxItems.prefix(30) where !seenInboxIds.contains(item.id)
-            && (item.title.lowercased().contains(needle) || (item.excerpt?.lowercased().contains(needle) ?? false)) {
+            && (item.title.localizedCaseInsensitiveContains(trimmed) || (item.excerpt?.localizedCaseInsensitiveContains(trimmed) ?? false)) {
             seenInboxIds.insert(item.id)
-            rows.append(PaletteRow(
+            rows.append(Row(
                 id: "local-inbox:\(item.id)",
                 section: store.online ? "收集箱" : "本地缓存收集（离线）",
                 icon: "doc.text",
                 title: item.title,
                 hint: "",
-                keywords: ""
-            ) {
-                dismiss()
-                Task { await store.openInboxItemDeepLink(itemId: item.id) }
-            })
+                keywords: "",
+                action: .openInbox(itemId: item.id)
+            ))
         }
-        for o in store.outcomes where !seenOutcomeIds.contains(o.id) && o.name.lowercased().contains(needle) {
-            rows.append(PaletteRow(
+        for o in store.outcomes where !seenOutcomeIds.contains(o.id) && o.name.localizedCaseInsensitiveContains(trimmed) {
+            rows.append(Row(
                 id: "local-out:\(o.id)",
                 section: "线程",
                 icon: "point.3.connected.trianglepath.dotted",
                 title: o.name,
                 hint: "",
-                keywords: ""
-            ) {
-                dismiss()
-                store.activeSection = .today
-                Task { await store.openOutcomeDetail(o.id) }
-            })
+                keywords: "",
+                action: .openOutcome(outcomeId: o.id)
+            ))
         }
-        for rep in store.reportList where !seenReportIds.contains(rep.id) && rep.title.lowercased().contains(needle) {
-            rows.append(PaletteRow(
+        for rep in store.reportList where !seenReportIds.contains(rep.id) && rep.title.localizedCaseInsensitiveContains(trimmed) {
+            rows.append(Row(
                 id: "local-rep:\(rep.id)",
                 section: "复盘",
                 icon: "book.pages",
                 title: rep.title,
                 hint: VitalDate.displayReportPeriod(start: rep.periodStart, end: rep.periodEnd),
-                keywords: ""
-            ) {
-                dismiss()
-                store.activeSection = .reports
-                Task { await store.openReport(id: rep.id) }
-            })
+                keywords: "",
+                action: .openReport(reportId: rep.id)
+            ))
         }
         return rows
     }
 
     var body: some View {
-        let rows = buildRows()
+        // Subscribe to observed task arrays so `@ObservationIgnored` revision counters always refresh `rowsCacheKey`.
+        let _ = store.tasks
+        let _ = store.todayDashboard
+        let rowsCacheKey = RowsCacheKey(
+            query: query,
+            online: store.online,
+            quickSearchResults: store.quickSearchResults,
+            fullSearchHits: store.fullSearchHits,
+            tasksRevision: store.tasksRevision,
+            todayTasksRevision: store.todayTasksRevision,
+            inboxCount: store.inboxItems.count,
+            reportCount: store.reportList.count,
+            outcomeCount: store.outcomes.count
+        )
+        let rows = cachedRows
         let clampedIndex = rows.isEmpty ? 0 : max(0, min(selectedIndex, rows.count - 1))
 
         VStack(spacing: 0) {
@@ -270,7 +290,7 @@ struct CommandPaletteView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
+                    LazyVStack(alignment: .leading, spacing: 4) {
                         if rows.isEmpty && !store.searching {
                             Text("没有找到匹配「\(query)」的结果")
                                 .font(.system(size: 13))
@@ -308,7 +328,11 @@ struct CommandPaletteView: View {
         .onAppear {
             clearRemoteSearchResultsIfNeeded()
             selectedIndex = 0
+            cachedRows = buildRows()
             DispatchQueue.main.async { queryFocused = true }
+        }
+        .onChange(of: rowsCacheKey) { _, _ in
+            cachedRows = buildRows()
         }
         .onDisappear {
             searchTask?.cancel()
@@ -316,10 +340,75 @@ struct CommandPaletteView: View {
         }
     }
 
-    private func executeRow(_ row: PaletteRow) {
+    private func executeRow(_ row: Row) {
         VitalMarkdownEditorRegistry.commitActiveIME()
         NSApp.keyWindow?.makeFirstResponder(nil)
-        row.action()
+        switch row.action {
+        case .quickCreateTask:
+            store.presentRootSheet(.quickCreateTask)
+        case .quickCreateInbox:
+            store.presentRootSheet(.quickCreateInbox)
+        case .syncCalendar:
+            dismiss()
+            triggerCalendarSyncWithFeedback()
+        case .navigateSection(let sec):
+            dismiss()
+            store.activeSection = sec
+            Task { await store.refreshActiveSection() }
+        case .openRemoteTask(let listId, let taskId):
+            dismiss()
+            store.activeSection = .todos
+            Task { await store.openTaskDeepLink(listId: listId, taskId: taskId) }
+        case .openLocalTask(let task):
+            dismiss()
+            if !store.online {
+                if store.tasks.contains(where: { $0.id == task.id }) {
+                    store.activeSection = .todos
+                    store.selectedTaskId = task.id
+                } else {
+                    store.activeSection = .today
+                    store.openTaskInspector(task: task, in: .today)
+                }
+            } else {
+                store.activeSection = .todos
+                Task { await store.openTaskDeepLink(listId: task.listId, taskId: task.id) }
+            }
+        case .openInbox(let itemId):
+            dismiss()
+            Task { await store.openInboxItemDeepLink(itemId: itemId) }
+        case .openOutcome(let outcomeId):
+            dismiss()
+            store.activeSection = .today
+            Task { await store.openOutcomeDetail(outcomeId) }
+        case .openReport(let reportId):
+            dismiss()
+            store.activeSection = .reports
+            Task { await store.openReport(id: reportId) }
+        }
+    }
+
+    private func triggerCalendarSyncWithFeedback() {
+        guard store.isAuthenticated else {
+            store.showToast("请先登录后再同步系统日历", isError: true)
+            return
+        }
+        if store.calendarSelectionUnavailable {
+            store.showToast("日历源配置不可用，请先在设置中重新选择日历源", isError: true)
+            return
+        }
+        store.showToast("正在同步 macOS 系统日历…")
+        let gen = store.sessionGeneration
+        Task { @MainActor in
+            await store.syncMacCalendarNow(requestPermissionIfNeeded: true, forceUpload: true)
+            guard store.sessionGeneration == gen else { return }
+            if store.calendarSelectionUnavailable {
+                store.showToast("未能恢复日历源，请在设置中重新选择", isError: true)
+            } else {
+                let status = store.calendarSyncStatus
+                let isError = status.hasPrefix("同步失败") || store.calendarAuthState != .authorized
+                store.showToast("系统日历：\(status)", isError: isError)
+            }
+        }
     }
 
     private func clearRemoteSearchResultsIfNeeded() {
@@ -723,11 +812,13 @@ struct QuickCreateInboxSheet: View {
             || !pendingAttachments.isEmpty
         guard hasContent else { return }
         saving = true
+        let gen = store.sessionGeneration
         submitTask?.cancel()
         submitTask = Task {
             defer { saving = false }
+            guard store.sessionGeneration == gen else { return }
             let ok = await store.captureInbox(title: title, url: url, markdown: bodyText, attachments: pendingAttachments)
-            if ok && !Task.isCancelled {
+            if ok && !Task.isCancelled && store.sessionGeneration == gen {
                 dismiss()
             }
         }

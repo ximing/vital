@@ -15,6 +15,22 @@ struct RootView: View {
         }
         .tint(Theme.accent)
         .modifier(RootSheetsModifier(store: store))
+        .environment(\.openURL, OpenURLAction { url in
+            let scheme = url.scheme?.lowercased()
+            if scheme == VitalProtocol.urlScheme {
+                if VitalProtocol.extractOidcCode(from: url) == nil {
+                    store.openFromNotificationURL(url.absoluteString)
+                }
+                return .handled
+            }
+            if scheme == "mailto" {
+                return .systemAction
+            }
+            if let safe = VitalProtocol.externalSafeURL(url.absoluteString) {
+                return .systemAction(safe)
+            }
+            return .handled
+        })
     }
 }
 
@@ -41,14 +57,15 @@ private struct RootSheetsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $store.showCommandPalette) {
-                CommandPaletteView(store: store)
-            }
-            .sheet(isPresented: $store.showQuickCreateTask) {
-                QuickCreateTaskSheet(store: store)
-            }
-            .sheet(isPresented: $store.showQuickCreateInbox) {
-                QuickCreateInboxSheet(store: store)
+            .sheet(item: $store.activeRootSheet) { sheet in
+                switch sheet {
+                case .commandPalette:
+                    CommandPaletteView(store: store)
+                case .quickCreateTask:
+                    QuickCreateTaskSheet(store: store)
+                case .quickCreateInbox:
+                    QuickCreateInboxSheet(store: store)
+                }
             }
     }
 }
@@ -146,13 +163,13 @@ private struct RootNavigationRailView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 railItem(icon: "magnifyingglass", title: "命令面板", shortcut: "⌘K", active: false, badge: nil, collapsed: collapsed) {
-                    store.showCommandPalette = true
+                    store.presentRootSheet(.commandPalette)
                 }
                 railItem(icon: "plus.circle", title: "新建任务", shortcut: "⌘N", active: false, badge: nil, collapsed: collapsed) {
-                    store.showQuickCreateTask = true
+                    store.presentRootSheet(.quickCreateTask)
                 }
                 railItem(icon: "tray.and.arrow.down", title: "快速收集", shortcut: "⌘⇧N", active: false, badge: nil, collapsed: collapsed) {
-                    store.showQuickCreateInbox = true
+                    store.presentRootSheet(.quickCreateInbox)
                 }
             }
             .padding(.top, 10)
@@ -280,6 +297,8 @@ private struct RootNavigationRailView: View {
             .padding(.horizontal, 8)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .help(collapsed ? collapsedHelp : "")
     }
 }

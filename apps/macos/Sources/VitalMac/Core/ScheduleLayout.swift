@@ -9,7 +9,7 @@ struct ScheduleBlockPlacement: Identifiable, Equatable {
     let column: Int
     let columnCount: Int
 
-    var id: String { instance.id }
+    var id: String { "\(instance.id)|\(Int(start.timeIntervalSince1970))" }
 }
 
 /// All-day and timed entries share one pass over the visible interval.

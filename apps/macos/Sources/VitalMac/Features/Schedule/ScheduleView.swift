@@ -6,8 +6,6 @@ struct ScheduleView: View {
     @State private var draftSheetContext: NewEventContext?
     @State private var expandedAllDayKey: String?
     @State private var layoutCache = ScheduleLayout.Cache()
-    @State private var draggingBlockId: String?
-    @State private var dragDeltaMinutes: Int = 0
 
     private struct NewEventContext: Identifiable {
         let id = UUID()
@@ -36,6 +34,7 @@ struct ScheduleView: View {
     }
 
     var body: some View {
+        let _ = store.currentDayKey
         let days = visibleDays
         let cal = tzCalendar
         let columns = layoutCache.layout(
@@ -44,6 +43,7 @@ struct ScheduleView: View {
             days: days,
             calendar: cal
         )
+        let inspectingTaskId = store.isInspectorOpen(in: .schedule) ? store.todayInspectorTaskId : nil
         VStack(spacing: 0) {
             ScheduleToolbarHeaderView(
                 store: store,
@@ -51,22 +51,18 @@ struct ScheduleView: View {
                 onShiftPeriod: { shiftPeriod($0) },
                 onNewEvent: { draftSheetContext = NewEventContext(start: Date(), allDay: false) }
             )
-            allDayStrip(columns)
+            allDayStrip(columns, inspectingTaskId: inspectingTaskId)
             VitalDivider(style: .pane, axis: .horizontal)
-            timelineGrid(columns)
+            timelineGrid(columns, inspectingTaskId: inspectingTaskId)
         }
         .background(Theme.canvas)
         .taskInspectorDrawer(store: store, section: .schedule)
-        .onDisappear {
-            draggingBlockId = nil
-            dragDeltaMinutes = 0
-        }
         .sheet(item: $draftSheetContext) { ctx in
             NewScheduleEventSheet(store: store, initialStart: ctx.start, initialAllDay: ctx.allDay)
         }
     }
 
-    private func allDayStrip(_ columns: [ScheduleLayout.Day]) -> some View {
+    private func allDayStrip(_ columns: [ScheduleLayout.Day], inspectingTaskId: String?) -> some View {
         let todayKey = VitalDate.ymd(Date(), timeZone: store.userTimeZone)
         return HStack(spacing: 0) {
             Text("全天")
@@ -87,6 +83,7 @@ struct ScheduleView: View {
                     ForEach(allDayItems.prefix(3)) { item in
                         ScheduleAllDayChipView(
                             item: item,
+                            isInspecting: inspectingTaskId == item.taskId,
                             store: store,
                             style: .strip,
                             onDismissPopover: nil,
@@ -119,6 +116,7 @@ struct ScheduleView: View {
                                 ForEach(allDayItems) { item in
                                     ScheduleAllDayChipView(
                                         item: item,
+                                        isInspecting: inspectingTaskId == item.taskId,
                                         store: store,
                                         style: .popover,
                                         onDismissPopover: { expandedAllDayKey = nil },
@@ -156,7 +154,7 @@ struct ScheduleView: View {
         .background(Theme.surface)
     }
 
-    private func timelineGrid(_ columns: [ScheduleLayout.Day]) -> some View {
+    private func timelineGrid(_ columns: [ScheduleLayout.Day], inspectingTaskId: String?) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 ZStack(alignment: .topLeading) {
@@ -195,7 +193,7 @@ struct ScheduleView: View {
                         HStack(spacing: 0) {
                             Color.clear.frame(width: 64)
                             ForEach(columns) { column in
-                                dayTimelineColumn(column)
+                                dayTimelineColumn(column, inspectingTaskId: inspectingTaskId)
                             }
                         }
                     }
@@ -207,14 +205,10 @@ struct ScheduleView: View {
                 let targetHour = max(7, min(18, currentHour - 2))
                 proxy.scrollTo("hour-\(targetHour)", anchor: .top)
             }
-            .onDisappear {
-                draggingBlockId = nil
-                dragDeltaMinutes = 0
-            }
         }
     }
 
-    private func dayTimelineColumn(_ column: ScheduleLayout.Day) -> some View {
+    private func dayTimelineColumn(_ column: ScheduleLayout.Day, inspectingTaskId: String?) -> some View {
         let cal = tzCalendar
         let dayStart = column.start
         let dayEnd = column.end
@@ -251,12 +245,11 @@ struct ScheduleView: View {
                 ForEach(placements) { block in
                     ScheduleTimedBlockView(
                         block: block,
+                        isInspecting: inspectingTaskId == block.instance.taskId,
                         store: store,
                         calendar: cal,
                         usableWidth: usableWidth,
                         hourHeight: hourHeight,
-                        draggingBlockId: $draggingBlockId,
-                        dragDeltaMinutes: $dragDeltaMinutes,
                         onOpenInDrawer: { openInstanceInDrawer($0) },
                         onOpenInTodos: { openInstanceInTodos($0) },
                         onToggleCompletion: { toggleInstanceCompletion($0) },
@@ -404,6 +397,7 @@ private struct ScheduleAllDayChipView: View {
     }
 
     let item: CalendarInstance
+    let isInspecting: Bool
     let store: VitalStore
     let style: Style
     let onDismissPopover: (() -> Void)?
@@ -415,7 +409,6 @@ private struct ScheduleAllDayChipView: View {
 
     var body: some View {
         let isClosed = (item.status == .done || item.status == .canceled)
-        let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == item.taskId
         Button {
             onDismissPopover?()
             onOpenInDrawer(item)
@@ -528,17 +521,19 @@ private struct ScheduleAllDayChipView: View {
 
 private struct ScheduleTimedBlockView: View {
     let block: ScheduleBlockPlacement
+    let isInspecting: Bool
     let store: VitalStore
     let calendar: Calendar
     let usableWidth: CGFloat
     let hourHeight: CGFloat
-    @Binding var draggingBlockId: String?
-    @Binding var dragDeltaMinutes: Int
     let onOpenInDrawer: (CalendarInstance) -> Void
     let onOpenInTodos: (CalendarInstance) -> Void
     let onToggleCompletion: (CalendarInstance) -> Void
     let onShiftInstance: (ScheduleBlockPlacement, TimeInterval) -> Void
     let onDeleteInstance: (CalendarInstance) -> Void
+
+    @State private var isDragging: Bool = false
+    @State private var localDragDeltaMinutes: Int = 0
 
     var body: some View {
         let maxColumnY = hourHeight * 24
@@ -547,9 +542,9 @@ private struct ScheduleTimedBlockView: View {
         let blockWidth = max(28, colWidth - (block.columnCount > 1 ? 3 : 0))
         let topMinutes = block.topMinutes
         let durationMinutes = max(25.0, block.endMinutes - topMinutes)
-        let isDraggingThis = (draggingBlockId == block.id)
+        let isDraggingThis = isDragging
         let h = CGFloat(durationMinutes / 60.0) * hourHeight
-        let dragOffsetY = isDraggingThis ? CGFloat(dragDeltaMinutes) / 60.0 * hourHeight : 0
+        let dragOffsetY = isDraggingThis ? CGFloat(localDragDeltaMinutes) / 60.0 * hourHeight : 0
         let rawY = CGFloat(topMinutes / 60.0) * hourHeight + dragOffsetY
         let y = max(0, min(maxColumnY - max(22, h - 2), rawY))
         let isCalendarMirror = (block.instance.calendarKey != nil)
@@ -557,9 +552,8 @@ private struct ScheduleTimedBlockView: View {
         let isDone = (block.instance.status == .done)
         let isCanceled = (block.instance.status == .canceled)
         let isClosed = isDone || isCanceled
-        let isInspecting = store.isInspectorOpen(in: .schedule) && store.todayInspectorTaskId == block.instance.taskId
         let dragInterval = isDraggingThis
-            ? ScheduleLayout.dragInterval(from: block.start, minutes: dragDeltaMinutes, calendar: calendar) : 0
+            ? ScheduleLayout.dragInterval(from: block.start, minutes: localDragDeltaMinutes, calendar: calendar) : 0
         let displayStart = block.start.addingTimeInterval(dragInterval)
         let displayEnd = block.end.addingTimeInterval(dragInterval)
         let useCompactTime = (block.columnCount > 1) || (blockWidth < 95)
@@ -626,24 +620,33 @@ private struct ScheduleTimedBlockView: View {
                     let rawMins = Double(val.translation.height / hourHeight) * 60.0
                     let snapped = Int((rawMins / 15.0).rounded()) * 15
                     let minDelta = -Int(floor(topMinutes / 15.0)) * 15
-                    let maxDelta = Int(floor((24.0 * 60.0 - topMinutes - 15.0) / 15.0)) * 15
+                    let maxStart = max(0.0, 24.0 * 60.0 - durationMinutes)
+                    let maxDelta = max(0, Int(floor((maxStart - topMinutes) / 15.0)) * 15)
                     let clamped = max(minDelta, min(maxDelta, snapped))
-                    if clamped != dragDeltaMinutes || draggingBlockId != block.id {
-                        draggingBlockId = block.id
-                        dragDeltaMinutes = clamped
+                    if !isDragging || clamped != localDragDeltaMinutes {
+                        isDragging = true
+                        localDragDeltaMinutes = clamped
                     }
                 }
                 .onEnded { _ in
-                    guard draggingBlockId == block.id else { return }
-                    let delta = dragDeltaMinutes
-                    draggingBlockId = nil
-                    dragDeltaMinutes = 0
+                    guard isDragging else { return }
+                    let delta = localDragDeltaMinutes
+                    isDragging = false
+                    localDragDeltaMinutes = 0
                     if delta != 0 {
                         let interval = ScheduleLayout.dragInterval(from: block.start, minutes: delta, calendar: calendar)
                         onShiftInstance(block, interval)
                     }
                 }
         )
+        .onChange(of: block.id) { _, _ in
+            isDragging = false
+            localDragDeltaMinutes = 0
+        }
+        .onDisappear {
+            isDragging = false
+            localDragDeltaMinutes = 0
+        }
         .contextMenu {
             if isHabitBlock {
                 Button("查看习惯详情") {
@@ -916,10 +919,7 @@ private struct NewScheduleEventSheet: View {
                 isAllDay: eventAllDay
             )
             switch res {
-            case .created:
-                await store.refreshSchedule()
-                dismiss()
-            case .queuedOffline:
+            case .created, .queuedOffline:
                 dismiss()
             case .failed:
                 break

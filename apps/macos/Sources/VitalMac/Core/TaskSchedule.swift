@@ -106,3 +106,175 @@ enum TaskSchedule {
         rescheduleFields(for: task, targetDay: targetDay, timeZone: calendar.timeZone)
     }
 }
+
+/// Pure snapshot of `TaskDetailEditor` form fields for deterministic PATCH diff generation.
+struct TaskEditorDiffInput: Equatable, Sendable {
+    var title: String
+    var notes: String
+    var status: TaskStatus
+    var priority: Int
+    var pinned: Bool
+    var delegable: Bool
+    var isMilestone: Bool
+    var estimateMinutes: Int
+    var listId: String
+    var outcomeId: String
+    var selectedTagIds: Set<String>
+    var hasDueDate: Bool
+    var dueDate: Date
+    var hasStartDate: Bool
+    var startDate: Date
+    var isAllDay: Bool
+    var reminderMode: String
+    var reminderOffsetMinutes: Int
+    var customReminderDate: Date
+    var recurrenceKind: String
+}
+
+enum TaskDiffBuilder {
+    /// Computes ONLY the fields that actually differ from `task` so concurrent edits on unrelated fields
+    /// and sequential self-saves never diff against a stale SwiftUI value snapshot.
+    static func diffFields(
+        from input: TaskEditorDiffInput,
+        against task: VitalTask,
+        timeZone: TimeZone = .current
+    ) -> [String: Any] {
+        let baseline = task
+        var fields: [String: Any] = [:]
+        let isCalendarMirror = (baseline.calendarKey != nil)
+        let cleanTitle = input.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isCalendarMirror && !cleanTitle.isEmpty && cleanTitle != baseline.title {
+            fields["title"] = cleanTitle
+        }
+        if input.notes != baseline.notes { fields["notes"] = input.notes }
+        if baseline.status != .done && input.status != baseline.status {
+            fields["status"] = input.status.rawValue
+        }
+        if input.priority != baseline.priority { fields["priority"] = input.priority }
+        if baseline.parentId == nil && input.pinned != baseline.pinned {
+            fields["pinned"] = input.pinned
+        }
+        let effectiveDelegable = (baseline.status == .done)
+            ? (baseline.delegable ?? false)
+            : ((baseline.status == .canceled || input.status == .canceled) ? false : input.delegable)
+        let effectiveMilestone = input.outcomeId.isEmpty ? false : input.isMilestone
+        let effectiveReminder = input.hasDueDate ? input.reminderMode : "none"
+        let effectiveRecurrence = input.hasDueDate ? input.recurrenceKind : ""
+
+        if effectiveDelegable != (baseline.delegable ?? false) {
+            fields["delegable"] = effectiveDelegable
+        }
+        if effectiveMilestone != (baseline.isMilestone ?? false) {
+            fields["isMilestone"] = effectiveMilestone
+        }
+        let origEst = baseline.estimateMinutes ?? 0
+        if input.estimateMinutes != origEst {
+            fields["estimateMinutes"] = input.estimateMinutes > 0 ? input.estimateMinutes : NSNull()
+        }
+        if baseline.parentId == nil
+            && !input.listId.isEmpty
+            && !input.listId.hasPrefix("smart:")
+            && input.listId != baseline.listId {
+            fields["listId"] = input.listId
+        }
+        if input.outcomeId != (baseline.outcomeId ?? "") {
+            fields["outcomeId"] = input.outcomeId.isEmpty ? NSNull() : input.outcomeId
+        }
+        if Set(baseline.tagIds) != input.selectedTagIds {
+            fields["tagIds"] = Array(input.selectedTagIds)
+        }
+
+        let origHasDue = (baseline.dueAt != nil)
+        let origDueDate = VitalDate.parseISO(baseline.dueAt)
+        let dueChanged: Bool = {
+            if input.hasDueDate != origHasDue { return true }
+            if !input.hasDueDate { return false }
+            if input.isAllDay != baseline.isAllDay { return true }
+            guard let origDueDate else { return true }
+            if input.isAllDay {
+                return VitalDate.ymd(input.dueDate, timeZone: timeZone) != VitalDate.ymd(origDueDate, timeZone: timeZone)
+            }
+            return !VitalDate.sameMinute(input.dueDate, origDueDate, timeZone: timeZone)
+        }()
+
+        let customSentinel = TaskScheduleState.customRecurrenceSentinel
+        let origRecurrenceToken = baseline.recurrenceKind ?? (baseline.recurrence != nil ? customSentinel : "")
+        if input.hasDueDate && effectiveRecurrence != origRecurrenceToken {
+            if effectiveRecurrence.isEmpty {
+                // Server forbids sending both `recurrence` and `recurrenceKind`; clear whichever is currently set.
+                if baseline.recurrenceKind != nil {
+                    fields["recurrenceKind"] = NSNull()
+                } else if baseline.recurrence != nil {
+                    fields["recurrence"] = NSNull()
+                }
+            } else if effectiveRecurrence != customSentinel {
+                fields["recurrenceKind"] = effectiveRecurrence
+            }
+        }
+
+        let origReminder = baseline.reminderMode ?? "none"
+        let origOffset = baseline.reminderOffsetMinutes ?? 15
+        let origCustomAt = VitalDate.parseISO(baseline.reminderAt)
+        let customReminderChanged: Bool = {
+            guard effectiveReminder == "custom" else { return false }
+            guard let origCustomAt else { return true }
+            return !VitalDate.sameMinute(input.customReminderDate, origCustomAt, timeZone: timeZone)
+        }()
+        if input.hasDueDate && (
+            effectiveReminder != origReminder
+            || (effectiveReminder == "offset" && input.reminderOffsetMinutes != origOffset)
+            || customReminderChanged
+        ) {
+            fields["reminderMode"] = effectiveReminder
+            if effectiveReminder == "offset" {
+                fields["reminderOffsetMinutes"] = input.reminderOffsetMinutes
+                fields["reminderAt"] = NSNull()
+            } else if effectiveReminder == "custom" {
+                fields["reminderAt"] = VitalDate.formatISO(input.customReminderDate, timeZone: timeZone)
+                fields["reminderOffsetMinutes"] = NSNull()
+            } else {
+                fields["reminderOffsetMinutes"] = NSNull()
+                fields["reminderAt"] = NSNull()
+            }
+        }
+
+        // Independent `isAllDay` check so start-only tasks (`hasStartDate && !hasDueDate`) can toggle all-day cleanly!
+        let allDayChanged = (input.hasDueDate || input.hasStartDate) && (input.isAllDay != baseline.isAllDay)
+        if allDayChanged {
+            fields["isAllDay"] = input.isAllDay
+        }
+
+        if dueChanged {
+            if input.hasDueDate {
+                fields["isAllDay"] = input.isAllDay
+                if input.isAllDay {
+                    fields["dueYmd"] = VitalDate.ymd(input.dueDate, timeZone: timeZone)
+                } else {
+                    fields["dueAt"] = VitalDate.formatISO(input.dueDate, timeZone: timeZone)
+                }
+            } else {
+                for (k, v) in TaskSchedule.clearDueFields(for: baseline) {
+                    if k == "startAt" && input.hasStartDate { continue }
+                    fields[k] = v
+                }
+            }
+        }
+
+        let origHasStart = (baseline.startAt != nil)
+        let origStartDate = VitalDate.parseISO(baseline.startAt)
+        let startChanged: Bool = {
+            if input.hasStartDate != origHasStart { return true }
+            if !input.hasStartDate { return false }
+            if allDayChanged { return true }
+            guard let origStartDate else { return true }
+            if input.isAllDay {
+                return VitalDate.ymd(input.startDate, timeZone: timeZone) != VitalDate.ymd(origStartDate, timeZone: timeZone)
+            }
+            return !VitalDate.sameMinute(input.startDate, origStartDate, timeZone: timeZone)
+        }()
+        if startChanged {
+            fields["startAt"] = input.hasStartDate ? VitalDate.formatISO(input.startDate, timeZone: timeZone) : NSNull()
+        }
+        return fields
+    }
+}

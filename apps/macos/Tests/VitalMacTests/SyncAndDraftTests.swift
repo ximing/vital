@@ -574,6 +574,7 @@ final class SyncAndDraftTests: XCTestCase {
             return (404, Data())
         }
 
+        store.activeSection = .todos
         store.selectedListId = SmartListId.today.rawValue
         store.tasks = [task]
         store.selectedTaskId = task.id
@@ -693,6 +694,7 @@ final class SyncAndDraftTests: XCTestCase {
         }
 
         // 1. Two consecutive unconsumed external patches chain previousUpdatedAt (t0 -> t2) and union changedFields
+        store.activeSection = .todos
         store.tasks = [chainBase, divergedServerAtT1]
         store.selectedTaskId = chainBase.id
 

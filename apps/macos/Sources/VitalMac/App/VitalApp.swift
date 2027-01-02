@@ -102,14 +102,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         onCompleteTask: { [weak self] taskId in
             guard let self else { return }
             Task { @MainActor in
-                var target = self.store.tasks.first(where: { $0.id == taskId })
-                    ?? self.store.todayDashboard?.tasks.first(where: { $0.id == taskId })
-                if target == nil {
-                    target = await self.store.fetchTaskReadOnly(id: taskId)
-                }
-                if let target, target.status == .todo || target.status == .doing {
-                    await self.store.toggleTaskCompletion(target)
-                }
+                await self.store.completeTaskFromAlert(taskId: taskId)
             }
         },
         shouldStillPresent: { [weak self] item in
@@ -139,6 +132,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var keyDownMonitor: Any?
     private var didFinishLaunching: Bool = false
     private var pendingColdLaunchRoutePath: String?
+    private var lastBadgeCount: Int?
 
     private func ensureWidgetController() -> DesktopWidgetController {
         if let existing = widgetController { return existing }
@@ -212,7 +206,6 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             self?.updateBadges(count: count)
         }
 
-        store.restoreSessionOnLaunch()
         if store.showDesktopWidget {
             ensureWidgetController().setVisible(true)
         }
@@ -278,39 +271,47 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
         startTickTimer()
 
-        didFinishLaunching = true
-        if let route = pendingColdLaunchRoutePath {
-            pendingColdLaunchRoutePath = nil
-            if store.isAuthenticated {
-                let targetSection: AppSection
-                switch VitalProtocol.parseAppRoute(from: route) {
-                case .today, .outcome: targetSection = .today
-                case .todos: targetSection = .todos
-                case .schedule: targetSection = .schedule
-                case .inbox: targetSection = .inbox
-                case .habits: targetSection = .habits
-                case .reports: targetSection = .reports
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.store.restoreSessionOnLaunch()
+            self.didFinishLaunching = true
+            if let route = self.pendingColdLaunchRoutePath {
+                self.pendingColdLaunchRoutePath = nil
+                if self.store.isAuthenticated {
+                    let targetSection: AppSection
+                    switch VitalProtocol.parseAppRoute(from: route) {
+                    case .today, .outcome: targetSection = .today
+                    case .todos: targetSection = .todos
+                    case .schedule: targetSection = .schedule
+                    case .inbox: targetSection = .inbox
+                    case .habits: targetSection = .habits
+                    case .reports: targetSection = .reports
+                    }
+                    self.presentMainWindow(section: targetSection, skipStaleRefresh: true)
+                    self.store.openFromNotificationURL(route)
+                } else {
+                    self.presentMainWindow(section: .today)
                 }
-                presentMainWindow(section: targetSection, skipStaleRefresh: true)
-                store.openFromNotificationURL(route)
             } else {
-                presentMainWindow(section: .today)
-            }
-        } else {
-            let quietStart = (launchedAtLogin || backgroundFlag) && (store.showDesktopWidget || store.showMenuBarIcon) && store.isAuthenticated
-            if !quietStart {
-                presentMainWindow(section: .today)
+                let quietStart = (launchedAtLogin || backgroundFlag) && (self.store.showDesktopWidget || self.store.showMenuBarIcon) && self.store.isAuthenticated
+                if !quietStart {
+                    self.presentMainWindow(section: .today)
+                }
             }
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard didFinishLaunching else { return false }
         presentMainWindow(section: store.activeSection)
         return false
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let oidcURL = urls.first(where: { VitalProtocol.extractOidcCode(from: $0) != nil }) {
+            guard didFinishLaunching, !store.isAuthenticated, !store.hasActiveWebAuthSession else {
+                return
+            }
             presentMainWindow(section: .today)
             store.handleIncomingOidcURL(oidcURL)
             return
@@ -397,9 +398,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
               NSApp.keyWindow === mainWindow,
               mainWindow.attachedSheet == nil,
               store.isAuthenticated,
-              !store.showCommandPalette,
-              !store.showQuickCreateTask,
-              !store.showQuickCreateInbox else {
+              store.activeRootSheet == nil else {
             return event
         }
         // Let visible child popovers / menus (e.g. schedule or tag popover) receive Escape / arrows / Space natively.
@@ -512,7 +511,9 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     // MARK: - Badges & Menu Bar Status Item
 
-    private func updateBadges(count: Int) {
+    private func updateBadges(count: Int, force: Bool = false) {
+        guard force || lastBadgeCount != count else { return }
+        lastBadgeCount = count
         NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
         if let button = statusItem?.button {
             button.title = count > 0 ? " \(count)" : ""
@@ -540,7 +541,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             menu.delegate = self
             item.menu = menu
             statusItem = item
-            updateBadges(count: store.widget.todayRemainingCount)
+            updateBadges(count: store.widget.todayRemainingCount, force: true)
         } else if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
@@ -615,7 +616,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 ensureWidgetController().focusQuickCompose()
             } else {
                 presentMainWindow(section: store.activeSection)
-                store.showQuickCreateTask = true
+                store.presentRootSheet(.quickCreateTask)
             }
         } else {
             presentMainWindow(section: .today)
@@ -798,26 +799,24 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func menuNewTask() {
         VitalMarkdownEditorRegistry.commitActiveIME()
         presentMainWindow(section: store.activeSection)
-        if store.isAuthenticated { store.showQuickCreateTask = true }
+        if store.isAuthenticated { store.presentRootSheet(.quickCreateTask) }
     }
     @objc private func menuNewInbox() {
         VitalMarkdownEditorRegistry.commitActiveIME()
         presentMainWindow(section: store.activeSection)
-        if store.isAuthenticated { store.showQuickCreateInbox = true }
+        if store.isAuthenticated { store.presentRootSheet(.quickCreateInbox) }
     }
     @objc private func menuPalette() {
         VitalMarkdownEditorRegistry.commitActiveIME()
         presentMainWindow(section: store.activeSection)
-        if store.isAuthenticated { store.showCommandPalette = true }
+        if store.isAuthenticated { store.presentRootSheet(.commandPalette) }
     }
     @objc private func menuLocalSearch() {
         if let mainWindow,
            NSApp.keyWindow === mainWindow,
            mainWindow.attachedSheet == nil,
            store.isAuthenticated,
-           !store.showCommandPalette,
-           !store.showQuickCreateTask,
-           !store.showQuickCreateInbox,
+           store.activeRootSheet == nil,
            (VitalMarkdownEditorRegistry.hasOpenFindBar
                 || ((mainWindow.firstResponder as? NSTextView).map { !$0.isFieldEditor } == true)),
            let scopeId = VitalMarkdownEditorRegistry.targetScopeForFocusFind(in: mainWindow) {
@@ -831,9 +830,12 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         presentMainWindow(section: store.activeSection)
         guard store.isAuthenticated else { return }
         if store.activeSection == .todos || store.activeSection == .inbox {
+            if store.activeRootSheet != nil {
+                store.presentRootSheet(nil)
+            }
             NotificationCenter.default.post(name: .vitalFocusLocalSearch, object: nil)
         } else {
-            store.showCommandPalette = true
+            store.presentRootSheet(.commandPalette)
         }
     }
     @objc private func menuUndo() {
@@ -854,9 +856,7 @@ final class VitalAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
               NSApp.keyWindow === mainWindow,
               mainWindow.attachedSheet == nil,
               store.isAuthenticated,
-              !store.showCommandPalette,
-              !store.showQuickCreateTask,
-              !store.showQuickCreateInbox,
+              store.activeRootSheet == nil,
               let tv = mainWindow.firstResponder as? NSTextView,
               !tv.isFieldEditor,
               !tv.hasMarkedText() else { return }

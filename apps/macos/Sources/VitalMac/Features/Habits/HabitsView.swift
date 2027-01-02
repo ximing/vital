@@ -1,12 +1,33 @@
 import SwiftUI
 
+@MainActor
+private final class HabitDays35Cache {
+    private var lastKey: (dayKey: String, timeZoneId: String)?
+    private var cached: [String] = []
+
+    func days(dayKey: String, timeZone: TimeZone) -> [String] {
+        let key = (dayKey, timeZone.identifier)
+        if let last = lastKey, last == key {
+            return cached
+        }
+        let anchor = VitalDate.parseYMD(dayKey, timeZone: timeZone) ?? Date()
+        let result = VitalDate.recentYMDs(count: 35, now: anchor, timeZone: timeZone)
+        lastKey = key
+        cached = result
+        return result
+    }
+}
+
 struct HabitsView: View {
     let store: VitalStore
     @State private var showCreateSheet: Bool = false
     @State private var editingHabit: VitalHabit?
+    @State private var deletingHabit: VitalHabit?
+    @State private var daysCache = HabitDays35Cache()
 
     var body: some View {
-        let days35 = VitalDate.recentYMDs(count: 35, timeZone: store.userTimeZone)
+        let days35 = daysCache.days(dayKey: store.currentDayKey, timeZone: store.userTimeZone)
+        let checkins = store.habitCheckins
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
@@ -52,7 +73,24 @@ struct HabitsView: View {
                     let cols = [GridItem(.adaptive(minimum: 340, maximum: 520), spacing: 14, alignment: .top)]
                     LazyVGrid(columns: cols, spacing: 14) {
                         ForEach(store.habits) { habit in
-                            habitCard(habit, days35: days35)
+                            HabitCardView(
+                                habit: habit,
+                                days35: days35,
+                                dayMap: checkins[habit.id] ?? [:],
+                                onTick: {
+                                    Task { await store.tickHabit(habit) }
+                                },
+                                onUndoTick: {
+                                    Task { await store.undoHabitTick(habit) }
+                                },
+                                onEdit: {
+                                    editingHabit = habit
+                                },
+                                onRequestDelete: {
+                                    deletingHabit = habit
+                                }
+                            )
+                            .equatable()
                         }
                     }
                 }
@@ -66,18 +104,50 @@ struct HabitsView: View {
         .sheet(item: $editingHabit) { habit in
             HabitFormSheet(store: store, editingHabit: habit)
         }
+        .confirmationDialog(
+            "删除习惯「\(deletingHabit?.name ?? "")」？",
+            isPresented: Binding(
+                get: { deletingHabit != nil },
+                set: { if !$0 { deletingHabit = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: deletingHabit
+        ) { habit in
+            Button("删除习惯", role: .destructive) {
+                deletingHabit = nil
+                Task { await store.deleteHabit(habit) }
+            }
+            Button("取消", role: .cancel) {
+                deletingHabit = nil
+            }
+        } message: { _ in
+            Text("删除后该习惯及其历史打卡记录将不再显示，此操作不可撤销。")
+        }
+    }
+}
+
+private struct HabitCardView: View, Equatable {
+    let habit: VitalHabit
+    let days35: [String]
+    let dayMap: [String: Int]
+    let onTick: () -> Void
+    let onUndoTick: () -> Void
+    let onEdit: () -> Void
+    let onRequestDelete: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.habit == rhs.habit
+            && lhs.days35 == rhs.days35
+            && lhs.dayMap == rhs.dayMap
     }
 
-    private func habitCard(_ habit: VitalHabit, days35: [String]) -> some View {
+    var body: some View {
         let target = habit.effectiveTarget
         let done = habit.todayDone >= target
-        let dayMap = store.habitCheckins[habit.id] ?? [:]
 
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Button {
-                    Task { await store.tickHabit(habit) }
-                } label: {
+                Button(action: onTick) {
                     Image(systemName: done ? "checkmark.circle.fill" : "plus.circle.fill")
                         .font(.system(size: 22))
                         .foregroundStyle(done ? Theme.accent : Theme.muted)
@@ -116,21 +186,13 @@ struct HabitsView: View {
                 Spacer()
 
                 Menu {
-                    Button("今日打卡 +1") {
-                        Task { await store.tickHabit(habit) }
-                    }
-                    .disabled(!habit.active || done)
-                    Button("撤销今日最近一次打卡") {
-                        Task { await store.undoHabitTick(habit) }
-                    }
-                    .disabled(habit.todayDone <= 0)
-                    Button("编辑习惯…") {
-                        editingHabit = habit
-                    }
+                    Button("今日打卡 +1", action: onTick)
+                        .disabled(!habit.active || done)
+                    Button("撤销今日最近一次打卡", action: onUndoTick)
+                        .disabled(habit.todayDone <= 0)
+                    Button("编辑习惯…", action: onEdit)
                     Divider()
-                    Button("删除习惯", role: .destructive) {
-                        Task { await store.deleteHabit(habit) }
-                    }
+                    Button("删除习惯", role: .destructive, action: onRequestDelete)
                 } label: {
                     Image(systemName: "ellipsis")
                         .foregroundStyle(Theme.muted)
@@ -142,15 +204,22 @@ struct HabitsView: View {
                 .vitalHover(cornerRadius: 6)
             }
 
-            let gridCols = Array(repeating: GridItem(.flexible(minimum: 10, maximum: 20), spacing: 4), count: 7)
-            LazyVGrid(columns: gridCols, spacing: 4) {
-                ForEach(days35, id: \.self) { dayKey in
-                    let count = dayMap[dayKey] ?? 0
-                    let ratio = min(1.0, Double(count) / Double(max(1, target)))
-                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                        .fill(count > 0 ? Theme.accent.opacity(0.28 + 0.72 * ratio) : Theme.surfaceSubtle)
-                        .frame(height: 14)
-                        .help("\(dayKey)：完成 \(count)/\(target)")
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(0..<5, id: \.self) { row in
+                    HStack(spacing: 4) {
+                        ForEach(0..<7, id: \.self) { col in
+                            let idx = row * 7 + col
+                            if idx < days35.count {
+                                let dayKey = days35[idx]
+                                let count = dayMap[dayKey] ?? 0
+                                let ratio = min(1.0, Double(count) / Double(max(1, target)))
+                                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                    .fill(count > 0 ? Theme.accent.opacity(0.28 + 0.72 * ratio) : Theme.surfaceSubtle)
+                                    .frame(minWidth: 10, maxWidth: 20, minHeight: 14, maxHeight: 14)
+                                    .help("\(dayKey)：完成 \(count)/\(target)")
+                            }
+                        }
+                    }
                 }
             }
         }

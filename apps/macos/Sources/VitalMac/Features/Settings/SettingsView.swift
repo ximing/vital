@@ -162,11 +162,11 @@ struct SettingsView: View {
                             displayNameInput = cleanName
                         }
                         Task {
-                            await store.updateUserPreferences(
+                            let ok = await store.updateUserPreferences(
                                 displayName: cleanName.isEmpty ? nil : cleanName,
                                 weekStartsOn: weekStartsOnInput
                             )
-                            if store.toast?.isError != true {
+                            if ok {
                                 profileFormDirty = false
                                 syncFromUser(store.session?.user, force: false)
                             }
@@ -507,11 +507,11 @@ struct SettingsView: View {
             return
         }
         Task {
-            await store.updateUserPreferences(
+            let ok = await store.updateUserPreferences(
                 convertArchiveOnComplete: convertArchiveInput,
                 notifications: notifDict
             )
-            if store.toast?.isError != true {
+            if ok {
                 notificationFormDirty = false
                 syncFromUser(store.session?.user, force: false)
             }
@@ -525,6 +525,8 @@ struct SettingsView: View {
                 subtitle: "仅当前账号生效。只读同步到 Vital，绝不修改系统日历",
                 isOn: Binding(get: { store.calendarSyncEnabled }, set: { store.setCalendarSyncEnabled($0) })
             )
+            .disabled(!store.isAuthenticated)
+            .opacity(store.isAuthenticated ? 1.0 : 0.5)
 
             HStack {
                 VStack(alignment: .leading, spacing: 2) {

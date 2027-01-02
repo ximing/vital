@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 private final class VitalFloatingAlertPanel: NSPanel {
@@ -6,8 +7,9 @@ private final class VitalFloatingAlertPanel: NSPanel {
 }
 
 @MainActor
-final class StickyAlertState: ObservableObject {
-    @Published var items: [StickyAlertItem] = []
+@Observable
+final class StickyAlertState {
+    var items: [StickyAlertItem] = []
 
     func push(_ item: StickyAlertItem) {
         if items.contains(where: { $0.id == item.id }) { return }
@@ -82,6 +84,12 @@ final class StickyAlertController: NSObject {
         snoozeTasks[item.id] = (token, task)
     }
 
+    /// Dismisses currently visible alerts without cancelling pending snoozes (used by "全部忽略").
+    func dismissVisibleAll() {
+        state.clearAll()
+        closeIfEmpty()
+    }
+
     /// Immediately cancels all pending snoozes, clears visible alerts, and dismisses the panel (called on sign-out / 401).
     func clearAll() {
         snoozeTasks.values.forEach { $0.task.cancel() }
@@ -141,7 +149,7 @@ final class StickyAlertController: NSObject {
                     self?.closeIfEmpty()
                 },
                 onDismissAll: { [weak self] in
-                    self?.clearAll()
+                    self?.dismissVisibleAll()
                 }
             ))
             hosting.frame = CGRect(origin: .zero, size: Self.panelSize)
@@ -160,7 +168,7 @@ final class StickyAlertController: NSObject {
 }
 
 struct StickyAlertBodyView: View {
-    @ObservedObject var state: StickyAlertState
+    let state: StickyAlertState
     let onOpen: (StickyAlertItem) -> Void
     let onSnooze: (StickyAlertItem) -> Void
     var onCompleteTask: ((StickyAlertItem, String) -> Void)? = nil

@@ -6,9 +6,6 @@ struct ReportsView: View {
     @State private var showReviewSidebar: Bool = true
     @State private var showReviewPopover: Bool = false
     @State private var pendingInsertToken: (nonce: UUID, token: String)?
-    @State private var expandCompleted: Bool = false
-    @State private var expandCarried: Bool = false
-    @State private var expandCaptured: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -18,7 +15,7 @@ struct ReportsView: View {
             let canShowReviewPane = showReviewSidebar && inlineReviewAvailable
             let editorWidth = geo.size.width - 210 - (canShowReviewPane ? 236 : 0)
             HStack(spacing: 0) {
-                leftListColumn
+                ReportsListColumnView(store: store)
                     .frame(width: 210)
                     .background(Theme.canvas)
 
@@ -33,8 +30,18 @@ struct ReportsView: View {
                         showReviewSidebar: $showReviewSidebar,
                         showReviewPopover: $showReviewPopover,
                         pendingInsertToken: $pendingInsertToken,
-                        reviewContent: { review in
-                            reviewSidebar(review)
+                        reviewContent: {
+                            ReportsReviewSidebarView(
+                                reportId: report.id,
+                                store: store,
+                                isPopover: true,
+                                onInsertToken: { token in
+                                    pendingInsertToken = (UUID(), token)
+                                },
+                                onDismissPopover: {
+                                    showReviewPopover = false
+                                }
+                            )
                         }
                     )
                     .id("\(store.sessionGeneration):\(report.id)")
@@ -57,27 +64,36 @@ struct ReportsView: View {
                     .background(Theme.surface)
                 }
 
-                if canShowReviewPane,
-                   let selectedId = store.selectedReport?.id,
-                   let review = store.selectedReportReview,
-                   review.reportId == selectedId {
+                if canShowReviewPane, let selectedId = store.selectedReport?.id {
                     VitalDivider(style: .pane, axis: .vertical)
-                    reviewSidebar(review)
-                        .frame(width: 236)
-                        .background(Theme.canvas)
+                    ReportsReviewSidebarView(
+                        reportId: selectedId,
+                        store: store,
+                        isPopover: false,
+                        onInsertToken: { token in
+                            pendingInsertToken = (UUID(), token)
+                        },
+                        onDismissPopover: {
+                            showReviewPopover = false
+                        }
+                    )
+                    .frame(width: 236)
+                    .background(Theme.canvas)
                 }
             }
         }
         .taskInspectorDrawer(store: store, section: .reports)
         .onChange(of: store.selectedReport?.id) { _, _ in
             showReviewPopover = false
-            expandCompleted = false
-            expandCarried = false
-            expandCaptured = false
         }
     }
+}
 
-    private var leftListColumn: some View {
+private struct ReportsListColumnView: View {
+    let store: VitalStore
+
+    var body: some View {
+        let selectedId = store.selectedReport?.id
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -178,37 +194,17 @@ struct ReportsView: View {
             ScrollView {
                 LazyVStack(spacing: 3) {
                     ForEach(store.reportList) { item in
-                        let active = store.selectedReport?.id == item.id
-                        let hasDraft = store.reportDrafts[item.id] != nil
-                        Button {
-                            VitalMarkdownEditorRegistry.commitActiveIME()
-                            NSApp.keyWindow?.makeFirstResponder(nil)
-                            Task { await store.openReport(id: item.id) }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.title)
-                                        .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-                                        .foregroundStyle(active ? Theme.accent : Theme.ink)
-                                        .lineLimit(1)
-                                    Text(VitalDate.displayReportPeriod(start: item.periodStart, end: item.periodEnd))
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(Theme.tertiary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                if hasDraft {
-                                    Text("草稿")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Theme.warning)
-                                }
+                        ReportListRowView(
+                            item: item,
+                            isSelected: selectedId == item.id,
+                            hasDraft: store.reportDrafts[item.id] != nil,
+                            onSelect: {
+                                VitalMarkdownEditorRegistry.commitActiveIME()
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                Task { await store.openReport(id: item.id) }
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .vitalHover(cornerRadius: 9, active: active)
-                        }
-                        .buttonStyle(.plain)
+                        )
+                        .equatable()
                     }
                     if store.reportsNextCursor != nil {
                         Color.clear
@@ -250,8 +246,116 @@ struct ReportsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private func reviewSidebar(_ review: ReportReview) -> some View {
+private struct ReportListRowView: View, Equatable {
+    let item: ReportListItem
+    let isSelected: Bool
+    let hasDraft: Bool
+    let onSelect: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item
+            && lhs.isSelected == rhs.isSelected
+            && lhs.hasDraft == rhs.hasDraft
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title)
+                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Theme.accent : Theme.ink)
+                        .lineLimit(1)
+                    Text(VitalDate.displayReportPeriod(start: item.periodStart, end: item.periodEnd))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Theme.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if hasDraft {
+                    Text("草稿")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.warning)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .vitalHover(cornerRadius: 9, active: isSelected)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ReportsReviewSidebarView: View {
+    let reportId: String
+    let store: VitalStore
+    var isPopover: Bool = false
+    let onInsertToken: (String) -> Void
+    let onDismissPopover: () -> Void
+
+    @State private var expandCompleted: Bool = false
+    @State private var expandCarried: Bool = false
+    @State private var expandCaptured: Bool = false
+
+    var body: some View {
+        Group {
+            if let review = store.selectedReportReview, review.reportId == reportId {
+                reviewContent(review)
+                    .frame(
+                        width: isPopover ? 280 : nil,
+                        height: isPopover ? 420 : nil
+                    )
+            } else if let errorMessage = store.reportReviewError {
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Theme.warning)
+                    Text("本期回顾加载失败")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                    Text(errorMessage)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                    Button("重试") {
+                        Task { await store.loadReportReview(reportId: reportId) }
+                    }
+                    .buttonStyle(VitalSecondaryButtonStyle(compact: true))
+                }
+                .padding(18)
+                .frame(
+                    minWidth: isPopover ? 260 : nil,
+                    maxWidth: isPopover ? 260 : .infinity,
+                    maxHeight: isPopover ? nil : .infinity
+                )
+            } else {
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载本期回顾…")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.muted)
+                }
+                .padding(18)
+                .frame(
+                    minWidth: isPopover ? 240 : nil,
+                    maxWidth: isPopover ? 240 : .infinity,
+                    maxHeight: isPopover ? nil : .infinity
+                )
+            }
+        }
+        .background(Theme.canvas)
+        .onChange(of: reportId) { _, _ in
+            expandCompleted = false
+            expandCarried = false
+            expandCaptured = false
+        }
+    }
+
+    private func reviewContent(_ review: ReportReview) -> some View {
         // Server places completed habits in `review.completed` with `completionId == nil` and `taskId == habitId`.
         let realCompletedTasks = review.completed.filter { $0.completionId != nil }
         return ScrollView {
@@ -275,11 +379,11 @@ struct ReportsView: View {
                                 onOpen: {
                                     VitalMarkdownEditorRegistry.commitActiveIME()
                                     NSApp.keyWindow?.makeFirstResponder(nil)
-                                    showReviewPopover = false
+                                    onDismissPopover()
                                     Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
                                 },
                                 onInsert: {
-                                    pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                                    onInsertToken("[[task:\(t.taskId)]]")
                                 }
                             )
                         }
@@ -310,11 +414,11 @@ struct ReportsView: View {
                                 onOpen: t.deleted ? nil : {
                                     VitalMarkdownEditorRegistry.commitActiveIME()
                                     NSApp.keyWindow?.makeFirstResponder(nil)
-                                    showReviewPopover = false
+                                    onDismissPopover()
                                     Task { await store.openTaskInspector(taskId: t.taskId, in: .reports) }
                                 },
                                 onInsert: {
-                                    pendingInsertToken = (UUID(), "[[task:\(t.taskId)]]")
+                                    onInsertToken("[[task:\(t.taskId)]]")
                                 }
                             )
                         }
@@ -342,11 +446,11 @@ struct ReportsView: View {
                                 onOpen: {
                                     VitalMarkdownEditorRegistry.commitActiveIME()
                                     NSApp.keyWindow?.makeFirstResponder(nil)
-                                    showReviewPopover = false
+                                    onDismissPopover()
                                     store.openFromNotificationURL("/inbox/\(item.inboxId)")
                                 },
                                 onInsert: {
-                                    pendingInsertToken = (UUID(), "[[inbox:\(item.inboxId)]]")
+                                    onInsertToken("[[inbox:\(item.inboxId)]]")
                                 }
                             )
                         }
@@ -509,9 +613,15 @@ struct ReportsView: View {
     }
 }
 
+private struct ReportEntityHydrationKey: Equatable {
+    let reportId: String
+    let online: Bool
+    let markdown: String
+}
+
 /// Each session and report uses a separate editor:
 /// - Typing never re-renders the 50-row report list or review sidebar
-/// - Each report gets a clean `NativeTextEditor` UndoManager so `⌘Z` can never overwrite another report
+/// - Each report gets a clean `VitalMarkdownEditor` UndoManager so `⌘Z` can never overwrite another report
 private struct ReportEditorPane<ReviewContent: View>: View {
     let report: VitalReport
     let store: VitalStore
@@ -520,7 +630,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     @Binding var showReviewSidebar: Bool
     @Binding var showReviewPopover: Bool
     @Binding var pendingInsertToken: (nonce: UUID, token: String)?
-    @ViewBuilder var reviewContent: (ReportReview) -> ReviewContent
+    @ViewBuilder var reviewContent: () -> ReviewContent
 
     @State private var editTitle: String = ""
     @State private var editBody: String = ""
@@ -532,6 +642,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     @State private var dirty: Bool = false
     @State private var recoveredDraft: Bool = false
     @State private var isHydrating: Bool = true
+    @State private var hydrationToken: Int = 0
     @State private var editVersion: Int = 0
     @State private var autoSave = EditorAutoSave()
     @State private var editingSession: Int?
@@ -665,18 +776,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                 .buttonStyle(.plain)
                 .help("切换本期回顾与引用面板")
                 .popover(isPresented: $showReviewPopover, arrowEdge: .bottom) {
-                    if let review = store.selectedReportReview, review.reportId == report.id {
-                        reviewContent(review)
-                            .frame(width: 280, height: 420)
-                            .background(Theme.canvas)
-                    } else {
-                        Text("正在加载本期回顾…")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.muted)
-                            .padding(16)
-                            .frame(width: 240)
-                            .background(Theme.canvas)
-                    }
+                    reviewContent()
                 }
 
                 Button {
@@ -720,12 +820,14 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         Task {
                             autoSave.cancel()
                             saving = true
-                            defer { saving = false }
-                            await store.openReport(id: report.id)
-                            if let fresh = store.selectedReport, fresh.id == report.id {
+                            defer { if !isDisappeared { saving = false } }
+                            if let fresh = await store.openReport(id: report.id) {
+                                guard store.sessionGeneration == editingSession, fresh.id == report.id else { return }
                                 store.clearReportDraft(reportId: fresh.id)
                                 store.setReportConflict(nil, for: fresh.id)
-                                loadReport(fresh)
+                                if !isDisappeared {
+                                    loadReport(fresh)
+                                }
                             }
                         }
                     }
@@ -764,9 +866,18 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                                     VitalMarkdownEditorRegistry.commitActiveIME()
                                     store.openFromNotificationURL("/inbox/\(id)")
                                 }
+                            },
+                            onOpenVitalURL: { routePath in
+                                store.openFromNotificationURL(routePath)
                             }
                         )
                         .padding(.vertical, 6)
+                        .task(id: ReportEntityHydrationKey(reportId: report.id, online: store.online, markdown: editBody)) {
+                            let entities = VitalWikiLinkResolver.extractEntities(from: editBody)
+                            if !entities.isEmpty {
+                                store.hydrateEntityTitles(for: entities.map { (kind: $0.kind, id: $0.id) })
+                            }
+                        }
                     }
                 } else {
                     VitalMarkdownEditor(
@@ -783,6 +894,7 @@ private struct ReportEditorPane<ReviewContent: View>: View {
                         showSourceToggle: true,
                         pendingInsertText: $pendingCitationInsert,
                         pendingInsertAppendIfUntouched: true,
+                        stealFocusOnPendingInsert: false,
                         onOpenEntity: { kind, id in
                             VitalMarkdownEditorRegistry.commitActiveIME()
                             if kind == "task" {
@@ -951,6 +1063,8 @@ private struct ReportEditorPane<ReviewContent: View>: View {
     }
 
     private func loadReport(_ src: VitalReport) {
+        hydrationToken += 1
+        let token = hydrationToken
         isHydrating = true
         if let draft = store.latestReportDraft(reportId: src.id) {
             baseRevision = draft.baseRevision
@@ -968,7 +1082,9 @@ private struct ReportEditorPane<ReviewContent: View>: View {
             dirty = false
         }
         DispatchQueue.main.async {
-            isHydrating = false
+            if hydrationToken == token {
+                isHydrating = false
+            }
         }
     }
 
